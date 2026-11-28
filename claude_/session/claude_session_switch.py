@@ -26,6 +26,7 @@ import urllib.parse
 from claude_.session.claude_session_backend import claude_session_backend_request
 from claude_.session.claude_session_close import claude_session_close_armed, claude_session_close_click
 from claude_.session.claude_session_ready import claude_session_ready_seen
+from claude_.session.claude_session_restore import claude_session_restore_snapshot
 from claude_.session.claude_session_live import claude_session_live_find, claude_session_live_list, \
     claude_session_live_orphans
 from dsh_.dsh_motor_badge import dsh_motor_badge, dsh_motor_badge_ask
@@ -168,6 +169,12 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
     """
     # Только то, на что можно переключиться: фоновые и отсоединённые от экрана — мимо.
     every = claude_session_live_list()
+    # Снимок открытых сессий — для подъёма после перезагрузки (`claude_session_restore`).
+    # Сбой снимка таблицу не роняет: она важнее.
+    try:
+        claude_session_restore_snapshot(every)
+    except Exception:  # noqa: BLE001
+        pass
     sessions = [row for row in every if row['visible']]
     # По алфавиту «проект: название»; группы — свой проект, своя IDE, чужая IDE — раскладывает
     # статусная строка окна (по `proj=`/`host=` в ссылке), порядок внутри группы — этот.
@@ -235,8 +242,8 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
                 f"http://{CLAUDE_SESSION_SWITCH_HOST}:{CLAUDE_SESSION_SWITCH_PORT}/close/{orphan['owner']}?hidden=1",
                 _claude_session_switch_cross(f"hidden:{orphan['owner']}" in armed)) + ' '
         # Значка IDE нет — пустые клетки его ширины перед названием.
-        lines.append(f"\x1b[0m {close}      \x1b[38;5;244m {padded} \x1b[0m"
-                     f"{' ' * 4}\x1b[90m{_claude_session_switch_copies(orphan):<8}\x1b[0m{' ' * 4} {' ' * 12} {' ' * 12} {' ' * 4}"
+        lines.append(f"\x1b[0m {close}        \x1b[38;5;244m {padded} \x1b[0m"
+                     f"{' ' * 2}\x1b[90m{_claude_session_switch_copies(orphan):<8}\x1b[0m{' ' * 3} {' ' * 12} {' ' * 12} {' ' * 4}"
                      f"  {_claude_session_switch_agents(orphan['agents'])}")
     if len(sessions) > rows:
         lines.append(f'\x1b[0m  \x1b[90m… ещё {len(sessions) - rows}\x1b[0m')

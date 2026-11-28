@@ -48,6 +48,8 @@ CLAUDE_SESSION_LIVE_ORDER = ('waiting', 'busy', 'shell', 'idle')
 # строки, а у запросов к хосту свои 10 с каждый: медленный хост останавливал всю таблицу
 # (и с ней новое название `t …`). Не успел — берётся прошлый удачный ответ из кэша.
 CLAUDE_SESSION_LIVE_AGENTS_WAIT = 3.0
+# Ключ «хозяина» мотора, чей хозяин неизвестен: `card:<карточка>` — строка «ничей» внизу.
+CLAUDE_SESSION_LIVE_NO_OWNER = 'card:'
 CLAUDE_SESSION_LIVE_AGENTS_CACHE = '~/.cache/claude-session-agents.json'
 # Прошлый ответ старше этого — уже не правда: колонка пустеет.
 CLAUDE_SESSION_LIVE_AGENTS_STALE = 120
@@ -184,12 +186,17 @@ def claude_session_live_orphans(rows: list) -> list:
         if owner in orphans:
             orphans[owner]['agents'] = agents
             continue
+        if owner.startswith(CLAUDE_SESSION_LIVE_NO_OWNER):
+            # Мотор без известного хозяина: подпись — его задача, проекта нет.
+            orphans[owner] = {'owner': owner, 'pid': 0, 'copies': 0, 'agents': agents, 'state': 'ничей',
+                              'project': '—', 'title': agents[0].get('name') or owner[len(CLAUDE_SESSION_LIVE_NO_OWNER):]}
+            continue
         cwd = alive[owner]['cwd'] if owner in alive else claude_session_transcript_cwd(owner)
         orphans[owner] = {'owner': owner, 'pid': 0, 'copies': 0, 'agents': agents,
                           'state': 'скрыта' if owner in alive else 'закрыта',
                           'project': os.path.basename(cwd.rstrip('/')), 'title': ''}
     titles = claude_session_tokens([{'sessionId': owner, 'cwd': ''} for owner, item in orphans.items()
-                                    if not item['title']])
+                                    if not item['title'] and not owner.startswith(CLAUDE_SESSION_LIVE_NO_OWNER)])
     # Название — то же, что было в строке хозяина: своё (`t …`) сильнее заголовка транскрипта,
     # иначе скрытая сессия внизу выходила под другим именем и казалась новой.
     for owner, item in orphans.items():
@@ -290,6 +297,10 @@ def _claude_session_live_agents_fetch():
     for item in working:
         # Хозяин — кто сейчас ждёт ответа (последним дал задание), иначе — кто завёл карточку.
         owner = dsh_wait_owner_of(item.get('session') or '') or dsh_saving_owner_of(item.get('session') or '')
+        # ⚠ Хозяин неизвестен (карточку завели не из Claude Code или без записи хозяина —
+        # так бывает у проверок `verify`): мотор не теряется, а идёт серой строкой «ничей»
+        # внизу таблицы — иначе «DSH 3/4» над таблицей, а в колонке только два значка.
+        owner = owner or f"{CLAUDE_SESSION_LIVE_NO_OWNER}{item.get('session') or ''}"
         if owner:
             agents.setdefault(owner, []).append({
                 'motor': item.get('motor'),

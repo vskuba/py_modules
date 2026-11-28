@@ -143,6 +143,21 @@ def tmux_window_new(session: str, cwd: str, command: list, name: str = '') -> bo
     return _tmux_ok(*args, *command)
 
 
+def tmux_sessions() -> list:
+    """Имена всех сессий tmux; сервера нет — пустой список."""
+    return _tmux_run('list-sessions', '-F', '#{session_name}').split()
+
+
+def tmux_session_new(name: str, cwd: str, command: list) -> bool:
+    """Новая сессия tmux в фоне (без терминала) с программой — её покажет вкладка, что
+    подключится потом (`tmux attach -t =ИМЯ`), или клик «скрыта» в таблице сессий.
+
+    ⚠ Имя занято — отказ (False), чужую сессию не трогает. ⚠ PATH программы — сервера tmux
+    или вызывающего; программы из PATH человека — через `bash -ic '…'` (как у `tmux_window_new`).
+    """
+    return _tmux_ok('new-session', '-d', '-s', name, '-c', cwd, *command)
+
+
 def tmux_pane_title(target: str) -> str:
     """Заголовок панели сейчас — как его поставила программа в ней; нет панели — пусто."""
     return _tmux_run('display-message', '-p', '-t', target, '#{pane_title}').strip()

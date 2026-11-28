@@ -62,7 +62,7 @@ def jetbrains_tab_new(cwd: str) -> str:
     return _jetbrains_tab_open('new', {'cwd': cwd})
 
 
-def jetbrains_tab_attach(cwd: str, tmux_session: str) -> str:
+def jetbrains_tab_attach(cwd: str, tmux_session: str, strict_only: bool = False) -> str:
     """Открыть новую вкладку терминала, подключённую к сессии tmux, — в IDE проекта этой папки.
 
     Нужна, когда сессию tmux не показывает ни одна вкладка: так она выходит на экран своей
@@ -72,10 +72,14 @@ def jetbrains_tab_attach(cwd: str, tmux_session: str) -> str:
     ⚠ Нужен плагин Claude Tab Switch с адресом `/api/claude-tab/attach`. Старый отвечает 404 —
     это пустой ответ здесь, а не вкладка с новой сессией.
 
+    Args:
+        strict_only: только IDE, где открыт проект этой папки; нет такой — пусто, вкладка
+            в чужой IDE не открывается (подъём сессий после перезагрузки).
+
     Returns:
         Имя проекта, где открыта вкладка; пусто — ни одной IDE с таким плагином.
     """
-    return _jetbrains_tab_open('attach', {'cwd': cwd, 'session': tmux_session})
+    return _jetbrains_tab_open('attach', {'cwd': cwd, 'session': tmux_session}, strict_only)
 
 
 def jetbrains_tab_list() -> list:
@@ -112,10 +116,10 @@ def _jetbrains_tab_ports() -> range:
     return range(JETBRAINS_TAB_PORT, JETBRAINS_TAB_PORT + JETBRAINS_TAB_PORTS)
 
 
-def _jetbrains_tab_open(action: str, params: dict) -> str:
+def _jetbrains_tab_open(action: str, params: dict, strict_only: bool = False) -> str:
     # Открыть вкладку — общий обход IDE для `new` и `attach`: сначала строго (проект этой
     # папки), потом в первой живой IDE. Ответ плагина — «opened <проект>».
-    for strict in ('1', '0'):
+    for strict in ('1',) if strict_only else ('1', '0'):
         query = urllib.parse.urlencode({**params, 'strict': strict})
         for port in _jetbrains_tab_ports():
             answer = _jetbrains_tab_get(port, f'/api/claude-tab/{action}?{query}')
