@@ -15,6 +15,7 @@
 (`Cannot query field` — поля на сервере нет).
 """
 import argparse
+import json
 import re
 from pathlib import Path
 
@@ -23,6 +24,7 @@ HTTP_GRAPHQL_SCHEMA_BLOCK_RE = re.compile(
 HTTP_GRAPHQL_SCHEMA_FIELD_RE = re.compile(
     r'(\w+)\s*(?:\(([^)]*)\))?\s*:\s*([^\s@=][^\n@]*)')
 HTTP_GRAPHQL_SCHEMA_ROOTS = ('Query', 'Mutation', 'Subscription')
+HTTP_GRAPHQL_SCHEMA_INTROSPECTION_BUILTINS = {'Int', 'Float', 'String', 'Boolean', 'ID'}
 
 
 def http_graphql_schema_parse(sdl: str) -> dict:
@@ -100,7 +102,101 @@ def http_graphql_schema_show(types: dict, name: str, depth: int = 2) -> str:
     raise KeyError(f'в схеме нет ни поля {name!r}, ни типа {name!r}')
 
 
+def http_graphql_schema_from_introspection(introspection: dict | str) -> str:
+    """
+    Из результата интроспекции (ответ `{__schema{…}}` или файл JSON) собрать SDL-текст.
+
+    Нужен, когда сервер с открытой интроспекцией отдаёт схему только JSON-ом, а
+    дальше по конвейеру живут SDL (`http_graphql_schema_parse`, `http_graphql_drift`);
+    офлайн, сеть не трогает — конвертируется уже скачанный файл.
+
+    Args:
+        introspection: dict или строка JSON: весь ответ, `data` или сам `__schema`.
+
+    Returns:
+        Текст SDL: блок `schema {…}` с корнями, затем типы (служебные `__*` и
+        скаляры-встроенные опущены).
+
+    Raises:
+        ValueError: в JSON нет `__schema` — это не результат интроспекции.
+    """
+    raw = json.loads(introspection) if isinstance(introspection, str) else introspection
+    schema = _introspection_schema(raw)
+    lines = []
+    roots = {}
+    for key, attribute in (('query', 'queryType'), ('mutation', 'mutationType'),
+                           ('subscription', 'subscriptionType')):
+        if schema.get(attribute):
+            roots[key] = schema[attribute]['name']
+    if roots:
+        lines.append('schema {' + ''.join(f' {key}: {name}' for key, name in roots.items())
+                     + ' }')
+    for entry in schema.get('types') or []:
+        lines += _introspection_type_block(entry)
+    return '\n'.join(lines) + '\n'
+
+
 # ------------------------------------------------------------------- приватные функции
+
+def _introspection_schema(raw: dict) -> dict:
+    """Достать `__schema` из ответа: целиком, из `data` или сам `__schema`."""
+    candidates = (raw, raw.get('data'), (raw.get('data') if isinstance(raw.get('data'), dict)
+                                         else raw).get('__schema'), raw.get('__schema'))
+    for node in candidates:
+        if isinstance(node, dict) and '__schema' in node:
+            return node['__schema']
+    raise ValueError('в переданном JSON нет __schema — это не результат интроспекции')
+
+
+def _introspection_type_ref(ref: dict) -> str:
+    """`{'kind': 'NON_NULL', 'ofType': …}` → `Foo!`; рекурсивно по ofType."""
+    if not ref:
+        return ''
+    kind, inner = ref.get('kind'), ref.get('ofType')
+    if kind == 'NON_NULL':
+        return _introspection_type_ref(inner) + '!'
+    if kind == 'LIST':
+        return f'[{_introspection_type_ref(inner)}]'
+    return ref.get('name') or ''
+
+
+def _introspection_field_line(field: dict, input_style: bool = False) -> str:
+    """Строка SDL для поля: `name(args): Type`, для input — без аргументов."""
+    args = ''
+    if not input_style and field.get('args'):
+        rendered = []
+        for arg in field['args']:
+            piece = f"{arg['name']}: {_introspection_type_ref(arg['type'])}"
+            if arg.get('defaultValue') is not None:
+                piece += f" = {arg['defaultValue']}"
+            rendered.append(piece)
+        args = f"({', '.join(rendered)})"
+    return f"{field['name']}{args}: {_introspection_type_ref(field['type'])}"
+
+
+def _introspection_type_block(entry: dict) -> list:
+    """SDL-блок одного интроспектированного типа; пусто — если печатать нечего."""
+    kind, name = entry.get('kind'), entry.get('name')
+    if not name or name.startswith('__') or name in HTTP_GRAPHQL_SCHEMA_INTROSPECTION_BUILTINS:
+        return []
+    head, body = [], []
+    if entry.get('description'):
+        head.append(f'"""{entry["description"]}"""')
+    if kind == 'SCALAR':
+        return [*head, f'scalar {name}']
+    if kind == 'ENUM':
+        return [*head, f'enum {name} {{',
+                *[f"  {value['name']}" for value in entry.get('enumValues') or []], '}']
+    if kind == 'UNION':
+        members = ' | '.join(m['name'] for m in entry.get('possibleTypes') or [])
+        return [*head, f'union {name} = {members}'] if members else []
+    interfaces = entry.get('interfaces') or []
+    tail = ' implements ' + ' & '.join(i['name'] for i in interfaces) if interfaces else ''
+    prefix = {'INPUT_OBJECT': 'input', 'OBJECT': 'type'}.get(kind, kind.lower())
+    for field in entry.get('fields') or entry.get('inputFields') or []:
+        body.append(f"  {_introspection_field_line(field, kind == 'INPUT_OBJECT')}")
+    return [*head, f'{prefix} {name}{tail} {{', *body, '}']
+
 
 def _http_graphql_schema_body(text: str, start: int) -> str:
     """Тело блока от позиции после `{` до парной `}`."""
@@ -116,6 +212,8 @@ def _http_graphql_schema_args(raw: str) -> dict:
     """`a: ID!, b: [String!] = []` → `{'a': 'ID!', 'b': '[String!]'}`."""
     args = {}
     for part in re.split(r',(?![^\[]*\])', raw.replace('\n', ' ')):
+        if '{' in part or '}' in part:      # литерал-объект в дефолте — не два аргумента
+            continue
         if ':' in part:
             key, value = part.split(':', 1)
             args[key.strip()] = value.split('=')[0].strip()
