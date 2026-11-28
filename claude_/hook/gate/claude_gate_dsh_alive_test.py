@@ -19,6 +19,7 @@ import contextlib
 import io
 import json
 import os
+import pathlib
 import socket
 import subprocess
 import sys
@@ -29,6 +30,7 @@ import pytest
 
 from claude_.hook.gate import claude_gate_dsh_alive
 from claude_.hook.gate.claude_gate_dsh_alive import claude_gate_dsh_alive_check, claude_gate_dsh_alive_format
+from dsh_.dsh_api import DshApiError
 from dsh_.dsh_wait import dsh_wait_expect
 
 CARD = 'a1b2c3d4-1111-2222-3333-444444444444'
@@ -185,9 +187,9 @@ def test_broken_internals_passes(monkeypatch, capsys):
 def test_live_waiter_changes_no_verdict(tmp_path, monkeypatch):
     """Живой ждун по соседству вердикт не меняет: пидов и процессов застава не читает.
 
-    Поддельный ждун — `sleep` с файлами pid песочницы, общего ряда и покарточного
-    (`dsh-board.waiter.<сессия>.pid` и `…<сессия>.<карточка>.pid`); живых процессов
-    тест ни создаёт настоящих, ни губит.
+    Поддельный ждун — обычный `sleep` с файлами pid песочницы, общего ряда и покарточного
+    (`dsh-board.waiter.<сессия>.pid` и `…<сессия>.<карточка>.pid`); губит тест только свой
+    собственный процесс, чужих не касается.
     """
     box = _sandbox(tmp_path, monkeypatch)
     _expect_mark(OWNER)
@@ -202,7 +204,12 @@ def test_live_waiter_changes_no_verdict(tmp_path, monkeypatch):
 
 
 def test_nothing_real_is_read(tmp_path, monkeypatch):
-    """Ни один вызов заставы не трогает машину: путь вне песочницы, процесс, сокет — провал теста."""
+    """Ни один вызов заставы не трогает машину: путь вне песочницы, процесс, сокет — провал теста.
+
+    Последний шаг — вызов с забытой инъекцией (`working`/`answered` не поданы): путь к
+    живому хосту обязан подняться прямо на тесте — пинком файла секрета в песочнице либо
+    блокировкой сокета, а не пропуститься молча.
+    """
     _sandbox(tmp_path, monkeypatch)
 
     with _no_machine(str(tmp_path)):
@@ -210,6 +217,9 @@ def test_nothing_real_is_read(tmp_path, monkeypatch):
 
         assert _live_verdicts() == [(False, '', 'эта сессия ответов не ждёт')] * 2, \
             'без меток в песочнице сессия никого не ждёт; живой `DSH_HOME` не прочитан'
+
+        with pytest.raises((DshApiError, _Touched)):
+            claude_gate_dsh_alive_check(_data(file_path='x.py'), marks=_marks())
 
 
 # --- Приватные: ниже всех публичных (code_rules.md, §3) -----------------------
@@ -306,28 +316,27 @@ def _fake_waiter(box, owner: str = OWNER, card: str = CARD) -> subprocess.Popen:
     return waiter
 
 
+class _Touched(BaseException):
+    """Застава тронула живую машину.
+
+    Не `Exception`, а `BaseException`: `main` по договору глотает `Exception` и пропускает
+    вызов, поэтому обычное исключение выглядело бы как «всё чисто», а не как провал теста.
+    """
+
+
 @contextlib.contextmanager
 def _no_machine(inside: str):
     """На время блока любое прикосновение к живой машине — провал теста; снято сразу же.
 
-    Пути проверяются на выход за песочницу, а процессы, сокеты и подпроцессы запрещены
-    вовсе: застава их не зовёт, и появление здесь — значит, в тест вернулось живое
-    состояние машины. Патч висит только пока идёт блок, чтобы не запутать сам `pytest`.
+    Пути проверяются на выход за песочницу — песочница при этом живёт и дышит, а процессы,
+    сокеты и подпроцессы запрещены вовсе: застава их не зовёт, и появление здесь — значит,
+    в тест вернулось живое состояние машины. Патч висит только пока идёт блок, чтобы не
+    запутать сам `pytest`.
     """
     real_path, real_open, base = os.path.realpath, builtins.open, os.path.realpath(inside)
 
-    def outside(path) -> str:
-        got = real_path(os.path.expanduser(str(path)))
-
-        if got != base and not got.startswith(base + os.sep):
-            raise AssertionError(f'тест полез в живую машину: {got}')
-
-        return got
-
     def probe_path(path, *args, **kwargs):
-        outside(path)
-
-        return real_path(str(path), *args, **kwargs)
+        return outside(path, *args, **kwargs)
 
     def probe_open(file, *args, **kwargs):
         if isinstance(file, (str, bytes, os.PathLike)) and str(file)[:1] == '/':
@@ -335,13 +344,59 @@ def _no_machine(inside: str):
 
         return real_open(file, *args, **kwargs)
 
-    def forbid(*args, **kwargs):
-        raise AssertionError('застава тронула живую машину, а должна — только песочницу')
+    def probe_stat(what):
+        """Разведка файлом (`exists`, `isdir`, `stat`, …): песочницу меряет, живое — не смеет."""
+        def probe(item, *args, **kwargs):
+            if isinstance(item, (str, bytes, os.PathLike)):
+                outside(item)
 
-    probes = [(os.path, 'realpath', probe_path), (builtins, 'open', probe_open), (os, 'kill', forbid),
-              (os, 'scandir', forbid), (os, 'listdir', forbid), (socket, 'socket', forbid),
-              (subprocess, 'Popen', forbid), (subprocess, 'run', forbid), (subprocess, 'call', forbid)]
+            return what(item, *args, **kwargs)
+
+        return probe
+
+    def probe_node(what):
+        """То же для методов `Path`: путь живёт в самом объекте, а не в аргументе."""
+        def probe(self, *args, **kwargs):
+            outside(self)
+
+            return what(self, *args, **kwargs)
+
+        return probe
+
+    def forbid(*args, **kwargs):
+        raise _Touched('застава тронула живую машину, а должна — только песочницу')
+
+    probes = [(os.path, 'realpath', probe_path), (os.path, 'exists', probe_stat(os.path.exists)),
+              (os.path, 'isdir', probe_stat(os.path.isdir)), (os.path, 'isfile', probe_stat(os.path.isfile)),
+              (os.path, 'getmtime', probe_stat(os.path.getmtime)), (os, 'stat', probe_stat(os.stat)),
+              (os, 'lstat', probe_stat(os.lstat)), (pathlib.Path, 'exists', probe_node(pathlib.Path.exists)),
+              (pathlib.Path, 'is_dir', probe_node(pathlib.Path.is_dir)),
+              (pathlib.Path, 'is_file', probe_node(pathlib.Path.is_file)),
+              (pathlib.Path, 'stat', probe_node(pathlib.Path.stat)), (builtins, 'open', probe_open),
+              (os, 'kill', forbid), (os, 'scandir', forbid), (os, 'listdir', forbid),
+              (socket, 'socket', forbid), (subprocess, 'Popen', forbid), (subprocess, 'run', forbid),
+              (subprocess, 'call', forbid)]
     original = [(where, what, getattr(where, what)) for where, what, _ in probes]
+
+    def outside(path, *args, **kwargs) -> str:
+        """Канонический путь, а вне песочницы — `_Touched`.
+
+        Свои пробы на время молчат: `realpath` сам зовёт `lstat`/`stat`, и без этого замирания
+        проверка вызвала бы сама себя до дна стека.
+        """
+        for where, what, how in original:
+            setattr(where, what, how)
+
+        try:
+            got = real_path(os.path.expanduser(str(path)), *args, **kwargs)
+        finally:
+            for where, what, how in probes:
+                setattr(where, what, how)
+
+        if got != base and not got.startswith(base + os.sep):
+            raise _Touched(f'тест полез в живую машину: {got}')
+
+        return got
 
     for where, what, how in probes:
         setattr(where, what, how)
