@@ -47,8 +47,10 @@ import random
 import sqlite3
 import time
 
+from browser_.browser_cdp_unstick import browser_cdp_unstick
 from browser_.browser_profile import browser_profile_cookies_db, browser_profile_copy_readonly
 from config.config import config_get
+from logging_.logging_ import logger_info
 
 BROWSER_LOGIN_CHECK_CDP = config_get('BROWSER_LOGIN_CHECK_CDP', 'http://127.0.0.1:9223')
 BROWSER_LOGIN_CHECK_MIN_SEC = int(config_get('BROWSER_LOGIN_CHECK_MIN_SEC', '3600'))
@@ -152,6 +154,9 @@ def browser_login_check(names: list = None, *, force: bool = False, sites: dict 
     report = []
 
     with sync_playwright() as playwright:
+        # Вкладка с зависшим JS вешает connect_over_cdp целиком (browser_cdp_unstick.py).
+        for dead in browser_cdp_unstick(cdp):
+            logger_info(f"browser_login_check: закрыта зависшая вкладка {dead['url'][:80]}")
         try:
             browser = playwright.chromium.connect_over_cdp(cdp)
         except Exception as exc:
