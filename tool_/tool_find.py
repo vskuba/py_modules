@@ -195,6 +195,8 @@ def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
         ранжирования; skipped — пути пропущенных проектных корней.
     """
     default = Path(root) if root else TOOL_CATALOG_ROOT
+    if isinstance(extra, (str, Path)):  # один корень строкой не должен разбиться посимвольно
+        extra = [extra]
     given = [item for item in (extra or []) if str(item).strip()]
     env = os.environ.get(TOOL_FIND_ROOTS_ENV, '')
     given += [item for item in env.split(os.pathsep) if item.strip()]

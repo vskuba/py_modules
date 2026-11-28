@@ -49,6 +49,9 @@ def tool_catalog(root=None) -> list[dict]:
 
     ⚠ Файл с синтаксической ошибкой молча пропускается: опись — вспомогательная
     вещь и падать из-за чужой недописанной правки не должна.
+
+    ⚠ В опись попадают только **обычные** файлы: ссылку на устройство или fifo
+    (`zero.py -> /dev/zero`) читали бы до конца памяти, а не до конца файла.
     """
     base = Path(root) if root else TOOL_CATALOG_ROOT
     return _functions(base) + _topics(base)
@@ -59,10 +62,12 @@ def _functions(base: Path) -> list[dict]:
     out = []
 
     for path in file_walk(base, ('.py',)):
+        if not path.is_file():  # symlink на /dev/zero или fifo: чтение не кончается
+            continue
         try:
             source = path.read_text(encoding='utf-8')
             tree = ast.parse(source)
-        except (SyntaxError, UnicodeDecodeError, OSError):
+        except (SyntaxError, UnicodeDecodeError, OSError, MemoryError):
             continue
 
         where = path.relative_to(base).as_posix()

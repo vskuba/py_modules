@@ -141,3 +141,18 @@ def test_contract_cli_from_project_dir(project, tmp_path):
     assert 'ci_/cashier_ci_which.py' in proc.stdout
     assert '[proj/src]' in proc.stdout
     assert 'bin/cai ci_.cashier_ci_which' in proc.stdout
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='нет /dev/zero')
+def test_device_symlink_in_root_is_not_read(project, layer):
+    """Ссылка на устройство внутри корня не выкачивает память: опись читает обычные файлы."""
+    (project / 'ghost_').mkdir()
+    (project / 'ghost_/zero.py').symlink_to('/dev/zero')
+    hits = tool_find('какой репозиторий', root=layer, roots=[project])
+    assert any(h['name'] == 'cashier_ci_which' for h in hits)
+
+
+def test_roots_single_string_is_not_split(project, layer):
+    """Один корень, переданный строкой, — путь, а не список букв пути."""
+    hits = tool_find('какой репозиторий', root=layer, roots=str(project))
+    assert any(h['name'] == 'cashier_ci_which' for h in hits)
