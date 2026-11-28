@@ -65,6 +65,8 @@ namespace-папок, которые проекты импортируют на�
 | `browser_/browser_http.py` | `docs/browser_control.md` — тот же контейнер из shell без asyncio/fastapi; адрес сессии помнит `base` |
 | `web_/web_grab.py` | `docs/web_grab.md` — пачка ссылок в честные файлы: тип по голове, UA, JSON-API в ссылки; ⚠ страница вместо файла — отказ, не `.jpg` с `<html>` |
 | `js_/js_check.py` | `docs/js_check.md` — цел ли JS как браузерный ESM-модуль: парсинг node, адрес поломки, граф импортов; ⚠ `node --check` по `.js` молчит там, где браузер умер бы |
+| `js_/js_test_skip.py` | `docs/js_test_skip.md` — пропуски в mocha/wdio: кто скрыт, кем выключен условием и чем обоснован; путь `describe … › it …`, `.only` как ошибка; ⚠ копии дерева внутри репозитория (`.claude/worktrees`) удваивают числа |
+| `js_/js_mask.py` | `docs/js_mask.md` — JS-текст без строк, комментариев и регулярок, длиной тот же: позиция находки = позиция в исходнике; ⚠ содержимое `${…}` в шаблоне не разбирается |
 | `browser_/browser_pool.py`, `browser_api*`, `browser_view*`, `browser_record`, `browser_inspect`, `browser_selector` | `docs/browser_control.md` — сессии-контексты, рестарт сервиса убивает страницы, скрипты в страницу, селекторы |
 | `browser_/scenario/browser_scenario*.py` | `docs/browser_scenario.md` — действия, ожидание по признаку, секреты, сбор данных, трасса |
 | `browser_/browser_read.py`, `browser_capture`, `browser_watch`, `browser_console`, `browser_cookie`, `browser_file`, `browser_wait` | `docs/browser_page.md` — вопросы к живой странице; **и `docs/web_shot.md`**: разовый кадр или зонд страницы уже умеет `web_` |
@@ -257,6 +259,7 @@ CLI есть у модулей, которыми пользуются «рука
 | `file_.file_walk` | `[корень] [--suffix .py] [--count]` → что вообще обойдёт инструмент, без служебных веток |
 | `data_.data_mask` | `find/mask [--path файл…]`, `sweep [--path файл/папка…] --values файл` → маска секретов; sweep — PASS/FAIL по значениям, FAIL = код 1 |
 | `js_.js_check` | `файл… (.js/.mjs/.html)` → распарсится ли код как браузерный ESM-модуль, адрес поломки, граф импортов |
+| `js_.js_test_skip` | `файл\|каталог… [--json --tag @note --any-comment --fail-on missing_note,only --limit 25]` → пропуски тестов в mocha/wdio: адреса, вложенность, категории `skip`/`conditional`/`only`, обоснования; код возврата — есть ли нарушения |
 | `page_.page_contract` | `--router … --js … [--both]` → ключи ответа против читаемых JS |
 | `commit_.commit_scope` | `[--root]` → изменённое по подсистемам; модули без строки дока |
 | `project_.project_` | `root`, `main-root`, `python`, `env [--only ПРЕФИКС,…]` |
