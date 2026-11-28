@@ -12,7 +12,16 @@
 не заменяет, поэтому у функции есть второй режим: когда запрос покрыт слабо, вместо
 выдуманной выдачи печатается карта — namespace'ы и темы документации, по которым видно,
 куда идти дальше.
+
+Ищем по нескольким слоям: кроме самого `py_modules` — корни проекта (`--root DIR`
+повторяемо или `TOOL_FIND_ROOTS` через `os.pathsep`). Корень — каталог, чьи подкаталоги
+— namespace-ы (как сам `py_modules`: `ci_/` с файлами `ci_*.py`); опись каждого корня
+собирает тот же `tool_catalog`, отдельного сканера нет. Находки помечены меткой корня
+(`[cashier-service-ai/src]`) и строкой запуска (`python -m <ns>.<module>`, а при
+`<root>/../bin/cai` — `bin/cai <module>`). Отсутствие или пустота корня — не ошибка:
+он пропускается одной строкой предупреждения.
 """
+import os
 import re
 import sys
 
@@ -25,9 +34,10 @@ if __package__ in (None, ''):
     sys.path[:] = [item for item in sys.path if item not in ('', '.', _here)]
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tool_.tool_catalog import tool_catalog
+from tool_.tool_catalog import TOOL_CATALOG_ROOT, tool_catalog
 
 TOOL_FIND_LIMIT = 12
+TOOL_FIND_ROOTS_ENV = 'TOOL_FIND_ROOTS'  # дополнительные корни, os.pathsep
 TOOL_FIND_MIN_STEM = 5          # общий кусок, с которого слова считаются роднёй
 TOOL_FIND_PREFIX = 0.85         # общее начало: «картинка» и «картинке» — одно слово
 TOOL_FIND_FRAGMENT = 0.45       # кусок в середине: «логин» внутри «залогиниться» — может, случайность
@@ -46,17 +56,23 @@ TOOL_FIND_STOP = frozenset((
 ))
 
 
-def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None) -> list[dict]:
+def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
+              roots=None) -> list[dict]:
     """Найти инструмент по намерению, сказанному словами.
 
     Args:
         query: что нужно сделать — «снять экран телефона», «залогиниться в панель».
         limit: сколько кандидатов вернуть.
         root: корень py_modules; пусто — тот, где лежит этот файл.
+        roots: дополнительные корни проекта (каталоги, чьи подкаталоги — namespace-ы);
+            читаются и из `TOOL_FIND_ROOTS`, параметр их дополняет, а не заменяет.
 
     Returns:
         list[dict]: записи описи (см. `tool_catalog`) с добавленными `score` и
         `coverage`. Порядок — по убыванию веса. Пусто — не нашлось ничего.
+        При нескольких корнях у записи появляется `root` (метка корня), а у функций
+        чужого корня — `run` (строка запуска); при одном общем слое записей нет —
+        выдача ровно как без этой возможности.
 
     ⚠ `coverage` важнее `score` и считается **по качеству**, а не по числу слов:
     точное совпадение даёт 1.0, общее начало — `TOOL_FIND_PREFIX`, кусок в
@@ -66,12 +82,30 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None) -> list[dict]
 
     ⚠ Совпадение чисто лексическое. Синонимы без общего корня («залогиниться» и
     «вошедший клиент») не встретятся: для них и существует карта.
+
+    ⚠ Оценивание общее для всех корней: при равном весе находка проектного корня
+    идёт выше находки общего слоя — порядком roots (сначала проектные, слой последний).
     """
+    bases, skipped = _roots(roots, root)
+    _warn_roots(skipped)
+
     wanted = _tokens(query)
     if not wanted:
         return []
 
-    records = [r for r in tool_catalog(root) if r['where'] != TOOL_FIND_SELF]
+    records: list[dict] = []
+    rank_of: list[int] = []
+    for rank, base in enumerate(bases):
+        for record in base['records']:
+            if record['where'] == TOOL_FIND_SELF:
+                continue
+            if not base['default'] or len(bases) > 1:
+                record['root'] = base['tag']
+                if record['kind'] == 'func' and not base['default']:
+                    record['run'] = _run(base['base'], record['where'])
+            records.append(record)
+            rank_of.append(rank)
+
     vocab: dict[str, dict[int, float]] = {}
 
     for index, record in enumerate(records):
@@ -101,7 +135,8 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None) -> list[dict]
     # Вес умножается на покрытие, а не складывается с ним. Иначе одно слово,
     # попавшее в имя функции (вес 5), перевешивает три слова, попавшие в описание
     # темы, — и лучший ответ уезжает вниз, что и случилось на «разовый запрос к базе».
-    ranked = sorted(score, key=lambda i: (-score[i] * coverage[i], records[i]['where']))
+    ranked = sorted(score, key=lambda i: (-score[i] * coverage[i], rank_of[i],
+                                          records[i]['where']))
 
     out = []
     for index in ranked[:limit]:
@@ -113,19 +148,105 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None) -> list[dict]
     return out
 
 
-def tool_find_map(root=None) -> dict:
+def tool_find_map(root=None, roots=None, warn: bool = True) -> dict:
     """Карта библиотеки — куда идти, когда поиск словами не помог.
 
     Args:
         root: корень py_modules; пусто — тот, где лежит этот файл.
+        roots: дополнительные корни проекта; читаются и из `TOOL_FIND_ROOTS`.
+        warn: печатать ли строку пропущенных корней (гасят, когда предупреждение
+            уже показал предшествующий вызов того же запуска).
 
     Returns:
-        dict: `namespaces` — список `(namespace, сколько функций, сколько с CLI)`
-        по убыванию размера; `topics` — список `(тема, о чём она)` из индекса
-        документации.
+        dict: `roots` — список `{tag, namespaces}` по каждому найденному корню, где
+        `namespaces` — `(namespace, сколько функций, сколько с CLI)` по убыванию
+        размера; `namespaces` — то же для первого корня (совместимость);
+        `topics` — список `(тема, о чём она)` из индекса документации.
     """
-    records = tool_catalog(root)
+    bases, skipped = _roots(roots, root)
+    if warn:
+        _warn_roots(skipped)
 
+    charts = [{'tag': base['tag'], 'namespaces': _namespaces(base['records'])}
+              for base in bases]
+    topics = [(r['name'], r['summary']) for base in bases for r in base['records']
+              if r['kind'] == 'topic']
+
+    return {'roots': charts,
+            'namespaces': charts[0]['namespaces'] if charts else [],
+            'topics': topics}
+
+
+def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
+    """Корни поиска: проектные вперёд, общий слой последним.
+
+    Корень — каталог, чьи подкаталоги — namespace-ы (как сам `py_modules`: пакет
+    `ci_/` с файлами `ci_*.py`); опись берётся тем же `tool_catalog`, отдельного
+    сканера для проекта нет. Повторяющиеся пути считаются один раз. Несуществующий
+    или пустой **проектный** корень — не ошибка: он уходит в `skipped`; пустой общий
+    слой молча даёт пустую выдачу, как и раньше.
+
+    Args:
+        extra: корни из `--root`; к ним добавляются пути из `TOOL_FIND_ROOTS`.
+        root: общий слой; пусто — тот, где лежит `tool_catalog`.
+
+    Returns:
+        (bases, skipped): bases — `{base, tag, default, records}` в порядке
+        ранжирования; skipped — пути пропущенных проектных корней.
+    """
+    default = Path(root) if root else TOOL_CATALOG_ROOT
+    given = [item for item in (extra or []) if str(item).strip()]
+    env = os.environ.get(TOOL_FIND_ROOTS_ENV, '')
+    given += [item for item in env.split(os.pathsep) if item.strip()]
+
+    bases: list[dict] = []
+    skipped: list[str] = []
+    seen: set[str] = set()
+    todo = [(item, True) for item in given] + [(default, False)]
+
+    for item, is_project in todo:
+        base = Path(item).resolve()
+        if str(base) in seen:
+            continue
+        seen.add(str(base))
+
+        records = tool_catalog(base) if base.is_dir() else []
+        if not records:
+            if is_project:
+                skipped.append(str(base))
+            continue
+
+        bases.append({
+            'base': base,
+            'tag': _tag(base),
+            'default': str(base) == str(Path(default).resolve()),
+            'records': records,
+        })
+
+    # Порядок решает ничьи: проектные корни раньше общего слоя, внутри порядка — как даны.
+    bases.sort(key=lambda item: item['default'])
+
+    return bases, skipped
+
+
+def _tag(base: Path) -> str:
+    """Короткая метка корня для выдачи: `cashier-service-ai/src`, `py_modules`."""
+    base = Path(base).resolve()
+    if base.name == 'py_modules':
+        return base.name
+    return f'{base.parent.name}/{base.name}' if base.parent.name else (base.name or '.')
+
+
+def _run(base: Path, where: str) -> str:
+    """Как запустить найденный модуль: `bin/cai <module>` или `python -m <ns>.<module>`."""
+    module = where[:-3].replace('/', '.') if where.endswith('.py') else where
+    if (base.parent / 'bin' / 'cai').is_file():  # у корня `src` сосед — `bin` проекта
+        return f'bin/cai {module}'
+    return f'python -m {module}'
+
+
+def _namespaces(records: list[dict]) -> list[tuple]:
+    """Namespace-ы описи: `(имя, функций, из них с CLI)` по убыванию размера."""
     counts: dict[str, list] = {}
     for record in records:
         if record['kind'] != 'func':
@@ -135,33 +256,38 @@ def tool_find_map(root=None) -> dict:
         row[0] += 1
         row[1] += 1 if record['cli'] else 0
 
-    namespaces = sorted(
-        ((space, row[0], row[1]) for space, row in counts.items()),
-        key=lambda item: (-item[1], item[0])
-    )
-    topics = [(r['name'], r['summary']) for r in records if r['kind'] == 'topic']
+    return sorted(((space, row[0], row[1]) for space, row in counts.items()),
+                  key=lambda item: (-item[1], item[0]))
 
-    return {'namespaces': namespaces, 'topics': topics}
+
+def _warn_roots(skipped: list[str]) -> None:
+    """Одна строка про пропущенные корни: отсутствие корня — не ошибка запуска."""
+    if skipped:
+        print(f'⚠ Корни пропущены (нет или пусты): {", ".join(skipped)}', file=sys.stderr)
 
 
 def main() -> None:
-    """CLI: `python -m tool_.tool_find «намерение» [--limit N] [--map]`."""
+    """CLI: `python -m tool_.tool_find «намерение» [--limit N] [--root DIR] [--map]`."""
     import argparse
 
     ap = argparse.ArgumentParser(
-        description='Найти инструмент py_modules по намерению, сказанному словами.')
+        description='Найти инструмент по намерению, сказанному словами: общий слой '
+                    'py_modules и корни инструментов проекта.')
     ap.add_argument('query', nargs='*', help='что нужно сделать, обычными словами')
     ap.add_argument('--limit', type=int, default=TOOL_FIND_LIMIT)
+    ap.add_argument('--root', action='append', default=[], metavar='DIR',
+                    help='каталог проекта, чьи подкаталоги — namespace-ы (`src`); '
+                         'повторяемо; ещё корни читаются из TOOL_FIND_ROOTS')
     ap.add_argument('--map', action='store_true',
-                    help='не искать, а показать карту namespace и тем')
+                    help='не искать, а показать карту namespace по каждому корню и тем')
     ns = ap.parse_args()
 
     if ns.map or not ns.query:
-        _map_print(tool_find_map())
+        _map_print(tool_find_map(roots=ns.root))
         return
 
     query = ' '.join(ns.query)
-    found = tool_find(query, limit=ns.limit)
+    found = tool_find(query, limit=ns.limit, roots=ns.root)
     best = max((f['coverage'] for f in found), default=0.0)
 
     if found:
@@ -173,7 +299,7 @@ def main() -> None:
               ' слова совпали обрывками, а не целиком.')
         print('  Возьмите namespace или тему с карты ниже и спросите ещё раз'
               ' теми словами, которыми описан модуль.\n')
-        _map_print(tool_find_map())
+        _map_print(tool_find_map(roots=ns.root, warn=False))
 
 
 def _tokens(text: str) -> list[str]:
@@ -221,18 +347,29 @@ def _found_print(found: list[dict]) -> None:
         else:
             head = f"📄 {item['where']}"
 
+        head += f"  [{item['root']}]" if 'root' in item else ''
+
         print(f"  {head}  ({item['coverage']:.0%})")
+        if item.get('run'):
+            print(f"      запуск: {item['run']}")
         if item['summary']:
             print(f"      {item['summary']}")
 
 
 def _map_print(chart: dict) -> None:
-    """Печать карты: namespace со счётчиком и темы документации одной строкой."""
-    print('📦 NAMESPACE (функций / из них модулей с CLI)')
-    for space, total, cli in chart['namespaces']:
-        print(f'  {space:<22} {total:>3} / {cli}')
+    """Печать карты: namespace со счётчиком (по каждому корню) и темы одной строкой."""
+    parts = chart.get('roots') or [{'tag': '', 'namespaces': chart.get('namespaces', [])}]
+    multi = len(parts) > 1
 
-    print('\n📄 ТЕМЫ')
+    for part in parts:
+        title = '📦 NAMESPACE (функций / из них модулей с CLI)'
+        print(f'{title} — [{part["tag"]}]' if multi else title)
+        for space, total, cli in part['namespaces']:
+            print(f'  {space:<22} {total:>3} / {cli}')
+        if multi:
+            print()
+
+    print('📄 ТЕМЫ' if multi else '\n📄 ТЕМЫ')
     for name, about in chart['topics']:
         print(f'  {name:<22} {about[:96]}')
 
