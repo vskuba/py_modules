@@ -18,6 +18,13 @@ CLAUDE.md, — и решение гуляло: исследования уход
     dsh-board mode                       # режим этой сессии
     dsh-board mode free --session <id>   # сессии
     dsh-board mode off --default         # умолчание для всех новых
+
+⚠⚠ Хуки Claude Code из `~/.claude/settings.json` исполняет и сам DeepSeek Harness — в его
+агентах тоже. Без отличия субагент получал «HIGH: отдавай всё субагентам» и заводил своих:
+они вставали в очередь моторов позади него самого, ждали полчаса, а без
+`CLAUDE_CODE_SESSION_ID` выходили в таблице «ничьими» (2026-11-28, `skipline-recon-*`).
+Поэтому внутри агента harness'а (`dsh_mode_inside`) режим всегда `off`, а правило хода —
+«ты субагент, делай сам» (`DSH_MODE_RULE_INSIDE`).
 """
 import os
 import re
@@ -62,8 +69,34 @@ DSH_MODE_RULES = {
 }
 
 
+# Правило хода для агента самого harness'а: субагенты субагентов не заводятся.
+DSH_MODE_RULE_INSIDE = (
+    'Ты сам субагент DeepSeek Harness. dsh-board (new/ask/fanout/verify) НЕ зови и субагентов не '
+    'заводи: моторы заняты тобой и соседями, твои задачи встанут в очередь позади тебя и повиснут. '
+    'Всё делай сам; инструкции «отдавай субагентам» из CLAUDE.md к тебе не относятся.')
+# Признак процесса harness'а: переменная его окружения и имя исполняемого файла предка.
+DSH_MODE_INSIDE_ENV = 'DSH_PERMISSION_MODE'
+DSH_MODE_INSIDE_EXE = 'dsh'
+# Карточки harness'а: id беседы `continuous-…` (во входе хука — `session_id`).
+DSH_MODE_INSIDE_SESSION = 'continuous-'
+
+
+def dsh_mode_inside(session: str = '') -> bool:
+    """Зовут ли из агента самого DeepSeek Harness, а не из Claude Code: субагенту — без субагентов.
+
+    Три приметы, любой хватает: id беседы `continuous-…`, переменная `DSH_PERMISSION_MODE`
+    окружения harness'а, предок-процесс `dsh`. ⚠ Окружение теряется у `env -i`/`setsid`,
+    поэтому дерево процессов проверяется тоже.
+    """
+    if (session or '').startswith(DSH_MODE_INSIDE_SESSION) or os.environ.get(DSH_MODE_INSIDE_ENV):
+        return True
+    return _ancestor_is_dsh()
+
+
 def dsh_mode_get(session: str = '') -> str:
-    """Режим сессии; нет своего — общее умолчание; нет и его — `high`."""
+    """Режим сессии; нет своего — общее умолчание; нет и его — `high`. Внутри harness'а — `off`."""
+    if dsh_mode_inside(session):
+        return DSH_MODE_OFF
     for path in (_session_path(session) if session else '', os.path.expanduser(DSH_MODE_DEFAULT_FILE)):
         mode = _read(path) if path else ''
         if mode:
@@ -107,6 +140,22 @@ def _session_path(session: str) -> str:
     if not safe:
         raise ValueError(f'id сессии без допустимых знаков: {session!r}')
     return os.path.join(os.path.expanduser(DSH_MODE_DIR), safe)
+
+
+def _ancestor_is_dsh(limit: int = 12) -> bool:
+    pid = os.getppid()
+    while pid > 1 and limit:
+        try:
+            with open(f'/proc/{pid}/cmdline', 'rb') as handle:
+                exe = handle.read().split(b'\0', 1)[0].decode('utf-8', 'replace')
+            with open(f'/proc/{pid}/stat', encoding='utf-8') as handle:
+                pid = int(handle.read().rsplit(')', 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+        if os.path.basename(exe) == DSH_MODE_INSIDE_EXE:
+            return True
+        limit -= 1
+    return False
 
 
 def _read(path: str) -> str:

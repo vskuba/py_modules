@@ -69,13 +69,20 @@ def dsh_saving_owner_mark(session: str, owner: str = None) -> None:
     """Пометить карточку сессией Claude Code, которая её завела (по умолчанию — из окружения).
 
     Без пометки экономию не разложить по сессиям Claude: хост про оркестратора не знает.
-    Пустой владелец (зовут не из Claude Code) — ничего не пишется.
+
+    Хозяин ищется трижды: довод, окружение (`CLAUDE_CODE_SESSION_ID`), затем дерево
+    процессов — предок-`claude` с записью `~/.claude/sessions/<pid>.json`. ⚠ Окружение
+    теряется у `setsid`/`env -i`/служб, и карточка становилась «ничьей» без следа. Поэтому
+    рядом всегда пишется `by` — цепочка предков (pid, команда, папка): не нашёлся хозяин —
+    по ней видно, кто завёл.
     """
-    owner = owner or os.environ.get(DSH_SAVING_OWNER_ENV) or ''
-    if not owner or not session:
+    if not session:
         return
+    by = _owner_ancestors()
+    owner = owner or os.environ.get(DSH_SAVING_OWNER_ENV) or next(
+        (row['claude'] for row in by if row.get('claude')), '')
     owners = _owners_read()
-    owners.setdefault(_key(session), {'owner': owner, 'at': time.time(), 'sent': 0})
+    owners.setdefault(_key(session), {'owner': owner, 'at': time.time(), 'sent': 0, 'by': by})
     _json_write(_dsh_home(DSH_SAVING_OWNERS), owners)
 
 
@@ -390,6 +397,30 @@ def _key(session: str) -> str:
 
 def _owners_read() -> dict:
     return _json_read(_dsh_home(DSH_SAVING_OWNERS)) or {}
+
+
+def _owner_ancestors(limit: int = 8) -> list:
+    # Цепочка предков от родителя вверх: pid, команда, папка; у предка-`claude` — его
+    # сессия из `~/.claude/sessions/<pid>.json` (там Claude Code пишет id своей беседы).
+    chain, pid = [], os.getppid()
+    while pid > 1 and len(chain) < limit:
+        try:
+            with open(f'/proc/{pid}/cmdline', 'rb') as handle:
+                cmd = handle.read().replace(b'\0', b' ').decode('utf-8', 'replace').strip()
+            with open(f'/proc/{pid}/stat', encoding='utf-8') as handle:
+                parent = int(handle.read().rsplit(')', 1)[1].split()[1])
+            cwd = os.readlink(f'/proc/{pid}/cwd')
+        except (OSError, ValueError, IndexError):
+            break
+        row = {'pid': pid, 'cmd': cmd[:200], 'cwd': cwd}
+        session = (_json_read(os.path.expanduser(f'~/.claude/sessions/{pid}.json')) or {}).get('sessionId')
+        if session:
+            row['claude'] = session
+            chain.append(row)
+            break
+        chain.append(row)
+        pid = parent
+    return chain
 
 
 def _dsh_home(name: str) -> str:

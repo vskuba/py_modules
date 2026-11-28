@@ -15,12 +15,16 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from dsh_.dsh_mode import dsh_mode_get, dsh_mode_rule, dsh_mode_set, dsh_mode_switch  # noqa: E402
+from dsh_.dsh_mode import (DSH_MODE_RULE_INSIDE, dsh_mode_get, dsh_mode_inside, dsh_mode_rule,  # noqa: E402
+                           dsh_mode_set, dsh_mode_switch)
 
 
 def claude_hook_dsh_mode_context(data: dict) -> str:
     """Текст для контекста модели: правило режима, а при переключении — и отчёт о нём."""
     session = data.get('session_id') or ''
+    # Хук исполняет и сам harness — его агенту правило «отдавай субагентам» не к месту.
+    if dsh_mode_inside(session):
+        return DSH_MODE_RULE_INSIDE
     switched = dsh_mode_switch(data.get('prompt', ''))
     if switched and session:
         dsh_mode_set(switched, session=session)

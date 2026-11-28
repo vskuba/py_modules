@@ -44,6 +44,7 @@ import time
 
 from dsh_.dsh_api import DSH_API_ADDR_DEFAULT, DSH_API_HOME_DEFAULT, DshApiError, \
     DshApiUnavailable, DshApiUnreachable, dsh_api_call, dsh_api_get, dsh_api_poll, dsh_api_post
+from dsh_.dsh_mode import dsh_mode_inside
 from dsh_.dsh_saving import dsh_saving_owner_mark, dsh_saving_sent
 from dsh_.dsh_wait import dsh_wait_done, dsh_wait_expect
 from dsh_.dsh_worktree import DshWorktreeError, dsh_worktree_dirty, dsh_worktree_drop, dsh_worktree_merged, \
@@ -53,6 +54,8 @@ from dsh_.dsh_session import dsh_session_archive, dsh_session_cancel, dsh_sessio
     dsh_session_prompt, dsh_session_round_pair, dsh_session_title, dsh_session_turn_log, \
     dsh_session_turn_reply
 
+# Обход запрета «субагент не заводит субагентов» (dsh_board_session_new) — только руками.
+DSH_BOARD_NESTED_ENV = 'DSH_BOARD_NESTED'
 # Потолок ожидания ответа субагента по умолчанию, с.
 DSH_BOARD_WAIT_TIMEOUT = 1800
 # Сколько готовых кругов этой карточки брать для обычного срока (`dsh_board_eta`) и каким
@@ -365,8 +368,15 @@ def dsh_board_session_new(cwd: str, title: str, full_access: bool = True, robot:
         id новой сессии.
 
     Raises:
-        DshBoardError: ручка ответила без id сессии.
+        DshBoardError: ручка ответила без id сессии; зовут из агента самого harness'а.
+
+    ⚠⚠ Субагент субагентов не заводит (`dsh_mode_inside`): его задачи встают в очередь
+    моторов позади него самого и висят, а без хозяина выходят в таблице «ничьими».
+    Обход — `DSH_BOARD_NESTED=1`, только руками.
     """
+    if dsh_mode_inside() and not os.environ.get(DSH_BOARD_NESTED_ENV):
+        raise DshBoardError('субагент не заводит субагентов: моторы заняты тобой и соседями, '
+                            'задача встанет в очередь позади тебя. Сделай это сам.')
     # Хост не принимает cwd отдельно от workspace (see DSH_BOARD_WORKTREE_WORKSPACE),
     # поэтому копией карточки рулит только промпт, а workspace у всех них — общий.
     place = os.path.realpath(_worktree_workspace(make=True)) if worktree and worktree.get('path') \
