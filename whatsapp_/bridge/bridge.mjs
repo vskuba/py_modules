@@ -20,6 +20,13 @@ const SESSION = process.env.WHATSAPP_SESSION_DIR
 const OPEN_TIMEOUT_MS = 45_000;
 const LOGIN_TIMEOUT_MS = 180_000;
 
+const FLUSH_MS = 4000;   // Baileys пишет ключи асинхронно: выйти раньше — получить пустой creds.json
+const flush = () => new Promise((r) => setTimeout(r, FLUSH_MS));
+function hasCreds() {
+    try { return Boolean(JSON.parse(fs.readFileSync(path.join(SESSION, 'creds.json'), 'utf8')).me?.id); }
+    catch { return false; }
+}
+
 const out = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
 const die = (error, code = 1) => { out({ok: false, error}); process.exit(code); };
 
@@ -95,6 +102,7 @@ async function send(opt) {
         }
         if (opt.text) ids.push((await sock.sendMessage(found.jid, {text: opt.text})).key.id);
         await new Promise((r) => setTimeout(r, 2500));   // дать сообщениям уйти до закрытия сокета
+        await flush();
         out({ok: true, to: found.jid, ids});
     } finally { sock.end(); }
 }
@@ -103,11 +111,14 @@ const [cmd, ...rest] = process.argv.slice(2);
 try {
     if (cmd === 'login') {
         const sock = await connect({qr: true, timeout: LOGIN_TIMEOUT_MS});
+        await flush();
+        if (!hasCreds()) die('вход не сохранился (creds.json пуст) — повторите `login`');
         out({ok: true, me: sock.user?.id});
         sock.end();
     } else if (cmd === 'status') {
-        if (!fs.existsSync(path.join(SESSION, 'creds.json'))) die('сессии нет — сначала `login`', 2);
+        if (!hasCreds()) die('сессии нет — сначала `login`', 2);
         const sock = await connect();
+        await flush();
         out({ok: true, me: sock.user?.id});
         sock.end();
     } else if (cmd === 'send') {
