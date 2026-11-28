@@ -10,3 +10,5 @@ __pycache__/
 # Папки IDE
 .idea/
 .vscode/
+# мост WhatsApp: зависимости ставятся npm install
+whatsapp_/bridge/node_modules/
