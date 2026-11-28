@@ -25,6 +25,8 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
+from html.parser import HTMLParser
 
 TEXT_HUMANIZE_BIN = os.environ.get('GX10_BIN', os.path.expanduser('~/.claude/bin/gx10'))
 TEXT_HUMANIZE_TOKENS = 6000
@@ -50,6 +52,16 @@ Keep the structure: same headings, same list items in the same order. \
 Tokens like §1§ are placeholders: copy each one exactly once, unchanged. \
 Never translate or alter code, JSON, URLs, ids, uuids, numbers, field names, PASS and FAIL. \
 {keep}{glossary}Output ONLY the rewritten text, no comments, no markdown fences around it."""
+
+TEXT_HUMANIZE_HTML_NOTE = """ The input is a list of HTML snippets, each starts with a marker like @@7@@. \
+Return EVERY snippet under the same marker, in the same order, one marker per snippet. \
+Keep inline tags (<b>, <i>, <a href=…>, <code>, <span>) and their attributes exactly, around the same words. \
+Never add or remove a tag."""
+TEXT_HUMANIZE_MIN_ITEM = 40    # короче — ярлык или заголовок, переписывать нечего
+TEXT_HUMANIZE_BATCH = 2500     # знаков текста на запрос в html-режиме
+_BLOCKS = frozenset('p li td th summary figcaption dd dt h1 h2 h3 h4 h5 h6 blockquote'.split())
+_CONTAINERS = frozenset("""div section article aside header footer main nav ul ol table thead tbody tr
+details figure pre svg script style""".split())
 
 _HTML_HINT = re.compile(r'<(?:/?(?:p|div|h[1-6]|ul|ol|li|table|body|html|section))\b', re.I)
 _PLACEHOLDER = re.compile(r'§(\d+)§')
@@ -83,9 +95,7 @@ def text_humanize(text: str, lang: str = '', fmt: str = 'auto', tone: str = 'pla
     fmt = _pick_fmt(text) if fmt == 'auto' else fmt
     system = _system(lang, tone, keep, glossary)
     if fmt == 'html':
-        from html_.html_translate import html_translate_html
-        got = html_translate_html(text, lang=lang, call=call, system=system)
-        return {'text': got['html'], 'fmt': fmt, 'chunks': got['chunks'], 'retried': got['retried']}
+        return _humanize_html(text, system + TEXT_HUMANIZE_HTML_NOTE, call)
     return _humanize_plain(text, fmt, system, call)
 
 
@@ -108,6 +118,14 @@ def text_humanize_file(src_file: str, out_file: str = '', **kwargs) -> dict:
     return {**got, 'out': out_file}
 
 
+def text_humanize_leaves(html_text: str) -> list:
+    """Где в HTML живёт текст абзацев, пунктов и ячеек: список (начало, конец) внутренностей.
+
+    Разметка у исходника и у переписанного совпадает, поэтому k-й элемент одного — k-й другого.
+    """
+    return _leaf_spans(html_text)
+
+
 def text_humanize_gx10(text: str, system: str, bin_path: str = TEXT_HUMANIZE_BIN,
                        timeout: float = TEXT_HUMANIZE_TIMEOUT) -> str:
     """Один кусок через gx10: материал в stdin, правила — системным промптом."""
@@ -128,6 +146,94 @@ def text_humanize_gx10(text: str, system: str, bin_path: str = TEXT_HUMANIZE_BIN
 
 
 # ── приватное ──
+
+
+def _humanize_html(html_text: str, system: str, call) -> dict:
+    """HTML: модели уходит только текст абзацев/пунктов/ячеек, разметка страницы не трогается.
+
+    Не прошедший сверку элемент остаётся как был (`kept` в счёте), страница не падает.
+    """
+    spans = [(a, b) for a, b in _leaf_spans(html_text)
+             if len(re.sub(r'<[^>]+>', '', html_text[a:b]).strip()) >= TEXT_HUMANIZE_MIN_ITEM]
+    items = {i: re.sub(r'\s+', ' ', html_text[a:b]).strip() for i, (a, b) in enumerate(spans)}
+    new, retried, kept = {}, [], 0
+    for batch in _batches(items):
+        got = _ask_items(batch, system, call)
+        bad = [i for i in batch if i not in got or _item_diff(batch[i], got[i])]
+        if bad:
+            retried.extend(bad)
+            again = _ask_items({i: batch[i] for i in bad}, system, call)
+            got.update({i: again[i] for i in bad if i in again and not _item_diff(batch[i], again[i])})
+        for i in batch:
+            if i in got and not _item_diff(batch[i], got[i]):
+                new[i] = got[i]
+            else:
+                kept += 1
+    out, pos = [], 0
+    for i, (a, b) in enumerate(spans):
+        out.append(html_text[pos:a])
+        out.append(new.get(i, html_text[a:b]))
+        pos = b
+    out.append(html_text[pos:])
+    return {'text': ''.join(out), 'fmt': 'html', 'chunks': len(items), 'retried': retried,
+            'changed': len(new), 'kept': kept}
+
+
+def _ask_items(batch: dict, system: str, call) -> dict:
+    payload = '\n'.join(f'@@{i}@@ {t}' for i, t in batch.items())
+    answer = call(payload, system)
+    parts = re.split(r'^@@(\d+)@@[ \t]*', answer, flags=re.M)
+    return {int(parts[k]): parts[k + 1].strip() for k in range(1, len(parts) - 1, 2)
+            if int(parts[k]) in batch}
+
+
+def _batches(items: dict):
+    cur, size = {}, 0
+    for i, t in items.items():
+        if cur and size + len(t) > TEXT_HUMANIZE_BATCH:
+            yield cur
+            cur, size = {}, 0
+        cur[i] = t
+        size += len(t)
+    if cur:
+        yield cur
+
+
+def _item_diff(src: str, out: str) -> list:
+    """Расхождение одного элемента: теги, содержимое `<code>`, числа, PASS/FAIL."""
+    tags = Counter(re.findall(r'</?[a-zA-Z][a-zA-Z0-9]*', src)) != Counter(re.findall(r'</?[a-zA-Z][a-zA-Z0-9]*', out))
+    codes = sorted(re.findall(r'<code[^>]*>.*?</code>', src)) != sorted(re.findall(r'<code[^>]*>.*?</code>', out))
+    refs = sorted(re.findall(r'(?:href|src)="[^"]*"', src)) != sorted(re.findall(r'(?:href|src)="[^"]*"', out))
+    plain = _diff(re.sub(r'<[^>]+>', '', src), re.sub(r'<[^>]+>', '', out))
+    return (['теги'] if tags else []) + (['code'] if codes else []) + (['ссылки'] if refs else []) + plain
+
+
+def _leaf_spans(html_text: str) -> list:
+    """Внутренности «листовых» блоков (абзац, пункт, ячейка…) как пары (начало, конец) в тексте."""
+    starts = [0]
+    for line in html_text.split('\n'):
+        starts.append(starts[-1] + len(line) + 1)
+    found, stack = [], []   # stack: [tag, внутренность с, есть ли вложенный блок]
+
+    class _P(HTMLParser):
+        def _off(self):
+            line, col = self.getpos()
+            return starts[line - 1] + col
+
+        def handle_starttag(self, tag, attrs):
+            if tag in _BLOCKS or tag in _CONTAINERS:
+                for frame in stack:
+                    frame[2] = True
+                stack.append([tag, self._off() + len(self.get_starttag_text()), False])
+
+        def handle_endtag(self, tag):
+            if (tag in _BLOCKS or tag in _CONTAINERS) and stack and stack[-1][0] == tag:
+                frame = stack.pop()
+                if tag in _BLOCKS and not frame[2]:
+                    found.append((frame[1], self._off()))
+
+    _P(convert_charrefs=False).feed(html_text)
+    return found
 
 
 def _humanize_plain(text: str, fmt: str, system: str, call) -> dict:
@@ -222,7 +328,7 @@ def _cli(argv=None):
         print(f'отказ: {exc}', file=sys.stderr)
         return 1
     print(f"{got['out'] or '<stdout>'}: {got['fmt']}, кусков {got['chunks']}, "
-          f"повторов {len(got['retried'])}", file=sys.stderr)
+          f"повторов {len(got['retried'])}" + (f", оставлено как было {got['kept']}" if got.get('kept') else ''), file=sys.stderr)
     return 0
 
 

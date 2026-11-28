@@ -33,9 +33,33 @@ def test_lost_list_item_retried_once_then_ok():
     assert got['retried'] == [1] and '- пункт два' in got['text']
 
 
-def test_html_goes_by_sections_with_tag_check():
-    html = '<html><body><h2>A</h2><p>Стоит отметить, что да</p></body></html>'
-    got = text_humanize(html, call=lambda t, s: t.replace('Стоит отметить, что ', ''))
-    assert got['fmt'] == 'html' and 'Стоит' not in got['text']
-    with pytest.raises(RuntimeError):
-        text_humanize(html, call=lambda t, s: t.replace('</p>', ''))
+LONG = 'Стоит отметить, что система осуществляет мониторинг платежей и 12 сценариев'
+HTML = ('<html><body><nav><a href="#a">Оглавление</a></nav><h2>Заголовок</h2>'
+        f'<p>{LONG} <b>важно</b> <code>payCurrency</code>.</p><ul><li>{LONG} (PASS)</li></ul></body></html>')
+
+
+def _strip(text, system):
+    return text.replace('Стоит отметить, что ', '').replace('система осуществляет мониторинг', 'мы следим за')
+
+
+def test_html_only_text_of_leaf_blocks_changes():
+    got = text_humanize(HTML, call=_strip)
+    assert got['fmt'] == 'html' and got['changed'] == 2 and got['kept'] == 0
+    assert 'Стоит' not in got['text'] and '<nav><a href="#a">Оглавление</a></nav>' in got['text']
+    assert '<b>важно</b> <code>payCurrency</code>' in got['text']
+
+
+def test_html_broken_item_kept_as_is_not_fatal():
+    got = text_humanize(HTML, call=lambda t, s: t.replace('</b>', '').replace('12', '13'))
+    assert got['kept'] == 2 and got['text'] == HTML
+
+
+def test_html_missing_marker_retried_alone():
+    calls = []
+
+    def flaky(text, system):
+        calls.append(text)
+        return '' if len(calls) == 1 else _strip(text, system)
+
+    got = text_humanize(HTML, call=flaky)
+    assert got['changed'] == 2 and len(got['retried']) == 2
