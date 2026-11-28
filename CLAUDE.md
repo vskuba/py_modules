@@ -283,7 +283,7 @@ CLI есть у модулей, которыми пользуются «рука
 | `http_.http_watch` | `URL [--field путь.в.json --header к=в --format value\|json --expect Z]` → значение поля сейчас + проба сторожу; индекс списка числом (`items.0.state`); отказ — не трейсбек |
 | `http_.http_rest` | `call URL [--method --body --auth $КЛЮЧ]` / `schema URL` → вызов с угаданным заголовком, схема тела из ошибки валидации |
 | `http_.http_card` | `--spec card.json --out card.png [--width 1548] [--forbid файл]` → карточка «запрос → ответ» с метками по JSON-пути; метка мимо — код 2, секрет из `--forbid` — PNG не пишется |
-| `text_.text_humanize` | `файл\|- [--out --lang --tone plain\|friendly\|formal --keep Имя]` → ИИ-текст (md/txt/html) переписан понятным языком, факты и числа сверены |
+| `text_.text_humanize` | `файл\|- [--out --lang --tone plain\|friendly\|formal --keep Имя --workers N]` → ИИ-текст (md/txt/html) переписан понятным языком, факты и числа сверены |
 | `html_.html_translate` | `report.html [--out … --lang ru --glossary файл --keep Имя]` → HTML-отчёт переведённым, рез по `<h2>`; разметка куска не сошлась — повтор, снова — падение (код 1) |
 | `crypto_.crypto_pow` | `SEED --bits N [--check NONCE]` → nonce с N ведущими нулями sha256(seed+nonce); сверка готового nonce |
 | `crypto_.crypto_ed25519` | `pair [--seed-text]` / `sign КЛЮЧ «челлендж»` / `verify PUB «челлендж» SIG` `[--encoding hex\|base64url\|base58]` |

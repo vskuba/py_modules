@@ -33,13 +33,13 @@ def test_lost_list_item_retried_once_then_ok():
     assert got['retried'] == [1] and '- пункт два' in got['text']
 
 
-LONG = 'Стоит отметить, что система осуществляет мониторинг платежей и 12 сценариев'
+LONG = 'Стоит отметить, что система осуществляет мониторинг платежей и 12 сценариев проверки'
 HTML = ('<html><body><nav><a href="#a">Оглавление</a></nav><h2>Заголовок</h2>'
         f'<p>{LONG} <b>важно</b> <code>payCurrency</code>.</p><ul><li>{LONG} (PASS)</li></ul></body></html>')
 
 
 def _strip(text, system):
-    return text.replace('Стоит отметить, что ', '').replace('система осуществляет мониторинг', 'мы следим за')
+    return text.replace('Стоит отметить, что ', '')
 
 
 def test_html_only_text_of_leaf_blocks_changes():
@@ -63,3 +63,55 @@ def test_html_missing_marker_retried_alone():
 
     got = text_humanize(HTML, call=flaky)
     assert got['changed'] == 2 and len(got['retried']) == 2
+
+
+SRC_LONG = ('Продавать нужно юридическим фирмам за большие деньги — через их лицензию и их '
+            'ответственность, а не частным лицам.')
+
+
+def test_dropped_clause_flagged_and_retry_gets_feedback():
+    systems = []
+
+    def model(text, system):
+        systems.append(system)
+        if len(systems) == 1:   # первая попытка выбрасывает оборот
+            return text.replace('@@0@@ ' + SRC_LONG, '@@0@@ Продавать нужно юридическим фирмам, а не частным лицам.')
+        return text
+
+    html = f'<html><body><p>{SRC_LONG}</p></body></html>'
+    got = text_humanize(html, call=model)
+    assert len(systems) == 2 and 'rejected' in systems[1] and 'лицензию' in systems[1]
+    assert got['kept'] == 0 and 'лицензию' in got['text']
+
+
+def test_still_dropped_after_retry_keeps_original():
+    html = f'<html><body><p>{SRC_LONG}</p></body></html>'
+    cut = lambda t, s: '@@0@@ Продавать нужно юридическим фирмам, а не частным лицам.'
+    got = text_humanize(html, call=cut)
+    assert got['kept'] == 1 and got['text'] == html
+
+
+def test_filler_removal_and_kept_clause_are_not_a_loss():
+    from text_.text_humanize import _lost_meaning
+    assert _lost_meaning('Стоит отметить, что агенты продолжают жить, продлевают оплату дальше.',
+                         'Агенты продолжают жить и продлевают оплату дальше.') == []
+
+
+def test_workers_same_result_as_sequential_and_order_kept():
+    import threading
+    html = '<html><body>' + ''.join(f'<p>{LONG} номер {n}</p>' for n in range(20)) + '</body></html>'
+    seen = set()
+
+    def model(text, system):
+        seen.add(threading.get_ident())
+        return _strip(text, system)
+
+    from text_ import text_humanize as m
+    old = m.TEXT_HUMANIZE_BATCH
+    m.TEXT_HUMANIZE_BATCH = 200          # много маленьких пачек, чтобы потокам было что делать
+    try:
+        one = text_humanize(html, call=model, workers=1)
+        many = text_humanize(html, call=model, workers=4)
+    finally:
+        m.TEXT_HUMANIZE_BATCH = old
+    assert one['text'] == many['text'] and many['changed'] == 20 and len(seen) > 1

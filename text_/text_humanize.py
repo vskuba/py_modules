@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 
 TEXT_HUMANIZE_BIN = os.environ.get('GX10_BIN', os.path.expanduser('~/.claude/bin/gx10'))
@@ -42,7 +43,10 @@ TEXT_HUMANIZE_LANGS = {'ru': 'Russian', 'en': 'English', 'uk': 'Ukrainian'}
 
 TEXT_HUMANIZE_SYSTEM = """You rewrite text that sounds machine-written into clear human prose. \
 Write in {lang}, the same language as the input. Tone: {tone}. \
-Rules: keep EVERY fact, number, name and conclusion; add nothing new and drop no fact. \
+Rules: keep EVERY fact, number, name, reason, example, condition and conclusion; add nothing new. \
+You may shorten the wording, but never delete a clause or an idea: if the input has three reasons, \
+the output has the same three; "X — through Y and Z" must keep Y and Z. \
+Do not replace a specific term by a vaguer word. \
 Use short direct sentences and concrete words. Cut filler: "it is important to note", \
 "in conclusion", "plays a key role", "is an important aspect", chains of three parallel items \
 made for rhythm, repeated restating of the same point, empty openers and closers. \
@@ -57,6 +61,17 @@ TEXT_HUMANIZE_HTML_NOTE = """ The input is a list of HTML snippets, each starts 
 Return EVERY snippet under the same marker, in the same order, one marker per snippet. \
 Keep inline tags (<b>, <i>, <a href=…>, <code>, <span>) and their attributes exactly, around the same words. \
 Never add or remove a tag."""
+TEXT_HUMANIZE_MIN_RATIO = 0.6  # правка короче 60% оригинала — вероятно выброшена часть мысли
+TEXT_HUMANIZE_MAX_RATIO = 1.6  # длиннее в полтора раза — модель дописала своё
+TEXT_HUMANIZE_MIN_CLAUSE = 2   # оборот из стольких значимых слов проверяется на потерю
+TEXT_HUMANIZE_RETRY_NOTE = " Your previous answer was rejected: {notes}. These notes say what was lost or changed \
+(clauses quoted in Russian). Rewrite those snippets again and keep every dropped clause or idea."
+# Вводные обороты-вода: их вырезание — цель правки, а не потеря смысла.
+TEXT_HUMANIZE_FILLER = re.compile(
+    r'(?:стоит|следует|важно|необходимо|нужно|можно|надо)\s+(?:отметить|подчеркнуть|сказать|заметить)|'
+    r'в\s+заключение|в\s+целом|таким\s+образом|как\s+известно|в\s+связи\s+с\s+этим|'
+    r'it\s+is\s+(?:important|worth)|in\s+conclusion|overall|needless\s+to\s+say', re.I)
+TEXT_HUMANIZE_WORKERS = 4      # запросов к модели разом: на GX10 четыре потока дали ×2,6 (замер)
 TEXT_HUMANIZE_MIN_ITEM = 40    # короче — ярлык или заголовок, переписывать нечего
 TEXT_HUMANIZE_BATCH = 2500     # знаков текста на запрос в html-режиме
 _BLOCKS = frozenset('p li td th summary figcaption dd dt h1 h2 h3 h4 h5 h6 blockquote'.split())
@@ -73,7 +88,7 @@ _HEADING = re.compile(r'^#{1,6}\s', re.M)
 
 
 def text_humanize(text: str, lang: str = '', fmt: str = 'auto', tone: str = 'plain',
-                  keep=(), glossary=(), call=None) -> dict:
+                  keep=(), glossary=(), call=None, workers: int = TEXT_HUMANIZE_WORKERS) -> dict:
     """Переписать ИИ-текст понятным человеческим языком; вернуть {'text', 'fmt', 'chunks', 'retried'}.
 
     Язык не меняется: `lang` только подсказывает модели, пусто — определяется по
@@ -82,6 +97,9 @@ def text_humanize(text: str, lang: str = '', fmt: str = 'auto', tone: str = 'pla
     -> str` подменяет модель — тесты живут без бинаря.
 
     Args:
+        workers: запросов к модели одновременно (куски независимы; порядок и сверка те же).
+            ⚠ Ускоряет, только если сервер модели обслуживает несколько запросов разом;
+            иначе они встанут в очередь и выигрыша не будет.
         tone: `plain` (умолчание), `friendly`, `formal`.
         keep: слова, которые трогать нельзя (продуктовые имена).
         glossary: {'термин': 'как писать'} или список «термин = как писать».
@@ -95,8 +113,8 @@ def text_humanize(text: str, lang: str = '', fmt: str = 'auto', tone: str = 'pla
     fmt = _pick_fmt(text) if fmt == 'auto' else fmt
     system = _system(lang, tone, keep, glossary)
     if fmt == 'html':
-        return _humanize_html(text, system + TEXT_HUMANIZE_HTML_NOTE, call)
-    return _humanize_plain(text, fmt, system, call)
+        return _humanize_html(text, system + TEXT_HUMANIZE_HTML_NOTE, call, workers)
+    return _humanize_plain(text, fmt, system, call, workers)
 
 
 def text_humanize_file(src_file: str, out_file: str = '', **kwargs) -> dict:
@@ -148,7 +166,7 @@ def text_humanize_gx10(text: str, system: str, bin_path: str = TEXT_HUMANIZE_BIN
 # ── приватное ──
 
 
-def _humanize_html(html_text: str, system: str, call) -> dict:
+def _humanize_html(html_text: str, system: str, call, workers: int = 1) -> dict:
     """HTML: модели уходит только текст абзацев/пунктов/ячеек, разметка страницы не трогается.
 
     Не прошедший сверку элемент остаётся как был (`kept` в счёте), страница не падает.
@@ -157,18 +175,11 @@ def _humanize_html(html_text: str, system: str, call) -> dict:
              if len(re.sub(r'<[^>]+>', '', html_text[a:b]).strip()) >= TEXT_HUMANIZE_MIN_ITEM]
     items = {i: re.sub(r'\s+', ' ', html_text[a:b]).strip() for i, (a, b) in enumerate(spans)}
     new, retried, kept = {}, [], 0
-    for batch in _batches(items):
-        got = _ask_items(batch, system, call)
-        bad = [i for i in batch if i not in got or _item_diff(batch[i], got[i])]
-        if bad:
-            retried.extend(bad)
-            again = _ask_items({i: batch[i] for i in bad}, system, call)
-            got.update({i: again[i] for i in bad if i in again and not _item_diff(batch[i], again[i])})
-        for i in batch:
-            if i in got and not _item_diff(batch[i], got[i]):
-                new[i] = got[i]
-            else:
-                kept += 1
+    for got_new, got_retried, got_kept in _pmap(lambda batch: _do_batch(batch, system, call),
+                                                list(_batches(items)), workers):
+        new.update(got_new)
+        retried.extend(got_retried)
+        kept += got_kept
     out, pos = [], 0
     for i, (a, b) in enumerate(spans):
         out.append(html_text[pos:a])
@@ -177,6 +188,29 @@ def _humanize_html(html_text: str, system: str, call) -> dict:
     out.append(html_text[pos:])
     return {'text': ''.join(out), 'fmt': 'html', 'chunks': len(items), 'retried': retried,
             'changed': len(new), 'kept': kept}
+
+
+def _do_batch(batch: dict, system: str, call):
+    """Одна пачка элементов: запрос, сверка, повтор с замечаниями; вернуть (принятые, повторённые, оставленные)."""
+    got = _ask_items(batch, system, call)
+    bad = [i for i in batch if i not in got or _item_diff(batch[i], got[i])]
+    retried = list(bad)
+    if bad:
+        notes = '; '.join(f'@@{i}@@ ' + ', '.join(_item_diff(batch[i], got[i]) or ['пропущен маркер'])
+                          if i in got else f'@@{i}@@ missing' for i in bad)
+        again = _ask_items({i: batch[i] for i in bad},
+                           system + TEXT_HUMANIZE_RETRY_NOTE.format(notes=notes), call)
+        got.update({i: again[i] for i in bad if i in again and not _item_diff(batch[i], again[i])})
+    new = {i: got[i] for i in batch if i in got and not _item_diff(batch[i], got[i])}
+    return new, retried, len(batch) - len(new)
+
+
+def _pmap(fn, items: list, workers: int) -> list:
+    """`map` с порядком результатов как у входа; `workers` потоков (1 — без пула)."""
+    if workers <= 1 or len(items) <= 1:
+        return [fn(one) for one in items]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(fn, items))
 
 
 def _ask_items(batch: dict, system: str, call) -> dict:
@@ -236,22 +270,24 @@ def _leaf_spans(html_text: str) -> list:
     return found
 
 
-def _humanize_plain(text: str, fmt: str, system: str, call) -> dict:
+def _humanize_plain(text: str, fmt: str, system: str, call, workers: int = 1) -> dict:
     masked, saved = _mask(text)
     chunks = _chunks(masked)
-    done, retried = [], []
-    for i, chunk in enumerate(chunks, 1):
+
+    def one(chunk):
         out = call(chunk, system)
+        retried = False
         for attempt in (1, 2):
             diffs = _diff(chunk, out)
             if not diffs:
-                break
+                return out.strip(), retried
             if attempt == 1:
-                retried.append(i)
+                retried = True
                 out = call(chunk, system)
-        if diffs:
-            raise RuntimeError(f'кусок {i}/{len(chunks)} переписан с потерей: ' + '; '.join(diffs))
-        done.append(out.strip())
+        raise RuntimeError('кусок переписан с потерей: ' + '; '.join(diffs))
+    results = _pmap(one, chunks, workers)
+    done = [r[0] for r in results]
+    retried = [i for i, r in enumerate(results, 1) if r[1]]
     result = '\n\n'.join(done)
     result = _PLACEHOLDER.sub(lambda m: saved[int(m.group(1))], result)
     return {'text': result + ('\n' if text.endswith('\n') else ''), 'fmt': fmt,
@@ -282,6 +318,7 @@ def _chunks(masked: str) -> list:
 def _diff(src: str, out: str) -> list:
     """Что потеряно или изменено при переписывании: пусто — всё на месте."""
     diffs = []
+    diffs += _lost_meaning(src, out)
     pairs = (('заглушки', _PLACEHOLDER), ('числа', _NUMBER), ('PASS/FAIL', _WORDS_KEEP),
              ('заголовки', _HEADING), ('пункты списка', _LIST_ITEM))
     for name, rx in pairs:
@@ -289,6 +326,32 @@ def _diff(src: str, out: str) -> list:
         if a != b:
             diffs.append(f'{name}: было {len(a)}, стало {len(b)}')
     return diffs
+
+
+def _lost_meaning(src: str, out: str) -> list:
+    """Признаки выброшенной мысли: слишком короткий ответ или оборот, от которого не осталось ни слова."""
+    plain_out = _words_of(out)
+    found = []
+    bare_src, bare_out = re.sub(r'<[^>]+>', '', src), re.sub(r'<[^>]+>', '', out)
+    if len(bare_src) >= 80:
+        ratio = len(bare_out) / max(len(bare_src), 1)
+        if ratio < TEXT_HUMANIZE_MIN_RATIO:
+            found.append(f'короче оригинала в {1 / max(ratio, 0.01):.1f} раза')
+        elif ratio > TEXT_HUMANIZE_MAX_RATIO:
+            found.append(f'длиннее оригинала в {ratio:.1f} раза')
+    out_stems = {w[:5] for w in plain_out}
+    for clause in re.split(r'[,;:—–.!?()«»]', src):
+        if TEXT_HUMANIZE_FILLER.search(clause):
+            continue
+        stems = [w[:5] for w in _words_of(clause)]
+        if len(stems) >= TEXT_HUMANIZE_MIN_CLAUSE and not any(st in out_stems for st in stems):
+            found.append('потерян оборот «' + clause.strip()[:60] + '»')
+    return found[:3]
+
+
+def _words_of(text: str) -> list:
+    """Значимые слова (5+ букв, строчные) без тегов и заглушек — основа сверки смысла."""
+    return [w.lower() for w in re.findall(r'[^\W\d_]{5,}', re.sub(r'<[^>]+>|§\d+§', ' ', text))]
 
 
 def _system(lang: str, tone: str, keep, glossary) -> str:
@@ -320,10 +383,12 @@ def _cli(argv=None):
     ap.add_argument('--out', default='', help='куда лечь; по умолчанию <имя>.human.<расш>')
     ap.add_argument('--lang', default='', help='язык текста (ru, en, uk); пусто — по кириллице')
     ap.add_argument('--tone', default='plain', help='plain | friendly | formal | своя фраза')
+    ap.add_argument('--workers', type=int, default=TEXT_HUMANIZE_WORKERS,
+                    help='запросов к модели разом (проверь замером, что сервер их держит)')
     ap.add_argument('--keep', action='append', default=[], help='слово не трогать; можно несколько')
     ns = ap.parse_args(argv)
     try:
-        got = text_humanize_file(ns.src, ns.out, lang=ns.lang, tone=ns.tone, keep=ns.keep)
+        got = text_humanize_file(ns.src, ns.out, lang=ns.lang, tone=ns.tone, keep=ns.keep, workers=ns.workers)
     except (RuntimeError, ValueError, OSError) as exc:
         print(f'отказ: {exc}', file=sys.stderr)
         return 1
