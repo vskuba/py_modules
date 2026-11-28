@@ -20,6 +20,8 @@ CLI:
     python -m whatsapp_.whatsapp_ show ID
     python -m whatsapp_.whatsapp_ approve ID      # ⚠ только после «ок» человека
     python -m whatsapp_.whatsapp_ send ID
+    python -m whatsapp_.whatsapp_ listen start|stop   # без слушателя входящие не читаются
+    python -m whatsapp_.whatsapp_ inbox [НОМЕР] [--limit N]
 
 ⚠⚠ Неофициальный канал: WhatsApp запрещает его условиями, номер могут заблокировать,
 а библиотека (Baileys) ломается от обновлений протокола. Не слать рассылки и холодные
@@ -171,12 +173,27 @@ def _cli(argv=None):
     dr.add_argument('--text', default='')
     dr.add_argument('--file', action='append', default=[])
     dr.add_argument('--caption', default='')
+    sub.add_parser('listen').add_argument('action', choices=['start', 'stop'])
+    ib = sub.add_parser('inbox')
+    ib.add_argument('chat', nargs='?', default='')
+    ib.add_argument('--limit', type=int, default=20)
     for name in ('show', 'approve', 'send'):
         sub.add_parser(name).add_argument('id')
     ns = ap.parse_args(argv)
     try:
         if ns.cmd == 'login':
             return whatsapp_login()
+        if ns.cmd == 'listen':
+            from whatsapp_.whatsapp_listen import whatsapp_listen_start, whatsapp_listen_stop
+            got = (whatsapp_listen_start if ns.action == 'start' else whatsapp_listen_stop)()
+            print(json.dumps(got, ensure_ascii=False))
+            return 0 if got['ok'] else 1
+        if ns.cmd == 'inbox':
+            from whatsapp_.whatsapp_inbox import whatsapp_inbox_read
+            for one in whatsapp_inbox_read(ns.chat, ns.limit):
+                print(f"{one['when']} {one['dir']} {one['chat']} {one['name']}: {one['text']}"
+                      + (f" [{one['media']['type']}]" if one['media'] else ''))
+            return 0
         got = {'status': lambda: whatsapp_status(),
                'draft': lambda: whatsapp_draft(ns.to, ns.text, ns.file, ns.caption),
                'show': lambda: whatsapp_show(ns.id), 'approve': lambda: whatsapp_approve(ns.id),
