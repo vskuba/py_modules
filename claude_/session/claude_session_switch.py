@@ -206,7 +206,8 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
         host = _claude_session_switch_badge(row['host'])
         # Строка начинается невидимым сбросом цвета: Claude Code срезает пробелы в начале
         # строки статуса, и без него отступ пропадал у всех строк, кроме подсвеченной своей.
-        lines.append(f"\x1b[0m {close}  {radio} {padded}  {host}     {_claude_session_switch_state(color, state, row['question'])}\x1b[0m "
+        # Значок IDE — перед названием, состояние — сразу за ним (ширина та же: 3 слева + 2+8+4).
+        lines.append(f"\x1b[0m {close}  {radio} {host}\x1b[0m {padded}  {_claude_session_switch_state(color, state, row['question'])}\x1b[0m    "
                      f"{_claude_session_switch_spent(row['tokens_in'], row['tokens_out'])} "
                      f"{_claude_session_switch_spent(row['window_in'], row['window_out'])} "
                      f"{_claude_session_switch_pct(row['window_pct'])}\x1b[90m{bg}\x1b[0m"
@@ -233,8 +234,9 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
             close = _claude_session_switch_link(
                 f"http://{CLAUDE_SESSION_SWITCH_HOST}:{CLAUDE_SESSION_SWITCH_PORT}/close/{orphan['owner']}?hidden=1",
                 _claude_session_switch_cross(f"hidden:{orphan['owner']}" in armed)) + ' '
-        lines.append(f"\x1b[0m {close}   \x1b[38;5;244m {padded} \x1b[0m"
-                     f"{' ' * 11}\x1b[90m{_claude_session_switch_copies(orphan):<8}\x1b[0m {' ' * 12} {' ' * 12} {' ' * 4}"
+        # Значка IDE нет — пустые клетки его ширины перед названием.
+        lines.append(f"\x1b[0m {close}      \x1b[38;5;244m {padded} \x1b[0m"
+                     f"{' ' * 4}\x1b[90m{_claude_session_switch_copies(orphan):<8}\x1b[0m{' ' * 4} {' ' * 12} {' ' * 12} {' ' * 4}"
                      f"  {_claude_session_switch_agents(orphan['agents'])}")
     if len(sessions) > rows:
         lines.append(f'\x1b[0m  \x1b[90m… ещё {len(sessions) - rows}\x1b[0m')
