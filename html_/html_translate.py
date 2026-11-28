@@ -49,7 +49,7 @@ Use natural technical {dst}. Output ONLY the translated HTML fragment, no explan
 
 
 def html_translate_html(html_text: str, lang: str = 'ru', call=None, glossary=(),
-                        keep=(), src: str = 'en') -> dict:
+                        keep=(), src: str = 'en', system: str = '') -> dict:
     """Перевести HTML-отчёт по кускам; вернуть {'html', 'chunks', 'retried'}.
 
     Кусок — часть `<body>` от одного `<h2>` до следующего (голова со стилями и
@@ -66,9 +66,11 @@ def html_translate_html(html_text: str, lang: str = 'ru', call=None, glossary=()
         glossary: {'термин': 'перевод'} или ['термин = перевод'] — фиксированные соответствия.
         keep: слова, которые переводить нельзя (продуктовые имена).
         src: исходный язык подсказки модели.
+        system: готовый системный промпт вместо переводческого — так то же резание
+            и та же сверка разметки служат другой правке куска (`text_humanize`).
     """
     call = call or html_translate_gx10
-    system = _system(lang, glossary, keep, src)
+    system = system or _system(lang, glossary, keep, src)
     head, _, rest = html_text.partition('<body')
     if not rest:
         raise ValueError('в исходнике нет <body> — резать по секциям нечего')
