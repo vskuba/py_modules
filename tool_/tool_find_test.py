@@ -156,3 +156,30 @@ def test_roots_single_string_is_not_split(project, layer):
     """Один корень, переданный строкой, — путь, а не список букв пути."""
     hits = tool_find('какой репозиторий', root=layer, roots=str(project))
     assert any(h['name'] == 'cashier_ci_which' for h in hits)
+
+
+def test_namespace_named_like_a_py_modules_one_is_not_swallowed(tmp_path):
+    """Namespace с именем, которое есть и в общем слое (`deploy_`), не тонет в дубле.
+
+    Так индексировался корень проекта в проверке со стороны `bin/cai`: `ci_` пропадал,
+    когда корень терялся до обхода (строка `roots` перебиралась посимвольно). Проверка
+    держит и это: путь `where` в двух корнях одинаков — но в выдаче обе копии.
+    """
+    same = '''
+        def deploy_query(sql):
+            """Разовый запрос к базе проекта."""
+    '''
+    project = tmp_path / 'proj/src'
+    layer = tmp_path / 'shared/pym'
+    _write(project / 'deploy_/deploy_query.py', same)  # имя namespace есть и в py_modules
+    _write(layer / 'deploy_/deploy_query.py', same)
+
+    hits = tool_find('разовый запрос к базе', root=layer, roots=[project])
+    copies = [h for h in hits if h['name'] == 'deploy_query']
+    assert len(copies) == 2
+    assert copies[0]['root'] == 'proj/src'
+    assert copies[1]['root'].endswith('/pym')
+    assert copies[0]['where'] == copies[1]['where'] == 'deploy_/deploy_query.py'
+
+    hits = tool_find('разовый запрос к базе', root=layer, roots=str(project))
+    assert len([h for h in hits if h['name'] == 'deploy_query']) == 2

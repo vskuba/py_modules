@@ -177,6 +177,42 @@ def tool_find_map(root=None, roots=None, warn: bool = True) -> dict:
             'topics': topics}
 
 
+def main() -> None:
+    """CLI: `python -m tool_.tool_find «намерение» [--limit N] [--root DIR] [--map]`."""
+    import argparse
+
+    ap = argparse.ArgumentParser(
+        description='Найти инструмент по намерению, сказанному словами: общий слой '
+                    'py_modules и корни инструментов проекта.')
+    ap.add_argument('query', nargs='*', help='что нужно сделать, обычными словами')
+    ap.add_argument('--limit', type=int, default=TOOL_FIND_LIMIT)
+    ap.add_argument('--root', action='append', default=[], metavar='DIR',
+                    help='каталог проекта, чьи подкаталоги — namespace-ы (`src`); '
+                         'повторяемо; ещё корни читаются из TOOL_FIND_ROOTS')
+    ap.add_argument('--map', action='store_true',
+                    help='не искать, а показать карту namespace по каждому корню и тем')
+    ns = ap.parse_args()
+
+    if ns.map or not ns.query:
+        _map_print(tool_find_map(roots=ns.root))
+        return
+
+    query = ' '.join(ns.query)
+    found = tool_find(query, limit=ns.limit, roots=ns.root)
+    best = max((f['coverage'] for f in found), default=0.0)
+
+    if found:
+        _found_print(found)
+
+    if best < TOOL_FIND_WEAK:
+        print(f'\n⚠ Запрос «{query}» покрыт слабо'
+              f' (качество совпадений {best:.0%}) — выдаче выше верить не стоит:'
+              ' слова совпали обрывками, а не целиком.')
+        print('  Возьмите namespace или тему с карты ниже и спросите ещё раз'
+              ' теми словами, которыми описан модуль.\n')
+        _map_print(tool_find_map(roots=ns.root, warn=False))
+
+
 def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
     """Корни поиска: проектные вперёд, общий слой последним.
 
@@ -266,42 +302,6 @@ def _warn_roots(skipped: list[str]) -> None:
     """Одна строка про пропущенные корни: отсутствие корня — не ошибка запуска."""
     if skipped:
         print(f'⚠ Корни пропущены (нет или пусты): {", ".join(skipped)}', file=sys.stderr)
-
-
-def main() -> None:
-    """CLI: `python -m tool_.tool_find «намерение» [--limit N] [--root DIR] [--map]`."""
-    import argparse
-
-    ap = argparse.ArgumentParser(
-        description='Найти инструмент по намерению, сказанному словами: общий слой '
-                    'py_modules и корни инструментов проекта.')
-    ap.add_argument('query', nargs='*', help='что нужно сделать, обычными словами')
-    ap.add_argument('--limit', type=int, default=TOOL_FIND_LIMIT)
-    ap.add_argument('--root', action='append', default=[], metavar='DIR',
-                    help='каталог проекта, чьи подкаталоги — namespace-ы (`src`); '
-                         'повторяемо; ещё корни читаются из TOOL_FIND_ROOTS')
-    ap.add_argument('--map', action='store_true',
-                    help='не искать, а показать карту namespace по каждому корню и тем')
-    ns = ap.parse_args()
-
-    if ns.map or not ns.query:
-        _map_print(tool_find_map(roots=ns.root))
-        return
-
-    query = ' '.join(ns.query)
-    found = tool_find(query, limit=ns.limit, roots=ns.root)
-    best = max((f['coverage'] for f in found), default=0.0)
-
-    if found:
-        _found_print(found)
-
-    if best < TOOL_FIND_WEAK:
-        print(f'\n⚠ Запрос «{query}» покрыт слабо'
-              f' (качество совпадений {best:.0%}) — выдаче выше верить не стоит:'
-              ' слова совпали обрывками, а не целиком.')
-        print('  Возьмите namespace или тему с карты ниже и спросите ещё раз'
-              ' теми словами, которыми описан модуль.\n')
-        _map_print(tool_find_map(roots=ns.root, warn=False))
 
 
 def _tokens(text: str) -> list[str]:
