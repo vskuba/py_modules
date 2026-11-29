@@ -18,6 +18,7 @@ PYTHONPATH=. python -m claude_.session.claude_session_switch table [--rows N]
 import argparse
 import http.server
 import html
+import json
 import os
 import sys
 import time
@@ -46,6 +47,9 @@ CLAUDE_SESSION_SWITCH_COMMAND = 'claude-shell'
 
 # Журнал кликов: что пришло и чем кончилось — «клик ничего не сделал» разбирается по нему.
 CLAUDE_SESSION_SWITCH_LOG = '~/.cache/claude-session-switch.log'
+# Полные названия строк таблицы: `[{shown, full}]`. Читает плагин IDE Claude Tab
+# Switch — подсказка при наведении на название (`ClaudeTabHover`); у терминала `title` нет.
+CLAUDE_SESSION_SWITCH_TITLES = '~/.cache/claude-session-titles.json'
 
 # Сколько строк таблицы в статусной строке.
 CLAUDE_SESSION_SWITCH_ROWS = 8
@@ -181,7 +185,7 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
     sessions.sort(key=lambda row: (os.path.basename(row['cwd'].rstrip('/')).lower(),
                                    (row['title'] or CLAUDE_SESSION_SWITCH_UNTITLED).lower()))
     armed = claude_session_close_armed()
-    lines = []
+    lines, titles = [], []
     for row in sessions[:rows]:
         color, state = _CLAUDE_SESSION_SWITCH_LOOK.get(row['status'], _CLAUDE_SESSION_SWITCH_LOOK['idle'])
         # «Ready» — ход закончен и ждёт человека; пока на сессию работают субагенты DSH,
@@ -195,6 +199,8 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
                                                CLAUDE_SESSION_SWITCH_PROJECT)
         name = _claude_session_switch_short(f"{project}: {row['title'] or CLAUDE_SESSION_SWITCH_UNTITLED}",
                                             CLAUDE_SESSION_SWITCH_NAME)
+        _claude_session_switch_title(titles, name, os.path.basename(row['cwd'].rstrip('/')) or '—',
+                                     row['title'] or CLAUDE_SESSION_SWITCH_UNTITLED)
         padded = name + ' ' * (CLAUDE_SESSION_SWITCH_NAME - len(name))
         # Ссылка — у каждой строки: сессия не в tmux на клик ответит страницей с причиной,
         # а `sessionId` в строке нужен статусной строке, чтобы пометить своё окно.
@@ -227,6 +233,8 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
         name = _claude_session_switch_short(
             f"{orphan['project'] or '—'}: {orphan['title'] or CLAUDE_SESSION_SWITCH_UNTITLED}",
             CLAUDE_SESSION_SWITCH_NAME)
+        _claude_session_switch_title(titles, name, orphan['project'] or '—',
+                                     orphan['title'] or CLAUDE_SESSION_SWITCH_UNTITLED)
         padded = f'{name:<{CLAUDE_SESSION_SWITCH_NAME}}'
         # Скрытая (жива, но без вкладки) — ссылкой, как строка сессии: клик выводит её на
         # экран своей вкладкой. Закрытой выводить нечего.
@@ -247,6 +255,7 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
                      f"  {_claude_session_switch_agents(orphan['agents'])}")
     if len(sessions) > rows:
         lines.append(f'\x1b[0m  \x1b[90m… ещё {len(sessions) - rows}\x1b[0m')
+    _claude_session_switch_titles_write(titles)
     return '\n'.join(lines)
 
 
@@ -341,6 +350,31 @@ def _claude_session_switch_link(url: str, text: str, host: str = '', pid: int = 
                                          f'proj={project}' if project else '',
                                          f'acc={account}' if account else '') if part)
     return f'\x1b]8;{params};{url}\x1b\\{text}\x1b]8;;\x1b\\'
+
+
+def _claude_session_switch_title(titles: list, shown: str, project: str, title: str) -> None:
+    # У каждой строки, не только у обрезанной: подсказка одна и та же везде, без догадок.
+    titles.append({'shown': shown, 'full': ' '.join(f'{project}: {title}'.split())})
+
+
+def _claude_session_switch_titles_write(titles: list) -> None:
+    # Таблица собирается раз в ~2 с — файл переписывается, только если названия поменялись.
+    # Сбой записи таблицу не роняет: подсказка — удобство.
+    path = os.path.expanduser(CLAUDE_SESSION_SWITCH_TITLES)
+    text = json.dumps(titles, ensure_ascii=False)
+    try:
+        with open(path, encoding='utf-8') as handle:
+            if handle.read() == text:
+                return
+    except OSError:
+        pass
+    try:
+        tmp = f'{path}.{os.getpid()}.tmp'
+        with open(tmp, 'w', encoding='utf-8') as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def _claude_session_switch_short(text: str, limit: int) -> str:
