@@ -10,10 +10,17 @@ dsh-board fanout tasks.json --out-dir out/      # пишет out/fanout.json и 
 dsh-board collect out/                          # дособрать то, что fanout не дописал
 ```
 
+Повторный `fanout` с теми же заданиями в тот же каталог **подключается** к прошлой раздаче
+(`dsh_fanout_log_same` → `collect`), а не заводит новые карточки: так и было — каждый
+перезапуск оркестратора (Esc, `g +`) убивал команду `fanout`, но не субагентов, а
+повторный запуск плодил копии; четыре одинаковые карточки заняли все моторы. Отпечаток
+задания (`task`) пишется в журнал; `--fresh` — раздать заново намеренно.
+
 ⚠ Ожидание в `collect` — по лёгкому маршруту `working` (кто занят), журнал карточки
 читается один раз, в конце: тяжёлые вызовы в цикле однажды уже уложили хост.
 """
 import contextlib
+import hashlib
 import json
 import os
 import threading
@@ -28,9 +35,27 @@ DSH_FANOUT_LOG_POLL = 20.0
 _DSH_FANOUT_LOG_LOCK = threading.Lock()
 
 
-def dsh_fanout_log_start(out_dir: str, index: int, row: dict, title: str = '') -> None:
-    """Задача номер `index` (с нуля) получила карточку — записать до того, как ждать ответ."""
-    _update(out_dir, index, {**row, 'title': title, 'state': 'running'})
+def dsh_fanout_log_start(out_dir: str, index: int, row: dict, title: str = '', text: str = '') -> None:
+    """Задача номер `index` (с нуля) получила карточку — записать до того, как ждать ответ.
+
+    `text` — задание: в журнал идёт его отпечаток (`task`), по нему повторный `fanout`
+    узнаёт ту же раздачу (`dsh_fanout_log_same`).
+    """
+    _update(out_dir, index, {**row, 'title': title, 'state': 'running', 'task': dsh_fanout_log_print(text)})
+
+
+def dsh_fanout_log_print(text: str) -> str:
+    """Отпечаток задания — для сверки раздач."""
+    return hashlib.sha1((text or '').encode('utf-8')).hexdigest()[:16]
+
+
+def dsh_fanout_log_same(out_dir: str, tasks: list) -> bool:
+    """В каталоге уже есть раздача ровно этих заданий (все строки с карточкой и отпечатком совпадают)."""
+    rows = dsh_fanout_log_read(out_dir)
+    if not rows or len(rows) != len(tasks):
+        return False
+    return all(row.get('session') and row.get('task') == dsh_fanout_log_print(task.get('text') or '')
+               for row, task in zip(rows, tasks))
 
 
 def dsh_fanout_log_done(out_dir: str, index: int, row: dict) -> str:

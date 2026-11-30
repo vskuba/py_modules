@@ -35,7 +35,8 @@ from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_GC_DAYS, dsh_board_gc_
     dsh_board_sessions, dsh_board_settings, dsh_board_state, dsh_board_tool, \
     dsh_board_worktree_forget, dsh_board_worktree_head, dsh_board_worktree_row, \
     dsh_board_worktree_test_ask
-from dsh_.dsh_fanout_log import dsh_fanout_log_collect, dsh_fanout_log_done, dsh_fanout_log_start
+from dsh_.dsh_fanout_log import (dsh_fanout_log_collect, dsh_fanout_log_done, dsh_fanout_log_same,
+                                 dsh_fanout_log_start)
 from dsh_.dsh_wait import DSH_WAIT_OWNER_ENV, dsh_wait_done, dsh_wait_key, dsh_wait_run
 from dsh_.dsh_mode import DSH_MODE_ALL, dsh_mode_get, dsh_mode_set
 from dsh_.dsh_saving import DSH_SAVING_OWNER_ENV, dsh_saving_badge, dsh_saving_report
@@ -106,11 +107,18 @@ def _run(args) -> int:
         if not args.out_dir:
             return _print(args, dsh_board_fanout(tasks, args.timeout, base=base), _fanout_text)
         tasks = [{**task, 'text': task['text'] + DSH_BOARD_BRIEF_ASK} for task in tasks]
+        # Та же раздача уже шла в этот каталог (перезапуск оркестратора убил прошлый fanout,
+        # а не карточки) — подключиться и дождаться их, а не заводить копии.
+        if not args.fresh and dsh_fanout_log_same(args.out_dir, tasks):
+            print(f'та же раздача уже идёт в {args.out_dir} — жду её карточки, новых не завожу '
+                  f'(--fresh — раздать заново)', file=sys.stderr)
+            return _print(args, dsh_fanout_log_collect(args.out_dir, args.timeout, base=base), _collect_text)
         # Журнал раздачи на диске — карточка сразу, ответ сразу: оборванный fanout
         # дособирается `collect`, а не теряет готовое.
         rows = dsh_board_fanout(
             tasks, args.timeout,
-            on_start=lambda i, row: dsh_fanout_log_start(args.out_dir, i, row, tasks[i].get('title') or ''),
+            on_start=lambda i, row: dsh_fanout_log_start(args.out_dir, i, row, tasks[i].get('title') or '',
+                                                         tasks[i]['text']),
             on_done=lambda i, row: dsh_fanout_log_done(args.out_dir, i, row), base=base)
         for index, row in enumerate(rows):
             row.update(out=os.path.join(args.out_dir, f'{index + 1}.md'), brief=dsh_board_brief(row['answer']))
@@ -340,6 +348,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     fanout.add_argument('--timeout', type=float, default=DSH_BOARD_WAIT_TIMEOUT)
     fanout.add_argument('--out-dir', default=None, metavar='КАТАЛОГ',
                         help='полные ответы — в КАТАЛОГ/N.md, в вывод — только итоги')
+    fanout.add_argument('--fresh', action='store_true',
+                        help='раздать заново, даже если та же раздача уже шла в этот --out-dir')
 
     wait = command('wait', 'дождаться ответов субагентов своей сессии Claude — запускать фоном')
     wait.add_argument('card', nargs='*', metavar='КАРТОЧКА',
