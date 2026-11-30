@@ -587,3 +587,21 @@ def test_cli_cancel_reports_what_it_stopped(sandbox, monkeypatch, capsys):
                         lambda session, **kw: {'stopped': False, 'removed': [], 'dropped': []})
     assert dsh_board_cli_main(['cancel', 'continuous-card']) == 0
     assert capsys.readouterr().out.strip() == 'нечего отменять'
+
+
+def test_fit_motors_numbers_in_a_row_and_queues_the_excess():
+    from dsh_.dsh_board import _fit_motors
+    rows = [{'session': f's{i}', 'motor': min(i, 4), 'model': 'a', 'goal': '', 'title': f't{i}'} for i in range(1, 9)]
+    fit = _fit_motors({'capacity': 6, 'queued': 0, 'waiting': [], 'working': rows})
+    assert [row['motor'] for row in fit['working']] == [1, 2, 3, 4, 5, 6]
+    assert fit['queued'] == 2 and [row['session'] for row in fit['waiting']] == ['s7', 's8']
+
+
+def test_fit_motors_uses_host_slots():
+    from dsh_.dsh_board import _fit_motors
+    rows = [{'session': 'a', 'motor': 1, 'slot': 5, 'goal': '', 'title': 'a'},
+            {'session': 'b', 'motor': 1, 'slot': 1, 'goal': '', 'title': 'b'},
+            {'session': 'c', 'motor': 4, 'slot': 0, 'goal': '', 'title': 'c'}]
+    fit = _fit_motors({'capacity': 6, 'queued': 0, 'waiting': [], 'working': rows})
+    assert [row['motor'] for row in fit['working']] == [1, 5]
+    assert fit['queued'] == 1 and fit['waiting'][0]['session'] == 'c'

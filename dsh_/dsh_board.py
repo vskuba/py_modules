@@ -275,7 +275,37 @@ def dsh_board_motors_busy(*, base: str = DSH_API_ADDR_DEFAULT) -> dict:
         motor, model, robot}]}` — `waiting` — очередь (чьи задачи), `queued` — её длина:
         `kind` — `run` (заход промпта доски) или `hand` (работа руками), `title` — подпись.
     """
-    keys = ('session', 'title', 'kind', 'goal', 'motor', 'model', 'robot')
+    return _fit_motors(_motors_busy(base))
+
+
+def _fit_motors(status: dict) -> dict:
+    """Строка «6/6 +2»: моторов не больше ёмкости, номера 1..N подряд, лишние — в очередь.
+
+    Хост отдаёт номер ряда внутри модели, и работа руками сверх моторов модели садилась на
+    последний ряд («1 2 3 4 4 4 4 4», «8/6»). Здесь занятые идут подряд по номеру ряда:
+    первые `capacity` получают номера 1..capacity, остальные считаются ждущими.
+    """
+    capacity = status.get('capacity') or 0
+    working = status.get('working') or []
+    if working and all('slot' in row for row in working):
+        # Хост уже разложил занятых по слотам своих моделей: слот 0 — работа ждёт мотор.
+        busy = sorted((dict(row, motor=row['slot']) for row in working if row['slot']), key=lambda row: row['motor'])
+        waiting = list(status.get('waiting') or []) + [
+            {'session': row.get('session'), 'goal': row.get('goal') or row.get('title') or ''}
+            for row in working if not row['slot']]
+        return dict(status, working=busy, waiting=waiting, queued=len(waiting))
+    rows = sorted(status.get('working') or [], key=lambda row: (str(row.get('model')), str(row.get('motor'))))
+    if not capacity:
+        return status
+    busy = [dict(row, motor=index) for index, row in enumerate(rows[:capacity], 1)]
+    waiting = list(status.get('waiting') or []) + [
+        {'session': row.get('session'), 'goal': row.get('goal') or row.get('title') or ''}
+        for row in rows[capacity:]]
+    return dict(status, working=busy, waiting=waiting, queued=len(waiting))
+
+
+def _motors_busy(base: str) -> dict:
+    keys = ('session', 'title', 'kind', 'goal', 'motor', 'slot', 'model', 'robot')
     try:
         answer = dsh_api_get('continuous-agent.working', base=base, timeout=DSH_BOARD_HTTP_TIMEOUT) or {}
         working = [{key: row.get(key) for key in keys} for row in answer.get('working') or []]
