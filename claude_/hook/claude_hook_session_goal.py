@@ -8,7 +8,10 @@
 (`claude_session_goal_loop`). `g -` снимает цель и велит остановить круги; `g +` —
 поднять круги по сохранённой цели (после перезапуска Claude Code они не живут).
 Ключи — `session_id` из ввода хука и процесс `claude`, предок хука, как у префикса `t`.
-Любое сообщение человека гасит тревогу по цели (`claude_session_goal_seen`).
+Любое сообщение человека гасит тревогу по цели (`claude_session_goal_seen`). Ответ в окне
+`AskUserQuestion` сообщением не считается — `UserPromptSubmit` не приходит, и тревога висела
+бы после ответа. Поэтому тот же файл стоит и на `PostToolUse` с matcher `AskUserQuestion`:
+там `prompt` нет, и хук только гасит тревогу.
 
     echo '{"prompt":"g Ищи новости про gr8","session_id":"x"}' | python3 claude_/hook/claude_hook_session_goal.py
 """

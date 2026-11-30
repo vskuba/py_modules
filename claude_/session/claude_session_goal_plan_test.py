@@ -146,3 +146,29 @@ def test_field_rejects_unknown():
 def test_broken_file_reads_as_empty(sandbox):
     (sandbox / f'{SID}.plan.json').write_text('{broken', encoding='utf-8')
     assert plan.claude_session_goal_plan_next(SID)['state'] == 'empty'
+
+
+def test_step_without_progress_goes_stale():
+    plan.claude_session_goal_plan_add(SID, '-', 'Пассивное наблюдение')
+    for _ in range(plan.CLAUDE_SESSION_GOAL_PLAN_STALE):
+        assert plan.claude_session_goal_plan_next(SID, count=True)['state'] == 'node'
+    step = plan.claude_session_goal_plan_next(SID, count=True)
+    assert step['state'] == 'stale' and step['node'] == '1'
+
+
+def test_lookup_without_count_never_stales():
+    plan.claude_session_goal_plan_add(SID, '-', 'A')
+    for _ in range(plan.CLAUDE_SESSION_GOAL_PLAN_STALE + 2):
+        assert plan.claude_session_goal_plan_next(SID)['state'] == 'node'
+
+
+def test_state_change_resets_rounds():
+    plan.claude_session_goal_plan_add(SID, '-', 'A')
+    for _ in range(plan.CLAUDE_SESSION_GOAL_PLAN_STALE):
+        plan.claude_session_goal_plan_next(SID, count=True)
+    plan.claude_session_goal_plan_set(SID, '1', 'doing', 'started')
+    assert plan.claude_session_goal_plan_next(SID, count=True)['state'] == 'node'
+    plan.claude_session_goal_plan_set(SID, '1', 'doing', 'same state again')
+    for _ in range(plan.CLAUDE_SESSION_GOAL_PLAN_STALE):
+        plan.claude_session_goal_plan_next(SID, count=True)
+    assert plan.claude_session_goal_plan_next(SID, count=True)['state'] == 'stale'

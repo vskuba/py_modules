@@ -14,6 +14,11 @@
   N+1; новый план строится по ретроспективам и реестру — тупики прошлых циклов не
   повторяются. `next` → `WAIT` — все открытые шаги ждут ответа человека: тогда и только
   тогда Goal может стоять.
+* **Буксующий шаг** — `STALE`: круг (`next --round`) выдаёт тот же узел, а его состояние
+  не меняется уже `CLAUDE_SESSION_GOAL_PLAN_STALE` кругов. Шаг без конца («наблюдать»,
+  «ждать новых задач») — это Loop внутри Goal: так цель «Заработать $5» сутки ходила по
+  кругу с одним узлом «пассивное наблюдение» и ничего нового не искала. `STALE` требует
+  закрыть узел и строить дальше активными шагами.
 * **Критерий и прогресс** (`criterion`, `progress`) — чем мерить достижение («$ на
   счёте») и где сейчас («$0 / $5»): видно в подсказке над словом «Goal».
 
@@ -24,7 +29,7 @@ $M criterion <sid> "деньги на счёте, $5"   ·  $M progress <sid> "$
 $M add <sid> <родитель|-> "шаг"            # печатает номер нового узла
 $M set <sid> <узел> doing|done|dead|todo ["почему"]
 $M ask <sid> <узел> "вопрос"               # узел ждёт ответа, остальные — в работу
-$M next <sid>                              # NODE <узел> <шаг> | WAIT <вопросы> | RETRO | EMPTY
+$M next <sid> [--round]                    # NODE <узел> <шаг> | STALE <узел> <шаг> | WAIT | RETRO | EMPTY
 $M tried <sid> "ключ" ["итог"]             # без итога — проверка: NEW или прошлый итог
 $M retro <sid> "что сработало, тупики, выводы"   # цикл N+1 с пустым планом
 ```
@@ -43,6 +48,8 @@ CLAUDE_SESSION_GOAL_PLAN_OPEN = ('doing', 'todo')
 CLAUDE_SESSION_GOAL_PLAN_MARK = {'todo': '○', 'doing': '▶', 'done': '✓', 'dead': '✗', 'ask': '?'}
 # Сколько прошлых ретроспектив показывать целиком (остальные — строкой).
 CLAUDE_SESSION_GOAL_PLAN_RETROS = 3
+# Сколько кругов подряд узел может выдаваться без смены состояния, прежде чем стать `stale`.
+CLAUDE_SESSION_GOAL_PLAN_STALE = 3
 
 
 def claude_session_goal_plan_path(session_id: str) -> str:
@@ -83,6 +90,9 @@ def claude_session_goal_plan_set(session_id: str, number: str, state: str, why: 
     if number not in plan['nodes']:
         raise ValueError(f'узла {number} нет')
     node = plan['nodes'][number]
+    if node.get('state') != state:
+        # Сменилось состояние — шаг двигается: счёт кругов на нём сначала.
+        node.pop('rounds', None)
     node.update({'state': state, 'at': time.time()})
     if why:
         node['why'] = why
@@ -107,13 +117,15 @@ def claude_session_goal_plan_ask(session_id: str, number: str, question: str) ->
     claude_session_goal_note(session_id, f'Вопрос к шагу {number}: {question}', alert=True)
 
 
-def claude_session_goal_plan_next(session_id: str) -> dict:
-    """Следующий шаг: `{state: node|wait|retro|empty, node, title, asks}`.
+def claude_session_goal_plan_next(session_id: str, count: bool = False) -> dict:
+    """Следующий шаг: `{state: node|stale|wait|retro|empty, node, title, asks}`.
 
     `node` — сначала `doing`, потом `todo` по порядку номеров; у шага с подшагами берётся
     подшаг (лист). Узел под закрытым предком (`done`/`dead`/`ask`) не берётся. `wait` —
     открытых нет, но есть вопросы. `retro` — плана исчерпан: пора ретроспективы.
-    `empty` — плана нет (первый круг цикла): составить.
+    `empty` — плана нет (первый круг цикла): составить. `count` — это круг: выданному узлу
+    прибавляется круг; больше `CLAUDE_SESSION_GOAL_PLAN_STALE` без смены состояния — `stale`.
+    ⚠ Считает только круг (`next --round`); хук Stop и подсказка зовут без `count`.
     """
     plan = claude_session_goal_plan_get(session_id)
     nodes = plan['nodes']
@@ -125,7 +137,14 @@ def claude_session_goal_plan_next(session_id: str) -> dict:
         for key, node in _claude_session_goal_plan_sorted(nodes):
             if (node['state'] == wanted and _claude_session_goal_plan_reachable(nodes, key)
                     and not _claude_session_goal_plan_open_children(nodes, key)):
-                return {'state': 'node', 'node': key, 'title': node['title'], 'asks': asks}
+                state = 'node'
+                if count:
+                    node['rounds'] = node.get('rounds', 0) + 1
+                    _claude_session_goal_plan_write(session_id, plan)
+                    if node['rounds'] > CLAUDE_SESSION_GOAL_PLAN_STALE:
+                        state = 'stale'
+                return {'state': state, 'node': key, 'title': node['title'], 'asks': asks,
+                        'rounds': node.get('rounds', 0)}
     if asks:
         return {'state': 'wait', 'node': '', 'title': '', 'asks': asks}
     return {'state': 'retro', 'node': '', 'title': '', 'asks': []}
@@ -262,8 +281,9 @@ if __name__ == '__main__':
             claude_session_goal_plan_ask(session, rest[0], ' '.join(rest[1:]))
             print('записано; ТЕПЕРЬ задай вопрос инструментом AskUserQuestion (не текстом в чате) — иначе человек его не увидит')
         elif command == 'next':
-            step = claude_session_goal_plan_next(session)
+            step = claude_session_goal_plan_next(session, count='--round' in rest)
             print({'node': f"NODE {step['node']} {step['title']}",
+                   'stale': f"STALE {step['node']} {step['title']} — {step.get('rounds')} кругов без результата",
                    'wait': 'WAIT ' + ' | '.join(step['asks']),
                    'retro': 'RETRO', 'empty': 'EMPTY'}[step['state']])
         elif command == 'tried' and rest:

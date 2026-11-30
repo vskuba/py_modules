@@ -218,6 +218,10 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
                 question = question or asked
             else:
                 color, state = _CLAUDE_SESSION_SWITCH_LOOK['shell']
+        # У Loop тоже три, и «Ready» нет — круги без конца: работает, фон (идут её фоновые
+        # команды или субагенты), ждёт следующего круга.
+        elif goal and (goal.get('kind') or 'loop') == 'loop' and row['status'] not in ('busy', 'waiting'):
+            color, state = _CLAUDE_SESSION_SWITCH_LOOK['shell' if row.get('shells') or row['agents'] else 'idle']
         # «Проект: заголовок» — заголовок тот же, что в шапке вкладки; пока его нет (свежая
         # сессия) — «Новая сессия», а не служебное имя вроде «cyberai-61». Проект — имя папки.
         # Длинное имя проекта (cashier-service-payment-gateway) съело бы заголовок — короче.
