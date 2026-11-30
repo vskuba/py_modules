@@ -44,7 +44,8 @@ from dsh_.dsh_session import dsh_session_answer_last, dsh_session_asking, \
     dsh_session_dialog, dsh_session_find
 from dsh_.dsh_motor_badge import dsh_motor_badge, dsh_motor_badge_ask
 from dsh_.dsh_working_log import dsh_working_log_link, dsh_working_log_write
-from dsh_.dsh_worktree import dsh_worktree_diff, dsh_worktree_drop, dsh_worktree_land, dsh_worktree_new
+from dsh_.dsh_worktree import dsh_worktree_diff, dsh_worktree_drop, dsh_worktree_land, \
+    dsh_worktree_new, DshWorktreeError
 
 
 def dsh_board_cli_main(argv: list = None, prog: str = 'dsh-board') -> int:
@@ -60,7 +61,9 @@ def dsh_board_cli_main(argv: list = None, prog: str = 'dsh-board') -> int:
         # Срок нашего ожидания вышел, субагент работает: не ошибка (код 0, не stderr).
         print(f'{prog}: ⏳ {pending}')
         return 0
-    except (DshBoardError, DshApiError, ValueError, OSError) as error:
+    except (DshBoardError, DshApiError, DshWorktreeError, ValueError, OSError) as error:
+        # `DshWorktreeError` — отказ git (`land`, `drop-worktree`): человек обязан увидеть
+        # причину, а не трейсбек.
         print(f'{prog}: {error}', file=sys.stderr)
         return 1
 
