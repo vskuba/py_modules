@@ -86,6 +86,7 @@
 помощник читает только хвост — см. ⚠⚠ в его докстринге.
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -343,6 +344,23 @@ def claude_hook_tool_calls(rows) -> list:
 
 
 # --- Приватные: ниже всех публичных (code_rules.md, §3) -----------------------
+
+def claude_hook_claude_pid() -> int:
+    """Процесс `claude`, запустивший хук: ближайший предок с таким именем; нет — 0.
+
+    Ключ «своей» сессии рядом с `session_id`: после `/resume` внутри сессии Claude Code
+    отдаёт хукам id нового разговора, а таблица сессий знает процесс и прежний id.
+    """
+    from proc_.proc_ps import proc_ps_ancestors
+    for ancestor in proc_ps_ancestors(os.getpid()):
+        try:
+            with open(f'/proc/{ancestor}/comm', encoding='utf-8') as handle:
+                if handle.read().strip().startswith('claude'):
+                    return ancestor
+        except OSError:
+            continue
+    return 0
+
 
 def _tail_bytes(path):
     """Хвост журнала байтами и признак, что первая строка обрезана слева."""

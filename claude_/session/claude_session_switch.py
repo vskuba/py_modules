@@ -28,6 +28,7 @@ from claude_.session.claude_session_backend import claude_session_backend_reques
 from claude_.session.claude_session_close import claude_session_close_armed, claude_session_close_click
 from claude_.session.claude_session_ready import claude_session_ready_seen
 from claude_.session.claude_session_restore import claude_session_restore_snapshot
+from claude_.session.claude_session_goal_plan import claude_session_goal_plan_summary
 from claude_.session.claude_session_live import claude_session_live_find, claude_session_live_list, \
     claude_session_live_orphans
 from dsh_.dsh_motor_badge import dsh_motor_badge, dsh_motor_badge_ask
@@ -56,8 +57,12 @@ CLAUDE_SESSION_SWITCH_TITLES = '~/.cache/claude-session-titles.json'
 # Текст — HTML: Swing переносит строки только по `<br>`. Подсказки на названиях сессий сняты.
 # Пара с `from`/`to` — зона не на самом тексте, а в клетках от его начала: так подсказка
 # висит над спиннером «фон» (`_claude_session_switch_tip_bg`) — его кадры меняются.
+# Слово в колонке цели по её виду: круги без конца (`/loop`) или цель с концом.
+CLAUDE_SESSION_SWITCH_GOAL_WORD = {'loop': 'Loop', 'goal': 'Goal'}
 CLAUDE_SESSION_SWITCH_TIPS = [{'shown': 'ℹ', 'full': '<html>t - Сменить текст заголовка сессии.<br>'
-                                                      'd - Задача будет выполняться саб-агентом.</html>'}]
+                                                      'd - Задача будет выполняться саб-агентом.<br>'
+                                                      'l - Loop: делать кругами без конца (l - снять, l + поднять).<br>'
+                                                      'g - Goal: делать кругами до достижения цели (g - снять).</html>'}]
 
 # Сколько строк таблицы в статусной строке.
 CLAUDE_SESSION_SWITCH_ROWS = 8
@@ -210,6 +215,8 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
         padded = name + ' ' * (CLAUDE_SESSION_SWITCH_NAME - len(name))
         if state == _CLAUDE_SESSION_SWITCH_LOOK['shell'][1]:
             _claude_session_switch_tip_bg(tips, name, row)
+        if row.get('goal'):
+            _claude_session_switch_tip_goal(tips, name, row['goal'], row.get('wakeup') or {})
         # Ссылка — у каждой строки: сессия не в tmux на клик ответит страницей с причиной,
         # а `sessionId` в строке нужен статусной строке, чтобы пометить своё окно.
         url = f"http://{CLAUDE_SESSION_SWITCH_HOST}:{CLAUDE_SESSION_SWITCH_PORT}/switch/{row['sessionId']}"
@@ -228,7 +235,7 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
         # Строка начинается невидимым сбросом цвета: Claude Code срезает пробелы в начале
         # строки статуса, и без него отступ пропадал у всех строк, кроме подсвеченной своей.
         # Значок IDE — перед названием, состояние — сразу за ним (ширина та же: 3 слева + 2+8+4).
-        lines.append(f"\x1b[0m {close}  {radio} {host}\x1b[0m {padded}  {_claude_session_switch_state(color, state, row['question'])}\x1b[0m    "
+        lines.append(f"\x1b[0m {close}  {radio} {host}\x1b[0m {padded}  {_claude_session_switch_goal(row.get('goal'))}  {_claude_session_switch_state(color, state, row['question'])}\x1b[0m "
                      f"{_claude_session_switch_spent(row['tokens_in'], row['tokens_out'])} "
                      f"{_claude_session_switch_spent(row['window_in'], row['window_out'])} "
                      f"{_claude_session_switch_pct(row['window_pct'])}\x1b[90m{bg}\x1b[0m"
@@ -257,7 +264,7 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
                 _claude_session_switch_cross(f"hidden:{orphan['owner']}" in armed)) + ' '
         # Значка IDE нет — пустые клетки его ширины перед названием.
         lines.append(f"\x1b[0m {close}        \x1b[38;5;244m {padded} \x1b[0m"
-                     f"{' ' * 2}\x1b[90m{_claude_session_switch_copies(orphan):<8}\x1b[0m{' ' * 3} {' ' * 12} {' ' * 12} {' ' * 4}"
+                     f"{' ' * 2}\x1b[90m–     {_claude_session_switch_copies(orphan):<8}\x1b[0m {' ' * 12} {' ' * 12} {' ' * 4}"
                      f"  {_claude_session_switch_agents(orphan['agents'])}")
     if len(sessions) > rows:
         lines.append(f'\x1b[0m  \x1b[90m… ещё {len(sessions) - rows}\x1b[0m')
@@ -361,15 +368,102 @@ def _claude_session_switch_link(url: str, text: str, host: str = '', pid: int = 
 def _claude_session_switch_tip_bg(tips: list, name: str, row: dict) -> None:
     # Подсказка над спиннером «фон»: что идёт в фоне. Якорь — название строки (оно в строке
     # одно), зона — колонка состояния: за названием (`CLAUDE_SESSION_SWITCH_NAME` клеток)
-    # правый отступ плашки и два пробела, дальше 8 клеток состояния.
+    # правый отступ плашки и два пробела, 4 клетки цели и два пробела, дальше 8 клеток состояния.
     items = [f'⏵ {html.escape(desc)}' for desc in row.get('shells') or []]
     items += [f'DSH: {html.escape(agent.get("name") or "")}' + (' (в очереди)' if agent.get('queued') else '')
               for agent in row.get('agents') or []]
     if not items:
         return
-    start = CLAUDE_SESSION_SWITCH_NAME + 3
+    start = CLAUDE_SESSION_SWITCH_NAME + 9
     tips.append({'shown': name, 'full': '<html><b>В фоне:</b><br>' + '<br>'.join(items) + '</html>',
                  'from': start, 'to': start + 8})
+
+
+def _claude_session_switch_goal(goal: dict) -> str:
+    # Колонка цели, 4 клетки между названием и состоянием — слово вида цели: «Loop» (круги
+    # `/loop` по `g …`; записи без вида — тоже он) или «Goal». Текст — подсказкой при
+    # наведении. Нет цели — серый прочерк, как у пустых колонок.
+    if not goal:
+        return '\x1b[90m–   \x1b[0m'
+    word = CLAUDE_SESSION_SWITCH_GOAL_WORD.get(goal.get('kind') or 'loop', 'Loop')
+    # Goal достигнута — зелёное слово: круги кончились, цель висит, пока её не снимут.
+    if goal.get('done_at'):
+        return f'\x1b[1;38;5;35m{word}\x1b[0m'
+    # Вопрос человеку (Goal ждёт ответа — на всей цели или на шаге плана) — жёлтое слово.
+    if goal.get('asking') or (claude_session_goal_plan_summary(goal.get('sid') or '').get('asks')):
+        return f'\x1b[1;38;5;220m{word}\x1b[0m'
+    # Тревога (случилось событие, человек ещё не видел) — оранжевое мигающее слово.
+    if goal.get('alert'):
+        return f'\x1b[1;5;38;5;208m{word}\x1b[0m'
+    # Пауза предохранителя (окно подписки занято) — серое слово: цель стоит, круги спят.
+    if float(goal.get('paused_until') or 0) > time.time():
+        return f'\x1b[1;38;5;244m{word}\x1b[0m'
+    return f'\x1b[1;38;5;141m{word}\x1b[0m'
+
+
+def _claude_session_switch_tip_goal(tips: list, name: str, goal: dict, wakeup: dict) -> None:
+    # Подсказка над словом цели: за названием отступ плашки и два пробела (3) — 4 клетки цели.
+    start = CLAUDE_SESSION_SWITCH_NAME + 3
+    since = time.strftime('%d.%m %H:%M', time.localtime(goal.get('at') or 0))
+    text = f'<html><b>{CLAUDE_SESSION_SWITCH_GOAL_WORD.get(goal.get("kind") or "loop", "Loop")}</b> (с {since}):<br>' + html.escape(goal.get('goal') or '').replace('\n', '<br>')
+    if float(goal.get('paused_until') or 0) > time.time():
+        until = time.strftime('%d.%m %H:%M', time.localtime(goal['paused_until']))
+        text += f'<br><br><b>Пауза до {until}</b>: ' + html.escape(goal.get('paused_why') or '')
+    plan = claude_session_goal_plan_summary(goal.get('sid') or '')
+    if plan:
+        counts = plan['counts']
+        text += (f"<br><br><b>План</b>, цикл {plan['cycle']}: сделано {counts['done']}, в работе "
+                 f"{counts['doing']}, впереди {counts['todo']}, тупиков {counts['dead']}, вопросов {counts['ask']}")
+        if plan['criterion']:
+            text += f"<br>Критерий: {html.escape(plan['criterion'])}"
+        if plan['progress']:
+            text += f"<br>Прогресс: <b>{html.escape(plan['progress'])}</b>"
+        if plan['doing']:
+            text += '<br>Сейчас: ' + html.escape('; '.join(plan['doing']))
+        if plan['asks']:
+            text += ('<br><b><font color="#ffd700">Вопросы к вам</font></b>:<br>'
+                     + '<br>'.join(html.escape(ask) for ask in plan['asks']))
+    if goal.get('asking'):
+        asked = time.strftime('%d.%m %H:%M', time.localtime(goal.get('asking_at') or 0))
+        text += (f'<br><br><b><font color="#ffd700">Ждёт ответа</font></b> ({asked}):<br>'
+                 + html.escape(goal['asking']).replace('\n', '<br>'))
+    if goal.get('alert'):
+        moment = time.strftime('%d.%m %H:%M', time.localtime(goal.get('alert_at') or 0))
+        text += (f'<br><br><b><font color="#ff8700">Событие</font></b> ({moment}):<br>'
+                 + html.escape(goal['alert']).replace('\n', '<br>'))
+    if goal.get('last'):
+        last = time.strftime('%d.%m %H:%M', time.localtime(goal.get('last_at') or 0))
+        text += f'<br><br><b>Последний круг</b> ({last}):<br>' + html.escape(goal['last']).replace('\n', '<br>')
+    # Следующий круг и под ним частота — последний ScheduleWakeup сессии (вызов старше
+    # постановки цели — не её); частота — его задержка, круги сами выбирают её каждый раз.
+    fresh = wakeup.get('stop') is False and float(wakeup.get('at') or 0) > float(goal.get('at') or 0)
+    if goal.get('done_at'):
+        done = time.strftime('%d.%m %H:%M', time.localtime(goal['done_at']))
+        upcoming, fresh = f'<b><font color="#00af5f">Цель достигнута</font></b> ({done}) — снять: <code>g -</code>', False
+    elif fresh:
+        left = float(wakeup['at']) - time.time()
+        upcoming = (f'<b>Следующий круг через</b>: {_claude_session_switch_span(left)}' if left > 0
+                    else f'<b>Следующий круг опаздывает на</b>: {_claude_session_switch_span(-left)} '
+                         '— сессия занята или круги не идут')
+    elif wakeup.get('stop'):
+        upcoming = '<b>Круги остановлены</b> — поднять: <code>l +</code> / <code>g +</code>'
+    else:
+        upcoming = '<b>Следующий круг через</b>: –'
+    every = float(wakeup.get('delay') or 0) if fresh else 0
+    text += (f'<br><br>{upcoming}<br>'
+             f'<b>Частота круга</b>: {_claude_session_switch_span(every) if every else "–"}')
+    tips.append({'shown': name, 'full': text + '</html>', 'from': start, 'to': start + 4})
+
+
+def _claude_session_switch_span(seconds: float) -> str:
+    # Промежуток словами: «1 д 2 ч 5 мин 30 с»; старшие нулевые части опускаются. Таблица
+    # собирается раз в ~2 с — подсказка тикает с тем же шагом.
+    rest, parts = int(seconds), []
+    for size, unit in ((86400, 'д'), (3600, 'ч'), (60, 'мин'), (1, 'с')):
+        value, rest = divmod(rest, size)
+        if value or parts or unit == 'с':
+            parts.append(f'{value} {unit}')
+    return ' '.join(parts)
 
 
 def _claude_session_switch_titles_write(titles: list) -> None:

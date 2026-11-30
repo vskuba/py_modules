@@ -19,9 +19,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from claude_.hook.claude_hook import claude_hook_claude_pid  # noqa: E402
 from claude_.session.claude_session_name import claude_session_name_set  # noqa: E402
 from claude_.session.claude_session_ready import claude_session_ready_seen  # noqa: E402
-from proc_.proc_ps import proc_ps_ancestors  # noqa: E402
 
 # `t ` в начале, строчная: заглавная «T» — обычное начало фразы. Название — одна строка.
 CLAUDE_HOOK_SESSION_NAME_RE = re.compile(r'^\s*t\s+(?P<name>[^\n]+?)\s*$')
@@ -43,7 +43,7 @@ def main() -> int:
         data = json.load(sys.stdin)
     except ValueError:
         return 0
-    pid = _claude_hook_session_name_pid()
+    pid = claude_hook_claude_pid()
     session_id = data.get('session_id') or ''
     name = claude_hook_session_name_match(data.get('prompt', ''))
     try:
@@ -57,17 +57,6 @@ def main() -> int:
         print(json.dumps({'decision': 'block', 'reason': f'Название сессии: «{name}»'}, ensure_ascii=False))
     return 0
 
-
-def _claude_hook_session_name_pid() -> int:
-    # Процесс `claude`, запустивший хук: ближайший предок с таким именем.
-    for ancestor in proc_ps_ancestors(os.getpid()):
-        try:
-            with open(f'/proc/{ancestor}/comm', encoding='utf-8') as handle:
-                if handle.read().strip().startswith('claude'):
-                    return ancestor
-        except OSError:
-            continue
-    return 0
 
 
 if __name__ == '__main__':

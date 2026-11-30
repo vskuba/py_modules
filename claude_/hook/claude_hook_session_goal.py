@@ -1,0 +1,100 @@
+"""
+Префиксы `l ` и `g ` в сообщении человека — цель сессии, а не задача модели на один ход:
+`l` — Loop (без конца), `g` — Goal (с концом; достигнута — круги кончаются).
+
+Хук Claude Code на `UserPromptSubmit`. `g Ищи информацию про …` ставит цель
+(`claude_session_goal_set`) — таблица сессий показывает «G», подсказка при наведении —
+её текст, — и сообщение идёт к модели с указанием запустить `/loop` с текстом круга
+(`claude_session_goal_loop`). `g -` снимает цель и велит остановить круги; `g +` —
+поднять круги по сохранённой цели (после перезапуска Claude Code они не живут).
+Ключи — `session_id` из ввода хука и процесс `claude`, предок хука, как у префикса `t`.
+Любое сообщение человека гасит тревогу по цели (`claude_session_goal_seen`).
+
+    echo '{"prompt":"g Ищи новости про gr8","session_id":"x"}' | python3 claude_/hook/claude_hook_session_goal.py
+"""
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from claude_.hook.claude_hook import claude_hook_claude_pid  # noqa: E402
+from claude_.session.claude_session_goal import (  # noqa: E402
+    claude_session_goal_get, claude_session_goal_loop, claude_session_goal_loop_brief, claude_session_goal_seen,
+    claude_session_goal_set)
+
+# `l `/`g ` в начале, строчные: заглавные — обычное начало фразы. Цель — хоть в несколько строк.
+CLAUDE_HOOK_SESSION_GOAL_RE = re.compile(r'^\s*(?P<letter>[lg])\s+(?P<goal>\S.*?)\s*$', re.DOTALL)
+# Буква → вид цели.
+CLAUDE_HOOK_SESSION_GOAL_KIND = {'l': 'loop', 'g': 'goal'}
+
+# Снять цель: `g -`, `g стоп`, `g stop`.
+CLAUDE_HOOK_SESSION_GOAL_OFF = ('-', 'стоп', 'stop')
+# Поднять круги по сохранённой цели: `g +`.
+CLAUDE_HOOK_SESSION_GOAL_RESUME = '+'
+
+# Длиннее — уже не цель, а документ: пусть идёт обычным сообщением.
+CLAUDE_HOOK_SESSION_GOAL_MAX = 2000
+
+
+def claude_hook_session_goal_match(prompt: str):
+    """Цель из сообщения `l|g <цель>`: `(текст, вид)`; `- ` — текст пустой (снять); не оно — None."""
+    match = CLAUDE_HOOK_SESSION_GOAL_RE.match(prompt or '')
+    if not match or len(match.group('goal')) > CLAUDE_HOOK_SESSION_GOAL_MAX:
+        return None
+    goal, kind = match.group('goal'), CLAUDE_HOOK_SESSION_GOAL_KIND[match.group('letter')]
+    return ('' if goal.lower() in CLAUDE_HOOK_SESSION_GOAL_OFF else goal), kind
+
+
+def main() -> int:
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    session_id = data.get('session_id') or ''
+    pid = claude_hook_claude_pid()
+    try:
+        # Любое сообщение человека — тревога по цели увидена.
+        claude_session_goal_seen(session_id, pid)
+    except Exception as error:  # noqa: BLE001
+        print(f'claude_hook_session_goal: {error}', file=sys.stderr)
+    found = claude_hook_session_goal_match(data.get('prompt', ''))
+    if found is None:
+        return 0
+    goal, kind = found
+    try:
+        if goal == CLAUDE_HOOK_SESSION_GOAL_RESUME:
+            # Поднять — цель как была: и текст, и вид (буква `+` не важна).
+            stored = claude_session_goal_get(session_id, f'pid:{pid}' if pid else '')
+            goal, kind = stored.get('goal') or '', stored.get('kind') or 'loop'
+            if not goal:
+                print(json.dumps({'decision': 'block', 'reason': 'Цели у сессии нет — поднимать нечего'},
+                                 ensure_ascii=False))
+                return 0
+            # Запись цели не переписывать: последний круг, тревоги и отметки остаются. Новый
+            # id разговора (после `/resume`) — только тогда заводится запись и под ним.
+            if not claude_session_goal_get(session_id):
+                claude_session_goal_set(goal, session_id, pid, kind)
+        else:
+            claude_session_goal_set(goal, session_id, pid, kind)
+    except Exception as error:  # хук при своей поломке пропускает, а не держит
+        print(f'claude_hook_session_goal: {error}', file=sys.stderr)
+        return 0
+    if goal:
+        context = (f'The message is the `{kind[0]}` command: the session {kind.upper()} is saved and shown in the '
+                   'status table. Start working on it now: invoke the `loop` skill (dynamic mode, no interval) '
+                   'with exactly this text as args:\n\n' + claude_session_goal_loop_brief(session_id, kind)
+                   + '\n\nThen do the first round. The current rules (the same text `round` prints on GO):\n\n'
+                   + claude_session_goal_loop(goal, session_id, kind))
+    else:
+        context = ('The message is `l -`/`g -`: the human removed the session loop/goal. If a /loop for it is '
+                   'running, stop it now (ScheduleWakeup with stop: true). Reply in one short line.')
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': context}},
+                     ensure_ascii=False))
+    return 0
+
+
+
+if __name__ == '__main__':
+    sys.exit(main())

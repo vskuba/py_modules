@@ -36,6 +36,7 @@ import shlex
 import sys
 import time
 
+from claude_.session.claude_session_goal import claude_session_goal_get
 from claude_.session.claude_session_live import claude_session_live_list
 from claude_.session.claude_session_name import claude_session_name_get
 from jetbrains_.jetbrains_tab import jetbrains_tab_attach
@@ -110,7 +111,10 @@ def claude_session_restore_run(force: bool = False) -> list:
         session = f"cc-restore-{number}"
         # PATH человека — через интерактивный bash: из службы и фона голого claude-shell нет.
         # ⚠ Флаги самого claude — после `--`: claude-shell разбирает свои и `--resume` не знает.
-        command = ['bash', '-ic', f"exec claude-shell -- --resume {shlex.quote(item['sessionId'])}"]
+        # Цель сессии (`g …`) переживает перезагрузку в файле, а её круги (`/loop`) — нет:
+        # первым сообщением поднятой сессии уходит `g +` — хук цели поднимает круги заново.
+        resume = " 'g +'" if claude_session_goal_get(item['sessionId']) else ''
+        command = ['bash', '-ic', f"exec claude-shell -- --resume {shlex.quote(item['sessionId'])}{resume}"]
         if not tmux_session_new(session, item['cwd'], command):
             continue
         # Вкладка — только в IDE, где открыт проект этой папки: в чужой IDE она лишняя.

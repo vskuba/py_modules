@@ -22,6 +22,7 @@ import time
 from claude_.session.claude_session_tokens import claude_session_tokens, claude_session_tokens_since
 from claude_.session.claude_session_transcript import claude_session_transcript_cwd
 from claude_.session.claude_session_host import claude_session_host
+from claude_.session.claude_session_goal import claude_session_goal_get
 from claude_.session.claude_session_name import claude_session_name_get
 from claude_.session.claude_session_ready import claude_session_ready_mark
 from proc_.proc_ps import proc_ps_ancestors
@@ -59,7 +60,7 @@ def claude_session_live_list() -> list:
     """Живые сессии Claude Code: работающие, затем с фоновой командой, затем ждущие; свежие сверху.
 
     Returns:
-        `[{sessionId, pid, name, title, status, kind, cwd, updated, tokens_in, tokens_out, window_in, window_out, window_pct, agents, shells, question, job, pane, visible}]`;
+        `[{sessionId, pid, name, title, status, kind, cwd, updated, tokens_in, tokens_out, window_in, window_out, window_pct, agents, shells, goal, question, job, pane, visible}]`;
         `shells` — описания идущих фоновых команд сессии (`claude_session_tokens`);
         `title` — своё название (`t …`, `claude_session_name`), иначе как в шапке вкладки: у сессии в tmux — заголовок её панели (его ставит
         сам Claude Code), иначе — из транскрипта; пусто — заголовка ещё нет.
@@ -115,6 +116,10 @@ def claude_session_live_list() -> list:
         row['tokens_in'] = digest.get(row['sessionId'], {}).get('tokens_in', 0)
         row['tokens_out'] = digest.get(row['sessionId'], {}).get('tokens_out', 0)
         row['agents'] = agents.get(row['sessionId'], [])
+        # Цель сессии (`g …`): `{goal, at}` или `{}`; ключи — как у названия.
+        row['goal'] = claude_session_goal_get(row['sessionId'], f"pid:{row['pid']}", row.get('job') or '')
+        # Следующий круг цели — по последнему ScheduleWakeup в транскрипте (`{at, stop}`).
+        row['wakeup'] = digest.get(row['sessionId'], {}).get('wakeup') or {}
         # Идущие фоновые команды — только начатые этим процессом: номер без уведомления о конце
         # остаётся в транскрипте и после перезапуска Claude Code (`/resume`).
         born = _claude_session_live_born(row['pid'])

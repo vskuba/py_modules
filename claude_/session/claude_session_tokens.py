@@ -22,6 +22,10 @@
 уведомления остаётся и после смерти процесса Claude Code: отсекает зовущий — по времени
 старта процесса (`at`).
 
+Следующий круг цели (`wakeup`, `{at, stop, delay}`; `delay` — частота кругов) — последний вызов `ScheduleWakeup` (`/loop`
+без интервала): время записи плюс `delaySeconds`, зажатое в [60, 3600], как делает
+Claude Code; `stop` — круги остановлены.
+
 ⚠ Транскрипты длинные (десятки МБ), а статусная строка зовёт счёт раз в секунду: файл
 дочитывается с места прошлой остановки, состояние — в `CLAUDE_SESSION_TOKENS_CACHE`.
 """
@@ -53,7 +57,8 @@ def claude_session_tokens(sessions: list) -> dict:
     `units` — взвешенная цена во входных токенах (с чтением кэша), за всю жизнь сессии;
     `buckets`, `buckets_in`, `buckets_out` — цена, вход и выход по 10-минутным корзинам
     (`{начало корзины: число}`, последние 6 ч) — для **текущего** 5-часового окна
-    (`claude_session_tokens_since`). `shells` — идущие фоновые команды `{номер: {desc, at}}`.
+    (`claude_session_tokens_since`). `shells` — идущие фоновые команды `{номер: {desc, at}}`;
+    `wakeup` — следующий круг `/loop`: `{at, stop}`.
 
     Args:
         sessions: `[{sessionId, cwd}]` — `cwd` нужен, чтобы найти транскрипт без обхода.
@@ -71,14 +76,15 @@ def claude_session_tokens(sessions: list) -> dict:
         path = state.get('path') or claude_session_transcript_path(sid, row.get('cwd') or '')
         if not path:
             result[sid] = {'tokens_in': 0, 'tokens_out': 0, 'units': 0.0, 'buckets': {},
-                           'buckets_in': {}, 'buckets_out': {}, 'title': '', 'shells': {}}
+                           'buckets_in': {}, 'buckets_out': {}, 'title': '', 'shells': {}, 'wakeup': {}}
             continue
         state = _claude_session_tokens_read(path, state)
         cache[sid] = state
         result[sid] = {'tokens_in': state['tin'], 'tokens_out': state['tout'], 'units': state['units'],
                        'buckets': state['buckets'], 'buckets_in': state['buckets_in'],
                        'buckets_out': state['buckets_out'],
-                       'title': state['custom'] or state['ai'], 'shells': state['shells']}
+                       'title': state['custom'] or state['ai'], 'shells': state['shells'],
+                       'wakeup': state['wakeup']}
     _claude_session_tokens_save(cache)
     return result
 
@@ -106,27 +112,31 @@ def _claude_session_tokens_read(path: str, state: dict) -> dict:
     seen = list(state.get('ids_tail') or [])
     titles = {'ai': state.get('ai') or '', 'custom': state.get('custom') or ''}
     shells, pending = dict(state.get('shells') or {}), dict(state.get('pending') or {})
+    wakeup = dict(state.get('wakeup') or {})
     try:
         size = os.path.getsize(path)
         # Файл переписан или запись кэша старше раздельного счёта и фоновых команд — заново.
-        if size < offset or 'buckets_out' not in state or 'shells' not in state:
+        # Запись `wakeup` без `delay` — старше частоты кругов: тоже заново.
+        stale = 'wakeup' not in state or (state['wakeup'] and 'delay' not in state['wakeup'])
+        if size < offset or 'buckets_out' not in state or stale:
             offset, tin, tout, units, seen, titles = 0, 0, 0, 0.0, [], {'ai': '', 'custom': ''}
             buckets, buckets_in, buckets_out = {}, {}, {}
-            shells, pending = {}, {}
+            shells, pending, wakeup = {}, {}, {}
         with open(path, 'rb') as handle:
             handle.seek(offset)
             chunk = handle.read()
     except OSError:
         return {'path': path, 'offset': offset, 'tin': tin, 'tout': tout, 'units': units,
                 'buckets': buckets, 'buckets_in': buckets_in, 'buckets_out': buckets_out,
-                'ids_tail': seen, 'shells': shells, 'pending': pending, **titles}
+                'ids_tail': seen, 'shells': shells, 'pending': pending, 'wakeup': wakeup, **titles}
     end = chunk.rfind(b'\n') + 1  # недописанную строку оставить до следующего раза
     for line in chunk[:end].splitlines():
         if b'<task-notification>' in line:
             for number in re.findall(r'<task-id>(\w+)</task-id>', line.decode('utf-8', 'replace')):
                 shells.pop(number, None)
         background = b'run_in_background' in line or b'backgroundTaskId' in line
-        if b'"usage"' not in line and b'-title"' not in line and not background:
+        waking = b'"ScheduleWakeup"' in line
+        if b'"usage"' not in line and b'-title"' not in line and not background and not waking:
             continue
         try:
             entry = json.loads(line)
@@ -134,6 +144,8 @@ def _claude_session_tokens_read(path: str, state: dict) -> dict:
             continue
         if background:
             _claude_session_tokens_shells(entry, shells, pending)
+        if waking:
+            wakeup = _claude_session_tokens_wakeup(entry) or wakeup
         if entry.get('type') == 'ai-title':
             titles['ai'] = entry.get('aiTitle') or titles['ai']
             continue
@@ -161,7 +173,7 @@ def _claude_session_tokens_read(path: str, state: dict) -> dict:
                                         for table in (buckets, buckets_in, buckets_out))
     return {'path': path, 'offset': offset + end, 'tin': tin, 'tout': tout, 'units': units,
             'buckets': buckets, 'buckets_in': buckets_in, 'buckets_out': buckets_out,
-            'ids_tail': seen, 'shells': shells, 'pending': pending, **titles}
+            'ids_tail': seen, 'shells': shells, 'pending': pending, 'wakeup': wakeup, **titles}
 
 
 def _claude_session_tokens_shells(entry: dict, shells: dict, pending: dict) -> None:
@@ -180,6 +192,19 @@ def _claude_session_tokens_shells(entry: dict, shells: dict, pending: dict) -> N
             desc = pending.pop(block['tool_use_id'])
             if number:
                 shells[number] = {'desc': desc, 'at': _claude_session_tokens_stamp(entry.get('timestamp'))}
+
+
+def _claude_session_tokens_wakeup(entry: dict) -> dict:
+    # Вызов ScheduleWakeup: когда проснётся (`at`) или что круги остановлены (`stop`).
+    content = (entry.get('message') or {}).get('content')
+    for block in content if isinstance(content, list) else []:
+        if block.get('type') == 'tool_use' and block.get('name') == 'ScheduleWakeup':
+            given = block.get('input') or {}
+            if given.get('stop'):
+                return {'at': 0, 'stop': True, 'delay': 0}
+            delay = min(max(float(given.get('delaySeconds') or 0), 60), 3600)
+            return {'at': _claude_session_tokens_stamp(entry.get('timestamp')) + delay, 'stop': False, 'delay': delay}
+    return {}
 
 
 def _claude_session_tokens_stamp(stamp) -> float:
