@@ -81,6 +81,25 @@ def claude_session_goal_set(goal: str, session_id: str = '', pid: int = 0, kind:
     _claude_session_goal_write(goals)
 
 
+def claude_session_goal_hold(session_id: str = '', pid: int = 0, held: bool = True) -> bool:
+    """Пауза человека (`g =`/`l =`): круги стоят, пока не поднимут `g +`; `held=False` — снять паузу.
+
+    Отметка `held_at` на всех записях сессии; `round` на ней отвечает `STOP`, подъём после
+    перезагрузки сессию на паузе не будит. Цели нет — False.
+    """
+    goals = _claude_session_goal_read()
+    keys = [key for key, item in goals.items() if isinstance(item, dict)
+            and (key in (session_id, f'pid:{pid}') or (session_id and item.get('sid') == session_id))]
+    for key in keys:
+        if held:
+            goals[key]['held_at'] = time.time()
+        else:
+            goals[key].pop('held_at', None)
+    if keys:
+        _claude_session_goal_write(goals)
+    return bool(keys)
+
+
 def claude_session_goal_get(*keys) -> dict:
     """Цель сессии по первому найденному ключу (`sessionId`, `pid:<номер>`): `{goal, at}`; нет — `{}`."""
     goals = _claude_session_goal_read()
@@ -129,6 +148,8 @@ def claude_session_goal_round(session_id: str) -> dict:
         return {'state': 'stop', 'goal': '', 'sleep': 0, 'reason': 'цель снята'}
     if goal.get('done_at'):
         return {'state': 'stop', 'goal': goal['goal'], 'sleep': 0, 'reason': 'цель достигнута'}
+    if goal.get('held_at'):
+        return {'state': 'stop', 'goal': goal['goal'], 'sleep': 0, 'reason': 'пауза человека (g =), поднять: g +'}
     if goal.get('asking'):
         return {'state': 'wait', 'goal': goal['goal'], 'sleep': 3600, 'reason': 'ждёт ответа человека'}
     pause = claude_session_goal_budget(session_id)

@@ -364,3 +364,38 @@ def test_cli_flow(monkeypatch, capsys, sandbox):
     assert _cli(monkeypatch, capsys, 'round', SID)[1] == 'STOP'
     assert _cli(monkeypatch, capsys, 'note', 'nobody', 'x')[0] == 1
     assert _cli(monkeypatch, capsys, 'bogus', SID)[0] == 2
+
+
+def test_hold_stops_rounds_until_released(monkeypatch):
+    _limits(monkeypatch)
+    goal.claude_session_goal_set('earn', SID, 4242, 'goal')
+    assert goal.claude_session_goal_hold(SID, 4242) is True
+    assert goal.claude_session_goal_get('pid:4242')['held_at'] > 0
+    verdict = goal.claude_session_goal_round(SID)
+    assert verdict['state'] == 'stop' and 'g +' in verdict['reason']
+    goal.claude_session_goal_hold(SID, 4242, held=False)
+    assert 'held_at' not in goal.claude_session_goal_get(SID)
+    assert goal.claude_session_goal_round(SID)['state'] == 'go'
+
+
+def test_hold_without_goal_is_false():
+    assert goal.claude_session_goal_hold('nobody') is False
+
+
+def test_hook_hold_cancels_waited_cards(monkeypatch, capsys):
+    import io
+    import claude_.hook.claude_hook_session_goal as hook
+    import dsh_.dsh_board as board
+    import dsh_.dsh_wait as wait
+    goal.claude_session_goal_set('earn', SID, 0, 'goal')
+    cancelled, done = [], []
+    monkeypatch.setattr(hook, 'claude_hook_claude_pid', lambda: 0)
+    monkeypatch.setattr(wait, 'dsh_wait_pending', lambda owner: ['card-a', 'card-b'] if owner == SID else [])
+    monkeypatch.setattr(wait, 'dsh_wait_done', done.append)
+    monkeypatch.setattr(board, 'dsh_board_cancel', cancelled.append)
+    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps({'prompt': 'g =', 'session_id': SID})))
+    assert hook.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert cancelled == ['card-a', 'card-b'] and done == ['card-a', 'card-b']
+    assert 'card-a, card-b' in out['hookSpecificOutput']['additionalContext']
+    assert goal.claude_session_goal_get(SID)['held_at'] > 0

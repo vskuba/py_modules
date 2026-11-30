@@ -61,8 +61,11 @@ CLAUDE_SESSION_SWITCH_TITLES = '~/.cache/claude-session-titles.json'
 CLAUDE_SESSION_SWITCH_GOAL_WORD = {'loop': 'Loop', 'goal': 'Goal'}
 CLAUDE_SESSION_SWITCH_TIPS = [{'shown': 'ℹ', 'full': '<html>t - Сменить текст заголовка сессии.<br>'
                                                       'd - Задача будет выполняться саб-агентом.<br>'
-                                                      'l - Loop: делать кругами без конца (l - снять, l + поднять).<br>'
-                                                      'g - Goal: делать кругами до достижения цели (g - снять).</html>'}]
+                                                      'l - Loop: делать кругами без конца.<br>'
+                                                      'g - Goal: делать кругами до достижения цели.<br>'
+                                                      'g + / l + - Поднять круги (после паузы или перезапуска).<br>'
+                                                      'g = / l = - Пауза: круги стоят, субагенты снимаются с моторов.<br>'
+                                                      'g - / l - - Снять цель.</html>'}]
 
 # Сколько строк таблицы в статусной строке.
 CLAUDE_SESSION_SWITCH_ROWS = 8
@@ -210,7 +213,10 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
         # назначенный круг, окно подписки — спиннер «фон» и подсказка «В фоне:»).
         question = row['question']
         goal = row.get('goal') or {}
-        if goal.get('kind') == 'goal' and not goal.get('done_at') and row['status'] != 'busy':
+        if goal.get('held_at') and row['status'] != 'busy':
+            # Пауза человека (`g =`): круги стоят до `g +` — «ждёт».
+            color, state = _CLAUDE_SESSION_SWITCH_LOOK['idle']
+        elif goal.get('kind') == 'goal' and not goal.get('done_at') and row['status'] != 'busy':
             asks = claude_session_goal_plan_summary(goal.get('sid') or '').get('asks') or []
             asked = goal.get('asking') or (asks[0].split(': ', 1)[-1] if asks else '')
             if asked:
@@ -412,8 +418,8 @@ def _claude_session_switch_goal(goal: dict) -> str:
     # Тревога (случилось событие, человек ещё не видел) — оранжевое мигающее слово.
     if goal.get('alert'):
         return f'\x1b[1;5;38;5;208m{word}\x1b[0m'
-    # Пауза предохранителя (окно подписки занято) — серое слово: цель стоит, круги спят.
-    if float(goal.get('paused_until') or 0) > time.time():
+    # Пауза человека (`g =`) или предохранителя (окно подписки занято) — серое слово.
+    if goal.get('held_at') or float(goal.get('paused_until') or 0) > time.time():
         return f'\x1b[1;38;5;244m{word}\x1b[0m'
     return f'\x1b[1;38;5;141m{word}\x1b[0m'
 
@@ -454,7 +460,10 @@ def _claude_session_switch_tip_goal(tips: list, name: str, goal: dict, wakeup: d
     # Следующий круг и под ним частота — последний ScheduleWakeup сессии (вызов старше
     # постановки цели — не её); частота — его задержка, круги сами выбирают её каждый раз.
     fresh = wakeup.get('stop') is False and float(wakeup.get('at') or 0) > float(goal.get('at') or 0)
-    if goal.get('done_at'):
+    if goal.get('held_at') and not goal.get('done_at'):
+        held = time.strftime('%d.%m %H:%M', time.localtime(goal['held_at']))
+        upcoming, fresh = f'<b>Пауза</b> с {held} — поднять: <code>g +</code>', False
+    elif goal.get('done_at'):
         done = time.strftime('%d.%m %H:%M', time.localtime(goal['done_at']))
         upcoming, fresh = f'<b><font color="#00af5f">Цель достигнута</font></b> ({done}) — снять: <code>g -</code>', False
     elif fresh:

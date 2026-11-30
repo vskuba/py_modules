@@ -113,7 +113,9 @@ def claude_session_restore_run(force: bool = False) -> list:
         # ⚠ Флаги самого claude — после `--`: claude-shell разбирает свои и `--resume` не знает.
         # Цель сессии (`g …`) переживает перезагрузку в файле, а её круги (`/loop`) — нет:
         # первым сообщением поднятой сессии уходит `g +` — хук цели поднимает круги заново.
-        resume = " 'g +'" if claude_session_goal_get(item['sessionId']) else ''
+        # Цель на паузе человека (`g =`) не будится: её поднимают только руками.
+        stored = claude_session_goal_get(item['sessionId'])
+        resume = " 'g +'" if stored and not stored.get('held_at') else ''
         command = ['bash', '-ic', f"exec claude-shell -- --resume {shlex.quote(item['sessionId'])}{resume}"]
         if not tmux_session_new(session, item['cwd'], command):
             continue
