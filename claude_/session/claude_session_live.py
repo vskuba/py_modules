@@ -59,7 +59,8 @@ def claude_session_live_list() -> list:
     """Живые сессии Claude Code: работающие, затем с фоновой командой, затем ждущие; свежие сверху.
 
     Returns:
-        `[{sessionId, pid, name, title, status, kind, cwd, updated, tokens_in, tokens_out, window_in, window_out, window_pct, agents, question, job, pane, visible}]`;
+        `[{sessionId, pid, name, title, status, kind, cwd, updated, tokens_in, tokens_out, window_in, window_out, window_pct, agents, shells, question, job, pane, visible}]`;
+        `shells` — описания идущих фоновых команд сессии (`claude_session_tokens`);
         `title` — своё название (`t …`, `claude_session_name`), иначе как в шапке вкладки: у сессии в tmux — заголовок её панели (его ставит
         сам Claude Code), иначе — из транскрипта; пусто — заголовка ещё нет.
         ⚠ Заголовок панели верен и после `/resume` внутри сессии: файл сессии хранит прежний
@@ -114,6 +115,12 @@ def claude_session_live_list() -> list:
         row['tokens_in'] = digest.get(row['sessionId'], {}).get('tokens_in', 0)
         row['tokens_out'] = digest.get(row['sessionId'], {}).get('tokens_out', 0)
         row['agents'] = agents.get(row['sessionId'], [])
+        # Идущие фоновые команды — только начатые этим процессом: номер без уведомления о конце
+        # остаётся в транскрипте и после перезапуска Claude Code (`/resume`).
+        born = _claude_session_live_born(row['pid'])
+        row['shells'] = [item['desc'] for item in sorted(digest.get(row['sessionId'], {}).get('shells', {}).values(),
+                                                         key=lambda item: item.get('at', 0))
+                         if item.get('at', 0) >= born]
         row['window_pct'] = _claude_session_live_pct(row['sessionId'], digest.get(row['sessionId'], {}))
         # Вход/выход в текущем 5-часовом окне — рядом с «всего за сессию».
         start = _claude_session_live_window_start(row['sessionId'])
@@ -378,3 +385,16 @@ if __name__ == '__main__':
     for item in claude_session_live_list():
         print(f"{'●' if item['status'] == 'busy' else '○'} {item['name'][:34]:<34} {item['status']:<6} "
               f"{item['tokens_in']:>10,} / {item['tokens_out']:<8,} {item['pane'] or '—'}")
+
+
+def _claude_session_live_born(pid: int) -> float:
+    # Время старта процесса (эпоха): поле 22 `/proc/<pid>/stat` в тиках от загрузки машины.
+    # Не прочиталось — 0: фоновые команды тогда не отсекаются.
+    try:
+        with open(f'/proc/{pid}/stat', encoding='utf-8') as handle:
+            ticks = int(handle.read().rsplit(')', 1)[1].split()[19])
+        with open('/proc/stat', encoding='utf-8') as handle:
+            boot = next(int(line.split()[1]) for line in handle if line.startswith('btime'))
+        return boot + ticks / os.sysconf('SC_CLK_TCK')
+    except (OSError, ValueError, IndexError, StopIteration):
+        return 0.0

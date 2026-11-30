@@ -1,4 +1,4 @@
-"""Сводка сессии Claude Code по её транскрипту, с дочитыванием: токены и заголовок.
+"""Сводка сессии Claude Code по её транскрипту, с дочитыванием: токены, заголовок, фоновые команды.
 
 Транскрипт находит `claude_session_transcript_path`; у каждого ответа модели
 `message.usage`. Считается раздельно: «вход» — вход без кэша + запись в кэш, «выход» —
@@ -14,11 +14,20 @@
 ⚠ Запись `custom-title` вживую не встречалась: имя поля (`customTitle` или `title`) —
 по аналогии с `ai-title`/`aiTitle`, принимаются оба.
 
+Фоновые команды (`shells`, `{номер: {desc, at}}`) — идущие сейчас: вызов Bash с
+`run_in_background` даёт описание (`description`), ответ на него — номер задачи
+(`toolUseResult.backgroundTaskId`), а уведомление `<task-notification>` с этим номером —
+что она кончилась (любой статус: completed, failed, killed). ⚠ Уведомление пишется
+дважды (очередь `queue-operation` и сообщение) — снятие повторно безвредно. ⚠ Номер без
+уведомления остаётся и после смерти процесса Claude Code: отсекает зовущий — по времени
+старта процесса (`at`).
+
 ⚠ Транскрипты длинные (десятки МБ), а статусная строка зовёт счёт раз в секунду: файл
 дочитывается с места прошлой остановки, состояние — в `CLAUDE_SESSION_TOKENS_CACHE`.
 """
 import json
 import os
+import re
 import time
 from datetime import datetime
 
@@ -34,15 +43,17 @@ CLAUDE_SESSION_TOKENS_CACHE = '~/.cache/claude-session-tokens.json'
 
 # Сколько последних id ответов помнить, чтобы не счесть хвост ответа дважды.
 CLAUDE_SESSION_TOKENS_IDS = 64
+# Сколько вызовов фоновых команд помнить, пока не пришёл ответ с номером задачи.
+CLAUDE_SESSION_TOKENS_PENDING = 32
 
 
 def claude_session_tokens(sessions: list) -> dict:
-    """Токены и заголовок сессий Claude Code: `{sessionId: {tokens_in, tokens_out, units, title}}`.
+    """Токены, заголовок и фоновые команды сессий: `{sessionId: {tokens_in, tokens_out, units, title, shells}}`.
 
     `units` — взвешенная цена во входных токенах (с чтением кэша), за всю жизнь сессии;
     `buckets`, `buckets_in`, `buckets_out` — цена, вход и выход по 10-минутным корзинам
     (`{начало корзины: число}`, последние 6 ч) — для **текущего** 5-часового окна
-    (`claude_session_tokens_since`).
+    (`claude_session_tokens_since`). `shells` — идущие фоновые команды `{номер: {desc, at}}`.
 
     Args:
         sessions: `[{sessionId, cwd}]` — `cwd` нужен, чтобы найти транскрипт без обхода.
@@ -60,14 +71,14 @@ def claude_session_tokens(sessions: list) -> dict:
         path = state.get('path') or claude_session_transcript_path(sid, row.get('cwd') or '')
         if not path:
             result[sid] = {'tokens_in': 0, 'tokens_out': 0, 'units': 0.0, 'buckets': {},
-                           'buckets_in': {}, 'buckets_out': {}, 'title': ''}
+                           'buckets_in': {}, 'buckets_out': {}, 'title': '', 'shells': {}}
             continue
         state = _claude_session_tokens_read(path, state)
         cache[sid] = state
         result[sid] = {'tokens_in': state['tin'], 'tokens_out': state['tout'], 'units': state['units'],
                        'buckets': state['buckets'], 'buckets_in': state['buckets_in'],
                        'buckets_out': state['buckets_out'],
-                       'title': state['custom'] or state['ai']}
+                       'title': state['custom'] or state['ai'], 'shells': state['shells']}
     _claude_session_tokens_save(cache)
     return result
 
@@ -94,27 +105,35 @@ def _claude_session_tokens_read(path: str, state: dict) -> dict:
     buckets_in, buckets_out = dict(state.get('buckets_in') or {}), dict(state.get('buckets_out') or {})
     seen = list(state.get('ids_tail') or [])
     titles = {'ai': state.get('ai') or '', 'custom': state.get('custom') or ''}
+    shells, pending = dict(state.get('shells') or {}), dict(state.get('pending') or {})
     try:
         size = os.path.getsize(path)
-        # Файл переписан или запись кэша старше раздельного счёта — считать заново.
-        if size < offset or 'buckets_out' not in state:
+        # Файл переписан или запись кэша старше раздельного счёта и фоновых команд — заново.
+        if size < offset or 'buckets_out' not in state or 'shells' not in state:
             offset, tin, tout, units, seen, titles = 0, 0, 0, 0.0, [], {'ai': '', 'custom': ''}
             buckets, buckets_in, buckets_out = {}, {}, {}
+            shells, pending = {}, {}
         with open(path, 'rb') as handle:
             handle.seek(offset)
             chunk = handle.read()
     except OSError:
         return {'path': path, 'offset': offset, 'tin': tin, 'tout': tout, 'units': units,
                 'buckets': buckets, 'buckets_in': buckets_in, 'buckets_out': buckets_out,
-                'ids_tail': seen, **titles}
+                'ids_tail': seen, 'shells': shells, 'pending': pending, **titles}
     end = chunk.rfind(b'\n') + 1  # недописанную строку оставить до следующего раза
     for line in chunk[:end].splitlines():
-        if b'"usage"' not in line and b'-title"' not in line:
+        if b'<task-notification>' in line:
+            for number in re.findall(r'<task-id>(\w+)</task-id>', line.decode('utf-8', 'replace')):
+                shells.pop(number, None)
+        background = b'run_in_background' in line or b'backgroundTaskId' in line
+        if b'"usage"' not in line and b'-title"' not in line and not background:
             continue
         try:
             entry = json.loads(line)
         except ValueError:
             continue
+        if background:
+            _claude_session_tokens_shells(entry, shells, pending)
         if entry.get('type') == 'ai-title':
             titles['ai'] = entry.get('aiTitle') or titles['ai']
             continue
@@ -142,7 +161,32 @@ def _claude_session_tokens_read(path: str, state: dict) -> dict:
                                         for table in (buckets, buckets_in, buckets_out))
     return {'path': path, 'offset': offset + end, 'tin': tin, 'tout': tout, 'units': units,
             'buckets': buckets, 'buckets_in': buckets_in, 'buckets_out': buckets_out,
-            'ids_tail': seen, **titles}
+            'ids_tail': seen, 'shells': shells, 'pending': pending, **titles}
+
+
+def _claude_session_tokens_shells(entry: dict, shells: dict, pending: dict) -> None:
+    # Вызов Bash фоном — запомнить описание до ответа; ответ с номером — команда пошла.
+    content = (entry.get('message') or {}).get('content')
+    for block in content if isinstance(content, list) else []:
+        if (block.get('type') == 'tool_use' and block.get('name') == 'Bash'
+                and (block.get('input') or {}).get('run_in_background')):
+            command = block['input'].get('command') or ''
+            pending[block.get('id') or ''] = block['input'].get('description') or command[:80]
+            for key in list(pending)[:-CLAUDE_SESSION_TOKENS_PENDING]:
+                del pending[key]
+        elif block.get('type') == 'tool_result' and block.get('tool_use_id') in pending:
+            result = entry.get('toolUseResult')
+            number = result.get('backgroundTaskId') if isinstance(result, dict) else ''
+            desc = pending.pop(block['tool_use_id'])
+            if number:
+                shells[number] = {'desc': desc, 'at': _claude_session_tokens_stamp(entry.get('timestamp'))}
+
+
+def _claude_session_tokens_stamp(stamp) -> float:
+    try:
+        return datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return time.time()
 
 
 def _claude_session_tokens_load() -> dict:

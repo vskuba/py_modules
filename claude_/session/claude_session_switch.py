@@ -50,6 +50,14 @@ CLAUDE_SESSION_SWITCH_LOG = '~/.cache/claude-session-switch.log'
 # Полные названия строк таблицы: `[{shown, full}]`. Читает плагин IDE Claude Tab
 # Switch — подсказка при наведении на название (`ClaudeTabHover`); у терминала `title` нет.
 CLAUDE_SESSION_SWITCH_TITLES = '~/.cache/claude-session-titles.json'
+# Подсказки при наведении в IDE (плагин claude-tab, `ClaudeTabHover`): «текст на экране» →
+# «подсказка». Значок «ℹ» стоит в своей строке таблицы на месте ✖ (`statusline.sh`): свою
+# сессию не закрыть, клетка пустовала. ⚠ «ℹ» (U+2139) — узкий; «ⓘ» шириной «A» сбил бы сетку.
+# Текст — HTML: Swing переносит строки только по `<br>`. Подсказки на названиях сессий сняты.
+# Пара с `from`/`to` — зона не на самом тексте, а в клетках от его начала: так подсказка
+# висит над спиннером «фон» (`_claude_session_switch_tip_bg`) — его кадры меняются.
+CLAUDE_SESSION_SWITCH_TIPS = [{'shown': 'ℹ', 'full': '<html>t - Сменить текст заголовка сессии.<br>'
+                                                      'd - Задача будет выполняться саб-агентом.</html>'}]
 
 # Сколько строк таблицы в статусной строке.
 CLAUDE_SESSION_SWITCH_ROWS = 8
@@ -185,7 +193,7 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
     sessions.sort(key=lambda row: (os.path.basename(row['cwd'].rstrip('/')).lower(),
                                    (row['title'] or CLAUDE_SESSION_SWITCH_UNTITLED).lower()))
     armed = claude_session_close_armed()
-    lines, titles = [], []
+    lines, tips = [], list(CLAUDE_SESSION_SWITCH_TIPS)
     for row in sessions[:rows]:
         color, state = _CLAUDE_SESSION_SWITCH_LOOK.get(row['status'], _CLAUDE_SESSION_SWITCH_LOOK['idle'])
         # «Ready» — ход закончен и ждёт человека; пока на сессию работают субагенты DSH,
@@ -199,9 +207,9 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
                                                CLAUDE_SESSION_SWITCH_PROJECT)
         name = _claude_session_switch_short(f"{project}: {row['title'] or CLAUDE_SESSION_SWITCH_UNTITLED}",
                                             CLAUDE_SESSION_SWITCH_NAME)
-        _claude_session_switch_title(titles, name, os.path.basename(row['cwd'].rstrip('/')) or '—',
-                                     row['title'] or CLAUDE_SESSION_SWITCH_UNTITLED)
         padded = name + ' ' * (CLAUDE_SESSION_SWITCH_NAME - len(name))
+        if state == _CLAUDE_SESSION_SWITCH_LOOK['shell'][1]:
+            _claude_session_switch_tip_bg(tips, name, row)
         # Ссылка — у каждой строки: сессия не в tmux на клик ответит страницей с причиной,
         # а `sessionId` в строке нужен статусной строке, чтобы пометить своё окно.
         url = f"http://{CLAUDE_SESSION_SWITCH_HOST}:{CLAUDE_SESSION_SWITCH_PORT}/switch/{row['sessionId']}"
@@ -233,8 +241,6 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
         name = _claude_session_switch_short(
             f"{orphan['project'] or '—'}: {orphan['title'] or CLAUDE_SESSION_SWITCH_UNTITLED}",
             CLAUDE_SESSION_SWITCH_NAME)
-        _claude_session_switch_title(titles, name, orphan['project'] or '—',
-                                     orphan['title'] or CLAUDE_SESSION_SWITCH_UNTITLED)
         padded = f'{name:<{CLAUDE_SESSION_SWITCH_NAME}}'
         # Скрытая (жива, но без вкладки) — ссылкой, как строка сессии: клик выводит её на
         # экран своей вкладкой. Закрытой выводить нечего.
@@ -255,7 +261,7 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
                      f"  {_claude_session_switch_agents(orphan['agents'])}")
     if len(sessions) > rows:
         lines.append(f'\x1b[0m  \x1b[90m… ещё {len(sessions) - rows}\x1b[0m')
-    _claude_session_switch_titles_write(titles)
+    _claude_session_switch_titles_write(tips)
     return '\n'.join(lines)
 
 
@@ -352,13 +358,22 @@ def _claude_session_switch_link(url: str, text: str, host: str = '', pid: int = 
     return f'\x1b]8;{params};{url}\x1b\\{text}\x1b]8;;\x1b\\'
 
 
-def _claude_session_switch_title(titles: list, shown: str, project: str, title: str) -> None:
-    # У каждой строки, не только у обрезанной: подсказка одна и та же везде, без догадок.
-    titles.append({'shown': shown, 'full': ' '.join(f'{project}: {title}'.split())})
+def _claude_session_switch_tip_bg(tips: list, name: str, row: dict) -> None:
+    # Подсказка над спиннером «фон»: что идёт в фоне. Якорь — название строки (оно в строке
+    # одно), зона — колонка состояния: за названием (`CLAUDE_SESSION_SWITCH_NAME` клеток)
+    # правый отступ плашки и два пробела, дальше 8 клеток состояния.
+    items = [f'⏵ {html.escape(desc)}' for desc in row.get('shells') or []]
+    items += [f'DSH: {html.escape(agent.get("name") or "")}' + (' (в очереди)' if agent.get('queued') else '')
+              for agent in row.get('agents') or []]
+    if not items:
+        return
+    start = CLAUDE_SESSION_SWITCH_NAME + 3
+    tips.append({'shown': name, 'full': '<html><b>В фоне:</b><br>' + '<br>'.join(items) + '</html>',
+                 'from': start, 'to': start + 8})
 
 
 def _claude_session_switch_titles_write(titles: list) -> None:
-    # Таблица собирается раз в ~2 с — файл переписывается, только если названия поменялись.
+    # Таблица собирается раз в ~2 с — файл переписывается, только если подсказки поменялись.
     # Сбой записи таблицу не роняет: подсказка — удобство.
     path = os.path.expanduser(CLAUDE_SESSION_SWITCH_TITLES)
     text = json.dumps(titles, ensure_ascii=False)
