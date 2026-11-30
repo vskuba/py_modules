@@ -76,11 +76,19 @@ async def round_day_count(table: str, where: dict, *,
                              (hours,))
             today = ((await db.fetchone()) or {}).get('d')
 
+            # ⚠⚠ Диапазоном по **чистому** столбцу, а не `DATE(столбец + …) = …`:
+            # выражение над столбцом индекс не берёт, и каждый вызов перебирал
+            # все строки отбора. Замер DatingAi 30.11.2026: таблица инвайтов в
+            # 47 тысяч строк, сто вызовов в минуту — 1331 секунда базы за 35
+            # минут, больше половины ядра. Смысл тот же: местные сутки
+            # `[today, today + 1)` — это серверное `[today − h, today + 1 − h)`.
             await db.execute(
                 f'SELECT COUNT(*) AS n FROM `{name}`'
                 f' WHERE {tail}'
-                f'   AND DATE(`{date_name}` + INTERVAL %s HOUR) = %s',
-                (*where.values(), hours, today))
+                f'   AND `{date_name}` >= TIMESTAMP(%s) - INTERVAL %s HOUR'
+                f'   AND `{date_name}` < TIMESTAMP(%s) + INTERVAL 1 DAY'
+                f'                         - INTERVAL %s HOUR',
+                (*where.values(), today, hours, today, hours))
             row = await db.fetchone()
     except Exception as e:
         logger_info(f'[{round_prefix()}] дневной счёт {what} не спросился: {e}')
