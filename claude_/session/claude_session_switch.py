@@ -205,6 +205,19 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
         # ход по сути не закончен — это «фон», а не «Ready».
         if row.get('ready'):
             color, state = _CLAUDE_SESSION_SWITCH_LOOK['shell' if row['agents'] else 'ready']
+        # У Goal состояний три, «Ready» у неё не бывает: работает, задала вопрос (на шаге плана
+        # или всей цели — «?» и текст вопроса в конце строки), работает в фоне (субагенты,
+        # назначенный круг, окно подписки — спиннер «фон» и подсказка «В фоне:»).
+        question = row['question']
+        goal = row.get('goal') or {}
+        if goal.get('kind') == 'goal' and not goal.get('done_at') and row['status'] != 'busy':
+            asks = claude_session_goal_plan_summary(goal.get('sid') or '').get('asks') or []
+            asked = goal.get('asking') or (asks[0].split(': ', 1)[-1] if asks else '')
+            if asked:
+                color, state = _CLAUDE_SESSION_SWITCH_LOOK['waiting']
+                question = question or asked
+            else:
+                color, state = _CLAUDE_SESSION_SWITCH_LOOK['shell']
         # «Проект: заголовок» — заголовок тот же, что в шапке вкладки; пока его нет (свежая
         # сессия) — «Новая сессия», а не служебное имя вроде «cyberai-61». Проект — имя папки.
         # Длинное имя проекта (cashier-service-payment-gateway) съело бы заголовок — короче.
@@ -235,12 +248,12 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
         # Строка начинается невидимым сбросом цвета: Claude Code срезает пробелы в начале
         # строки статуса, и без него отступ пропадал у всех строк, кроме подсвеченной своей.
         # Значок IDE — перед названием, состояние — сразу за ним (ширина та же: 3 слева + 2+8+4).
-        lines.append(f"\x1b[0m {close}  {radio} {host}\x1b[0m {padded}  {_claude_session_switch_goal(row.get('goal'))}  {_claude_session_switch_state(color, state, row['question'])}\x1b[0m "
+        lines.append(f"\x1b[0m {close}  {radio} {host}\x1b[0m {padded}  {_claude_session_switch_goal(row.get('goal'))}  {_claude_session_switch_state(color, state, question)}\x1b[0m "
                      f"{_claude_session_switch_spent(row['tokens_in'], row['tokens_out'])} "
                      f"{_claude_session_switch_spent(row['window_in'], row['window_out'])} "
                      f"{_claude_session_switch_pct(row['window_pct'])}\x1b[90m{bg}\x1b[0m"
                      f"  {_claude_session_switch_agents(row['agents'])}"
-                     f"{_claude_session_switch_question(row['question'])}")
+                     f"{_claude_session_switch_question(question)}")
     # Моторы, чей хозяин закрыт или скрыт, — внизу, тусклым: иначе работа пропала бы с глаз.
     for orphan in claude_session_live_orphans(every):
         # Та же сетка, что у строки сессии: крестика, радиокнопки, значка IDE и токенов нет —

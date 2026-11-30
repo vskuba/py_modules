@@ -96,7 +96,8 @@ def claude_session_goal_plan_ask(session_id: str, number: str, question: str) ->
 
     Вопрос заодно — тревога цели (`note --alert`): слово в таблице мигает, пока человек не
     напишет в сессию. ⚠ Вопрос только в плане человек не видел: модель записала его и не
-    задала в чате, а жёлтое слово без мигания легко пропустить.
+    задала, а жёлтое слово без мигания легко пропустить. Сам вопрос — только инструментом
+    `AskUserQuestion`: текст в чате вопросом не считается, сессия выглядит праздной.
     """
     plan = claude_session_goal_plan_get(session_id)
     if number not in plan['nodes']:
@@ -259,7 +260,7 @@ if __name__ == '__main__':
             claude_session_goal_plan_set(session, rest[0], rest[1], ' '.join(rest[2:]))
         elif command == 'ask' and len(rest) >= 2:
             claude_session_goal_plan_ask(session, rest[0], ' '.join(rest[1:]))
-            print('записано; ТЕПЕРЬ задай этот вопрос человеку текстом в чате — иначе он его не увидит')
+            print('записано; ТЕПЕРЬ задай вопрос инструментом AskUserQuestion (не текстом в чате) — иначе человек его не увидит')
         elif command == 'next':
             step = claude_session_goal_plan_next(session)
             print({'node': f"NODE {step['node']} {step['title']}",
