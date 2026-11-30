@@ -92,14 +92,27 @@ def dsh_session_list(fresh: bool = False, *, base: str = DSH_API_ADDR_DEFAULT) -
 
 
 def dsh_session_find(session: str, *, base: str = DSH_API_ADDR_DEFAULT) -> dict:
-    """Карточка из списка по id; пустой словарь — такой нет.
+    """Карточка из списка по id или по имени (title); пустой словарь — такой нет.
 
     Нет в кэше — список перечитывается один раз: карточку могли завести после снимка.
+    Имя — то, что дали в `dsh-board new <проект> "<имя>"`: по нему карточку зовут люди и
+    оркестратор. Раньше искали только по id, имя давало `{}`, и `land` получал пустой
+    каталог — git работал в текущем каталоге, то есть в основной копии (2026-11-30).
+
+    Raises:
+        ValueError: имя носят несколько карточек — какую брать, решает вызывающий по id.
     """
     for fresh in (False, True):
-        for item in dsh_session_list(fresh, base=base):
+        items = dsh_session_list(fresh, base=base)
+        for item in items:
             if item.get('sessionId') == session:
                 return item
+        named = [item for item in items if session and dsh_session_title(item) == session]
+        if len(named) == 1:
+            return named[0]
+        if len(named) > 1:
+            ids = ', '.join(str(item.get('sessionId')) for item in named)
+            raise ValueError(f'имя {session!r} у нескольких карточек ({ids}) — укажите id')
     return {}
 
 

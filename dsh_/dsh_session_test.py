@@ -127,3 +127,19 @@ def test_walk_back_stops_when_page_stops_moving(journal):
     journal.events = [_assistant(5, 'ответ')]
     pair = dsh_session.dsh_session_round_pair('card-1')
     assert pair['answer'] == 'ответ' and pair['task'] == ''
+
+
+def test_find_by_id_then_by_unique_title(monkeypatch):
+    """Карточку зовут и по имени (`dsh-board land circleci-board`); два одноимённых — отказ."""
+    import pytest
+    from dsh_ import dsh_session
+
+    cards = [{'sessionId': 's-1', 'projections': {'values': {'title': 'circleci-board'}}},
+             {'sessionId': 's-2', 'projections': {'values': {'title': 'twin'}}},
+             {'sessionId': 's-3', 'projections': {'values': {'title': 'twin'}}}]
+    monkeypatch.setattr(dsh_session, 'dsh_session_list', lambda fresh=False, **kw: cards)
+    assert dsh_session.dsh_session_find('s-2')['sessionId'] == 's-2'
+    assert dsh_session.dsh_session_find('circleci-board')['sessionId'] == 's-1'
+    assert dsh_session.dsh_session_find('нет-такой') == {}
+    with pytest.raises(ValueError, match='s-2, s-3'):
+        dsh_session.dsh_session_find('twin')

@@ -34,3 +34,20 @@ def test_land_skips_outward_links_and_merges(tmp_path):
     assert 'work.txt' in files and 'inner-link' in files
     assert '.venv' not in files
     assert not os.path.exists(copy)
+
+
+def test_land_refuses_main_copy_and_empty_path(tmp_path):
+    """Основная копия (ветка не `dsh/…`) и пустой путь — отказ до любого git, меняющего дерево."""
+    import pytest
+    from dsh_.dsh_worktree import DshWorktreeError
+
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git(repo, 'init', '-q', '-b', 'master')
+    _git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init')
+    (repo / 'dirty.txt').write_text('чужая правка\n')
+    with pytest.raises(DshWorktreeError, match='не копия субагента'):
+        dsh_worktree_land(str(repo), 'работа')
+    with pytest.raises(DshWorktreeError, match='сливать нечего'):
+        dsh_worktree_land('', 'работа')
+    assert _git(repo, 'status', '--porcelain').strip() == '?? dirty.txt'

@@ -86,7 +86,14 @@ def dsh_worktree_land(path: str, message: str) -> dict:
     Raises:
         DshWorktreeError: в копии нечего сливать или слияние не прошло (уже откачено).
     """
+    if not path or not os.path.isdir(path):
+        raise DshWorktreeError(f'копии {path!r} нет — сливать нечего')
     branch = _git(path, 'rev-parse', '--abbrev-ref', 'HEAD').strip()
+    # Сторож: `add -A` + commit ниже допустимы только в копии субагента. Пустой или чужой
+    # каталог (основная копия на master) — отказ до любого git, меняющего дерево.
+    if not branch.startswith(DSH_WORKTREE_BRANCH_PREFIX):
+        raise DshWorktreeError(f'{path} на ветке {branch}, а не {DSH_WORKTREE_BRANCH_PREFIX}… — '
+                               'это не копия субагента')
     if dsh_worktree_dirty(path):
         _git(path, 'add', '-A')
         # ⚠ Ссылки наружу (`.venv`, `.env` — их ставит прогон тестов в копии) — не работа

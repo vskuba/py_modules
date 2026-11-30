@@ -173,8 +173,14 @@ def _run(args) -> int:
                 dsh_board_inbox_take(row['session'], row['turns'])
         return _print(args, rows, _inbox_text)
 
-    if command == 'diff':
+    if command in ('diff', 'land', 'drop-worktree'):
+        # Карточку зовут и по имени: дальше всё — по её id (ключ метаданных копии).
         item = dsh_session_find(args.session, base=base)
+        if not item:
+            raise ValueError(f'карточки {args.session!r} нет ни по id, ни по имени')
+        args.session = item.get('sessionId') or args.session
+
+    if command == 'diff':
         # Копия новой worktree-карточки — в метаданных: её cwd теперь технический workspace.
         cwd = dsh_board_worktree_row(args.session).get('path') or item.get('cwd') or ''
         if not cwd:
@@ -183,8 +189,9 @@ def _run(args) -> int:
                              'diff': dsh_worktree_diff(cwd, args.stat)}, lambda v: v['diff'])
 
     if command == 'land':
-        item = dsh_session_find(args.session, base=base)
         cwd = dsh_board_worktree_row(args.session).get('path') or item.get('cwd') or ''
+        if not cwd:
+            raise ValueError(f'у карточки {args.session} нет каталога копии')
         message = args.message or f"dsh: {(item.get('projections') or {}).get('values', {}).get('title') or args.session}"
         result = dsh_worktree_land(cwd, message)
         # Работа принята: карточка и проект её копии на панели больше не нужны.
@@ -195,8 +202,9 @@ def _run(args) -> int:
         return _print(args, result, lambda v: f"ветка {v['branch']} слита: {v['merged']}; копия и карточка убраны")
 
     if command == 'drop-worktree':
-        cwd = dsh_board_worktree_row(args.session).get('path') or \
-            dsh_session_find(args.session, base=base).get('cwd') or ''
+        cwd = dsh_board_worktree_row(args.session).get('path') or item.get('cwd') or ''
+        if not cwd:
+            raise ValueError(f'у карточки {args.session} нет каталога копии')
         dsh_worktree_drop(cwd, args.force)
         dsh_board_worktree_forget(args.session)
         return _print(args, {'removed': cwd}, lambda v: f"копия убрана: {v['removed']}")
