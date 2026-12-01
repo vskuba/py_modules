@@ -16,7 +16,9 @@
   (встал на одобрение), `success` или `failed`.
 
 ⚠ Тег ставится на **`origin/master`**, а не на локальную голову: локаль может
-отставать, а релизовать надо именно то, что в базе.
+отставать, а релизовать надо именно то, что в базе. Перед меткой — `git fetch
+origin --tags`: после merge через gh локального объекта коммита может не быть,
+и `git tag -a <tag> <sha>` падает с `fatal: bad object type`.
 ⚠ Workflow в `on_hold` — это не зависший и не упавший: `circleci_watch` такое
 не различает и висит до таймаута. Здесь `on_hold` — отдельный исход `hold`.
 
@@ -83,8 +85,13 @@ def circleci_release_tag(repo_dir: str = '.', tag: str = '', message: str = '',
         {'tag', 'sha'}.
 
     Raises:
-        RuntimeError: тег уже есть на origin или push не прошёл.
+        RuntimeError: тег уже есть на origin, sha рефа неизвестен (даже после
+            fetch) или push не прошёл.
     """
+    # ls-remote показывает ref'ы origin, а `git tag -a <tag> <sha>` работает по
+    # ЛОКАЛЬным объектам: после merge через gh clone мог их не видеть —
+    # `fatal: bad object type`. Сначала fetch, потом разбор sha.
+    _run(['git', '-C', repo_dir, 'fetch', 'origin', '--tags', '--quiet'])
     refs = _ls_remote(repo_dir)
     tag = tag or circleci_release_next_tag(repo_dir)
     if f'refs/tags/{tag}' in refs:
@@ -94,7 +101,8 @@ def circleci_release_tag(repo_dir: str = '.', tag: str = '', message: str = '',
     sha = refs.get(ref) or refs.get(f'refs/heads/{ref}') or \
         next((s for r, s in refs.items() if r.endswith('/' + parts[-1])), '')
     if not sha:
-        raise RuntimeError(f'рефа {ref} на origin нет')
+        raise RuntimeError(f'sha рефа {ref} неизвестна даже после '
+                           f'`git fetch origin --tags` — тег ставить не на что')
     _run(['git', '-C', repo_dir, 'tag', '-a', tag, sha, '-m', message or tag])
     _run(['git', '-C', repo_dir, 'push', 'origin', tag])
     return {'tag': tag, 'sha': sha}

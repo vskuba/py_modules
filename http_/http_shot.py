@@ -8,10 +8,13 @@
 
 ## ⚠ Секреты
 
-Ключи из `HTTP_SHOT_MASK` (без учёта регистра, на любой глубине) заменяются на
-`••••••`: пароли, токены, секреты, CVV. Номер карты сам по себе **не**
-маскируется — у платёжных тестов это публичная тестовая карта, и её видно
-нарочно; боевые номера в карточку не класть. Добавить ключи — `--mask`.
+Ключи из `HTTP_SHOT_MASK` (без учёта регистра с обеих сторон — и в данных, и в
+переданном наборе, — на любой глубине) заменяются на `••••••`: пароли, токены,
+секреты, CVV. Номер карты сам по себе **не** маскируется — у платёжных тестов
+это публичная тестовая карта, и её видно нарочно; боевые номера в карточку не
+класть. Добавить ключи — `--mask` или `keys=HTTP_SHOT_MASK | HTTP_SHOT_PII`
+(PII клиента: имя, телефон, адрес, карта). Что осталось незамаскированным —
+проверка `http_shot_leaks` по сырым значениям.
 
 Длинные массивы и словари в ответе сворачиваются по `--collapse КЛЮЧ` в `[…]` /
 `{…}` — экран важнее полноты; полный ответ — в файле, не в картинке.
@@ -36,6 +39,11 @@ HTTP_SHOT_MASK = {'password', 'passwd', 'secret', 'token', 'access_token', 'refr
                   # ключи подписи и шифрования из callback-контуров: подпись
                   # подделывают по значению, в кадр ей делать нечего
                   'x-api-key', 'api_token', 'encryption_key', 'signature'}
+# персональные данные клиента — отдельный пресет: в карточку для разработчика
+# телефон клиента класть нельзя, а секретов в теле может не быть вовсе
+HTTP_SHOT_PII = {'firstName', 'lastName', 'cardHolderName', 'email', 'phone', 'phoneNumber',
+                 'address', 'street', 'city', 'zip', 'dateOfBirth', 'ip', 'ipAddress',
+                 'userTokenId', 'cardNumber'}
 HTTP_SHOT_WIDTH = 1548
 
 _CSS = """
@@ -55,14 +63,22 @@ pre{margin:0;padding:12px;font:12.5px/1.45 ui-monospace,Menlo,monospace;white-sp
 
 
 def http_shot_mask(data, keys: set = HTTP_SHOT_MASK, collapse: set | None = None):
-    """Замазать секреты (пароль, токен, CVV) в JSON запроса/ответа перед скриншотом; свернуть `collapse`."""
-    collapse = collapse or set()
+    """Замазать секреты (пароль, токен, CVV) в JSON запроса/ответа перед скриншотом; свернуть `collapse`.
+
+    Сравнение ключей — без учёта регистра **с обеих сторон**: наборы `keys` и
+    `collapse` нормализуются здесь, так что `keys={'merchantId'}` работает и
+    против `MerchantID` в данных.
+    """
+    # регистр нормализуем именно здесь: вызывающий передаёт `merchantId`, а в
+    # данных ключи приходят в регистре бэкенда — раньше сравнивали только данные
+    keys = {str(k).lower() for k in keys}
+    collapse = {str(k).lower() for k in collapse or ()}
     if isinstance(data, dict):
         out = {}
         for k, v in data.items():
             if str(k).lower() in keys and v not in (None, ''):
                 out[k] = '••••••'
-            elif k in collapse:
+            elif str(k).lower() in collapse:
                 out[k] = '[…]' if isinstance(v, list) else '{…}' if isinstance(v, dict) else v
             else:
                 out[k] = http_shot_mask(v, keys, collapse)
@@ -70,6 +86,16 @@ def http_shot_mask(data, keys: set = HTTP_SHOT_MASK, collapse: set | None = None
     if isinstance(data, list):
         return [http_shot_mask(v, keys, collapse) for v in data]
     return data
+
+
+def http_shot_leaks(masked, needles) -> list:
+    """Какие из сырых значений `needles` остались видны в замазанном JSON (страховка после `http_shot_mask`).
+
+    Пустой список — прятать больше нечего; непустой — ключ секретов был подобран
+    неверно (секрет ушёл под другим именем) и картинку наружу не дают.
+    """
+    dump = json.dumps(masked, ensure_ascii=False)
+    return [n for n in needles if n and str(n) in dump]
 
 
 def http_shot_html(title: str, method: str, url: str, request, status, response,
@@ -125,7 +151,7 @@ def _cli(argv=None):
     ap.add_argument('--out', required=True)
     a = ap.parse_args(argv)
 
-    keys = HTTP_SHOT_MASK | {k.lower() for k in a.mask}
+    keys = HTTP_SHOT_MASK | set(a.mask)  # регистр правит http_shot_mask с обеих сторон
     _, request = _load(a.request)
     status, response = _load(a.response)
     status = a.status or status or 200
