@@ -30,6 +30,10 @@ TOOL_CATALOG_TOPICS = 'docs/readme.md'
 # Строка таблицы «Состав» в индексе документации: | `имя.md` | описание |
 TOOL_CATALOG_TOPIC_ROW = re.compile(r'^\|\s*`([\w./-]+\.md)`\s*\|\s*(.+?)\s*\|\s*$')
 
+# Строка докстринга «Ищут словами: а; б; в» — как человек формулирует задачу.
+# В выдаче строка не показывается: она индексируется `tool_find` под большим весом.
+TOOL_CATALOG_SEARCH_ROW = re.compile(r'^\s*Ищут словами:\s*(.+?)\s*\.?\s*$')
+
 
 def tool_catalog(root=None) -> list[dict]:
     """Опись библиотеки одним списком — публичные функции и темы документации.
@@ -40,8 +44,9 @@ def tool_catalog(root=None) -> list[dict]:
     Returns:
         list[dict]: записи с полями `kind` (`func` или `topic`), `where` (путь от
         корня), `name`, `summary` (первая строка докстринга либо строка индекса),
-        `text` (докстринг целиком — для поиска по мелочи), `cli` (у модуля есть
-        `__main__`), `line`.
+        `text` (докстринг целиком — для поиска по мелочи), `search` (фразы из строки
+        «Ищут словами: …» — как задачу формулируют живыми словами), `cli` (у модуля
+        есть `__main__`), `line`.
 
     ⚠ Обход разбирает синтаксическое дерево, а не импортирует модули: тяжёлые
     зависимости не поднимаются и код файлов не исполняется. Цена — видны только
@@ -86,6 +91,7 @@ def _functions(base: Path) -> list[dict]:
                 'name': node.name,
                 'summary': _summary(doc),
                 'text': doc,
+                'search': _search(doc),
                 'cli': cli,
                 'line': node.lineno,
             })
@@ -119,6 +125,7 @@ def _topics(base: Path) -> list[dict]:
             'name': name[:-3],
             'summary': about,
             'text': about,
+            'search': '',
             'cli': False,
             'line': number,
         })
@@ -155,6 +162,31 @@ def _main() -> None:
         if r['summary']:
             print(f"      {r['summary']}")
     print(f'\nвсего: {len(rows)}')
+
+
+def _search(doc: str) -> str:
+    """Фразы из строк «Ищут словами: а; б; в» — как человек формулирует задачу.
+
+    Строка может стоять в любой части докстринга и продолжаться следующими
+    строками до пустой — так фразы не распишешь в `Args` и не собьёшь переносом.
+    В `summary` не попадает, потому что `summary` берёт первую строку. Пусто —
+    такой строки в докстринге нет.
+    """
+    lines = doc.splitlines()
+    for number, line in enumerate(lines):
+        found = TOOL_CATALOG_SEARCH_ROW.match(line)
+        if not found:
+            continue
+
+        phrases = [found.group(1)]
+        for tail in lines[number + 1:]:
+            if not tail.strip() or tail.rstrip().endswith(':'):
+                break
+            phrases.append(tail.strip())
+
+        return '; '.join(phrases).rstrip('.')
+
+    return ''
 
 
 def _summary(doc: str) -> str:

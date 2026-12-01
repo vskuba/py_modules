@@ -8,10 +8,17 @@
 
 Поиск **лексический**, без эмбеддингов и без индекса на диске: опись собирается обходом
 дерева за пару секунд (`tool_catalog`), а слова запроса сводятся со словами описи по
-общему куску — так «логин» находит «автоперелогин», а «кадр» — «кадры». Морфологии это
-не заменяет, поэтому у функции есть второй режим: когда запрос покрыт слабо, вместо
-выдуманной выдачи печатается карта — namespace'ы и темы документации, по которым видно,
-куда идти дальше.
+общему куску — так «логин» находит «автоперелогин», а «кадр» — «кадры». Голую лексику
+догоняют три доводки: снятие русских окончаний («вкладку» и «вкладки» — одно слово),
+синонимная таблица `tool_find_synonyms.txt` («зависшая» ↔ «не отвечает», «chrome» ↔
+`browser`) и строка докстринга «Ищут словами: …» — как задачу формулируют живыми
+словами; она индексируется под самым большим весом. Когда запрос покрыт слабо и
+доводки не помогли, вместо выдуманной выдачи печатается карта — namespace'ы и темы
+документации, по которым видно, куда идти дальше.
+
+Функций из `*_test.py` и с именем `test_*` в выдаче нет: заголовок теста описывает
+проверку, а не инструмент. Совпал тест — его вес передаётся функциям проверяемого
+модуля (`--tests` возвращает тесты в выдачу как есть).
 
 Ищем по нескольким слоям: кроме самого `py_modules` — корни проекта (`--root DIR`
 повторяемо или `TOOL_FIND_ROOTS` через `os.pathsep`). Корень — каталог, чьи подкаталоги
@@ -25,6 +32,7 @@ import os
 import re
 import sys
 
+from functools import lru_cache
 from pathlib import Path
 
 # Файл запускают и путём (`python3 py_modules/tool_/tool_find.py`). Тогда первым в путях
@@ -39,15 +47,37 @@ from tool_.tool_catalog import TOOL_CATALOG_ROOT, tool_catalog
 TOOL_FIND_LIMIT = 12
 TOOL_FIND_ROOTS_ENV = 'TOOL_FIND_ROOTS'  # дополнительные корни, os.pathsep
 TOOL_FIND_MIN_STEM = 5          # общий кусок, с которого слова считаются роднёй
+TOOL_FIND_MIN_ROOT = 4          # корень, остающийся после снятия окончания
 TOOL_FIND_PREFIX = 0.85         # общее начало: «картинка» и «картинке» — одно слово
 TOOL_FIND_FRAGMENT = 0.45       # кусок в середине: «логин» внутри «залогиниться» — может, случайность
 TOOL_FIND_WEAK = 0.5            # качество совпадения, ниже которого выдача признаётся слабой
+TOOL_FIND_SYNONYM = 0.9         # совпадение словом из синонимной группы — чуть дешевле точного
+TOOL_FIND_TEST_BOOST = 0.5      # доля веса находки-теста, передаваемая функциям её модуля
+TOOL_FIND_SYNONYMS_FILE = Path(__file__).resolve().parent / 'tool_find_synonyms.txt'
 
 # Себя инструмент из выдачи убирает: «ищи инструмент искалкой инструментов» — не ответ,
 # а слова примеров из его докстрингов иначе становятся корпусом и ловят чужие запросы.
 TOOL_FIND_SELF = 'tool_/tool_find.py'
-TOOL_FIND_WEIGHT = {'name': 5.0, 'summary': 3.0, 'where': 3.0, 'text': 1.0}
+TOOL_FIND_WEIGHT = {'name': 5.0, 'summary': 3.0, 'where': 3.0, 'text': 1.0, 'search': 8.0}
 TOOL_FIND_SPLIT = re.compile(r'[^0-9a-zа-яё]+')
+
+# Русские окончания, снимаемые перед сравнением слов — только те, за которыми
+# корень остаётся не короче `TOOL_FIND_MIN_ROOT`; порядок: от длинных к коротким.
+# Чередования корней («закрыть»/«закрывается») окончаний не боятся — для них
+# синонимная таблица.
+TOOL_FIND_ENDINGS = tuple(sorted((
+    'ивать', 'ывать', 'овать', 'евать', 'аться', 'яться',
+    'ывали', 'ивали', 'овали', 'ывала', 'ивала', 'овала', 'ывало', 'ивало', 'овало',
+    'ются', 'ется', 'ятся', 'аются', 'ались', 'ание', 'ение', 'ние',
+    'ться', 'тся', 'ься', 'ала', 'яла', 'ало', 'яло', 'али', 'яли', 'ила', 'ыло',
+    'ули', 'или', 'ает', 'яет', 'ует', 'иет', 'ают', 'яют', 'уют', 'ешь', 'ишь',
+    'ёт', 'уем', 'им', 'ите', 'ими', 'ями', 'ами', 'ыми', 'ого', 'его', 'ому', 'ему',
+    'ых', 'их', 'ах', 'ях', 'ам', 'ям', 'ия', 'ья', 'ию', 'ью', 'ов', 'ев', 'ий',
+    'ый', 'ие', 'ые', 'ая', 'яя', 'ую', 'юю', 'ой', 'ей', 'ать', 'ять', 'ть', 'ти',
+    'чь', 'ся', 'ла', 'ло', 'ли', 'ет', 'ут', 'ют', 'ат', 'ят', 'ит', 'а', 'я', 'ы',
+    'и', 'о', 'е', 'у', 'ю', 'ь',
+), key=len, reverse=True))
+TOOL_FIND_CYRILLIC = re.compile(r'[а-яё]')
 
 # Слова, которыми описывают намерение, а не предмет: в описи они не значат ничего.
 TOOL_FIND_STOP = frozenset((
@@ -57,7 +87,7 @@ TOOL_FIND_STOP = frozenset((
 
 
 def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
-              roots=None) -> list[dict]:
+              roots=None, tests: bool = False) -> list[dict]:
     """Найти инструмент по намерению, сказанному словами.
 
     Args:
@@ -66,6 +96,8 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
         root: корень py_modules; пусто — тот, где лежит этот файл.
         roots: дополнительные корни проекта (каталоги, чьи подкаталоги — namespace-ы);
             читаются и из `TOOL_FIND_ROOTS`, параметр их дополняет, а не заменяет.
+        tests: держать ли в выдаче функции из `*_test.py` и `test_*`; по умолчанию нет —
+            их вес вместо этого передаётся функциям проверяемого модуля.
 
     Returns:
         list[dict]: записи описи (см. `tool_catalog`) с добавленными `score` и
@@ -75,13 +107,17 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
         выдача ровно как без этой возможности.
 
     ⚠ `coverage` важнее `score` и считается **по качеству**, а не по числу слов:
-    точное совпадение даёт 1.0, общее начало — `TOOL_FIND_PREFIX`, кусок в
-    середине слова — всего `TOOL_FIND_FRAGMENT`. Поэтому запрос, совпавший одним
-    обрывком, честно проваливается ниже `TOOL_FIND_WEAK`, и CLI печатает карту
-    вместо выдуманной выдачи.
+    точное совпадение или та же словоформа после снятия окончания дают 1.0, общее
+    начало — `TOOL_FIND_PREFIX`, кусок в середине слова — всего `TOOL_FIND_FRAGMENT`.
+    Слово-синоним из таблицы засчитывается в покрытие с множителем
+    `TOOL_FIND_SYNONYM` — предупреждение о слабом покрытии остаётся честным и с
+    доводкой. Поэтому запрос, совпавший одним обрывком, честно проваливается ниже
+    `TOOL_FIND_WEAK`, и CLI печатает карту вместо выдуманной выдачи.
 
-    ⚠ Совпадение чисто лексическое. Синонимы без общего корня («залогиниться» и
-    «вошедший клиент») не встретятся: для них и существует карта.
+    ⚠ Совпадение лексическое с доводкой: окончания снимаются, слова группы из
+    `tool_find_synonyms.txt` зовутся на помощь, когда точное родство не вышло.
+    Синоним, которого нет в таблице («залогиниться» и «вошедший клиент»), встретит
+    только карта.
 
     ⚠ Оценивание общее для всех корней: при равном весе находка проектного корня
     идёт выше находки общего слоя — порядком roots (сначала проектные, слой последний).
@@ -117,10 +153,19 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
 
     score: dict[int, float] = {}
     covered: dict[int, dict] = {}
+    stems = {token: _stem(token) for token in vocab}
 
     for want in set(wanted):
+        variants = None  # слова синонимной группы; зовутся, только если прямое родство не вышло
         for token, owners in vocab.items():
-            kin = _kinship(want, token)
+            kin = _kinship(want, token, stems[token])
+            if not kin:
+                if variants is None:
+                    variants = _expand(want)
+                for word in variants:
+                    kin = _kinship(word, token, stems[token]) * TOOL_FIND_SYNONYM
+                    if kin:
+                        break
             if not kin:
                 continue
             for index, weight in owners.items():
@@ -128,6 +173,9 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
                 best = covered.setdefault(index, {})
                 if best.get(want, 0.0) < kin:
                     best[want] = kin
+
+    if not tests:
+        _drop_tests(records, rank_of, score, covered)
 
     unique = len(set(wanted))
     coverage = {i: sum(best.values()) / unique for i, best in covered.items()}
@@ -178,7 +226,7 @@ def tool_find_map(root=None, roots=None, warn: bool = True) -> dict:
 
 
 def main() -> None:
-    """CLI: `python -m tool_.tool_find «намерение» [--limit N] [--root DIR] [--map]`."""
+    """CLI: `python -m tool_.tool_find «намерение» [--limit N] [--root DIR] [--map] [--tests]`."""
     import argparse
 
     ap = argparse.ArgumentParser(
@@ -191,6 +239,9 @@ def main() -> None:
                          'повторяемо; ещё корни читаются из TOOL_FIND_ROOTS')
     ap.add_argument('--map', action='store_true',
                     help='не искать, а показать карту namespace по каждому корню и тем')
+    ap.add_argument('--tests', action='store_true',
+                    help='держать в выдаче функции из `*_test.py` и `test_*`,'
+                         ' по умолчанию их нет, а вес их находки уходит функциям модуля')
     ns = ap.parse_args()
 
     if ns.map or not ns.query:
@@ -198,7 +249,7 @@ def main() -> None:
         return
 
     query = ' '.join(ns.query)
-    found = tool_find(query, limit=ns.limit, roots=ns.root)
+    found = tool_find(query, limit=ns.limit, roots=ns.root, tests=ns.tests)
     best = max((f['coverage'] for f in found), default=0.0)
 
     if found:
@@ -310,29 +361,147 @@ def _tokens(text: str) -> list[str]:
             if len(word) >= 3 and word not in TOOL_FIND_STOP]
 
 
-def _kinship(want: str, token: str) -> float:
-    """Родство двух слов: то же слово, одно начало или лишь общий кусок.
+@lru_cache(maxsize=None)
+def _stem(word: str) -> str:
+    """Корень русского слова: снято самое длинное из частых окончаний.
+
+    Снимает только то окончание, после которого остаётся не короче
+    `TOOL_FIND_MIN_ROOT`: «вкладку» и «вкладки» сводятся к «вкладк», а «год»
+    остаётся «год» — нечего снимать. Латиницу не трогает: там формы редкие,
+    для них таблица синонимов.
+    """
+    if not TOOL_FIND_CYRILLIC.search(word):
+        return word
+
+    for ending in TOOL_FIND_ENDINGS:
+        if word.endswith(ending) and len(word) - len(ending) >= TOOL_FIND_MIN_ROOT:
+            return word[:-len(ending)]
+
+    return word
+
+
+@lru_cache(maxsize=None)
+def _synonym_groups() -> tuple[tuple[str, ...], ...]:
+    """Группы синонимов из `tool_find_synonyms.txt`; нет файла — пустая доводка.
+
+    Каждая строка — группа слов через `;`; слова разбираются тем же `_tokens`,
+    так что пробелы и регистр в таблице не важны. Пустые строки и строки с `#`
+    пропускаются.
+    """
+    try:
+        lines = TOOL_FIND_SYNONYMS_FILE.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return ()
+
+    groups = []
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        words = []
+        for member in line.split(';'):
+            words += [w for w in _tokens(member) if w not in words]
+        if len(words) > 1:
+            groups.append(tuple(words))
+
+    return tuple(groups)
+
+
+def _expand(word: str) -> list[str]:
+    """Другие слова группы данного слова: своя форма, перевод, предметное прозвище.
+
+    Слово принадлежит группе, если равно или после снятия окончания равно её
+    слову — так «зависшую» тянет за собой «отвечает», а `chrome` — `browser`.
+    """
+    stem = _stem(word)
+    out = []
+    for group in _synonym_groups():
+        if any(other == word or _stem(other) == stem for other in group):
+            out += [other for other in group
+                    if other != word and other not in out and _stem(other) != stem]
+
+    return out
+
+
+def _is_test(record: dict) -> bool:
+    """Тестовая ли запись: файл `*_test.py` или имя `test_*`."""
+    return record['where'].endswith('_test.py') or (
+        record['kind'] == 'func' and record['name'].startswith('test_'))
+
+
+def _module_of(record: dict) -> str:
+    """Модуль, к которому относится запись: у теста — проверяемый им файл.
+
+    `browser_cdp_unstick_test.py` проверяет `browser_cdp_unstick.py`, и именно
+    его функции должны получать вес находки-теста.
+    """
+    where = record['where']
+    if where.endswith('_test.py'):
+        return where[:-len('_test') - len('.py')] + '.py'
+
+    return where
+
+
+def _drop_tests(records: list[dict], rank_of: list[int],
+                score: dict[int, float], covered: dict[int, dict]) -> None:
+    """Убрать тесты из выдачи, передав их вес функциям проверяемого модуля.
+
+    Тест отвечает на вопрос «проверено ли», а не «чем это делают»; его заголовок
+    («закрывается только зависшая») описывает проверку тем же языком, каким
+    человек описывает задачу, — и лезет в выдачу впереди самой функции. Вес
+    совпавшего теста уходит функциям его модуля с множителем
+    `TOOL_FIND_TEST_BOOST`, качество покрытия — с тем же множителем.
+    """
+    pals: dict[tuple, list[int]] = {}
+    for index, record in enumerate(records):
+        if record['kind'] == 'func' and not _is_test(record):
+            pals.setdefault((rank_of[index], _module_of(record)), []).append(index)
+
+    for index in [i for i in score if _is_test(records[i])]:
+        own, cov = score.pop(index), covered.pop(index, {})
+        for target in pals.get((rank_of[index], _module_of(records[index])), ()):
+            score[target] = score.get(target, 0.0) + TOOL_FIND_TEST_BOOST * own
+            best = covered.setdefault(target, {})
+            for want, kin in cov.items():
+                if best.get(want, 0.0) < kin * TOOL_FIND_TEST_BOOST:
+                    best[want] = kin * TOOL_FIND_TEST_BOOST
+
+
+def _kinship(want: str, token: str, stem_token: str = '') -> float:
+    """Родство двух слов: та же словоформа, одно начало или лишь общий кусок.
 
     Различать два последних обязательно. Общее начало — почти всегда то же слово в
     другой форме («картинка» и «картинке»). Кусок в середине — часто совпадение
     без смысла: «логин» сидит внутри «залогиниться» по делу, а внутри «каталогинг»
     уже случайно, и цена у такой находки должна быть низкой.
+
+    Сравнение идёт дважды: по слова в том виде, как они стоят, и по снятым
+    окончаниям. Равные корни — то же слово в другом падеже или лице, цена 1.0;
+    начало и кусок меряются и так, и так — «закрыть» и «закрывается» сходятся
+    через общий корень «закрыв».
     """
     if want == token:
         return 1.0
 
-    if len(want) < TOOL_FIND_MIN_STEM or len(token) < TOOL_FIND_MIN_STEM:
-        return 0.0
+    stem_want = _stem(want)
+    if stem_want and stem_want == (stem_token or _stem(token)):
+        return 1.0
 
-    limit = min(len(want), len(token))
-    same = 0
-    while same < limit and want[same] == token[same]:
-        same += 1
+    best = 0.0
+    for left, right in ((want, token), (stem_want, stem_token or _stem(token))):
+        if len(left) < TOOL_FIND_MIN_STEM or len(right) < TOOL_FIND_MIN_STEM:
+            continue
 
-    if same >= TOOL_FIND_MIN_STEM:
-        return TOOL_FIND_PREFIX
+        limit = min(len(left), len(right))
+        same = 0
+        while same < limit and left[same] == right[same]:
+            same += 1
 
-    return TOOL_FIND_FRAGMENT if (want in token or token in want) else 0.0
+        if same >= TOOL_FIND_MIN_STEM:
+            best = max(best, TOOL_FIND_PREFIX)
+        elif left in right or right in left:
+            best = max(best, TOOL_FIND_FRAGMENT)
+
+    return best
 
 
 def _found_print(found: list[dict]) -> None:
