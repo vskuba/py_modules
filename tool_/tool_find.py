@@ -16,15 +16,25 @@
 Ищем по нескольким слоям: кроме самого `py_modules` — корни проекта (`--root DIR`
 повторяемо или `TOOL_FIND_ROOTS` через `os.pathsep`). Корень — каталог, чьи подкаталоги
 — namespace-ы (как сам `py_modules`: `ci_/` с файлами `ci_*.py`); опись каждого корня
-собирает тот же `tool_catalog`, отдельного сканера нет. Находки помечены меткой корня
+собирает тот же `tool_catalog`, отдельного сканера нет. Ни `--root`, ни переменной —
+корень берётся сам: `src/` git toplevel-а от cwd, если в нём есть каталоги вида `dash_/`.
+Заголовок выдачи перечисляет корни, которые реально прошли поиск, — молчаливая слепота
+на проектный слой дороже пары секунд на скан. Находки помечены меткой корня
 (`[cashier-service-ai/src]`) и строкой запуска (`python -m <ns>.<module>`, а при
-`<root>/../bin/cai` — `bin/cai <module>`). Отсутствие или пустота корня — не ошибка:
-он пропускается одной строкой предупреждения.
+`<root>/../bin/cai` — `bin/cai <module>`). Отсутствие или пустота **переданного** корня
+— не ошибка: он пропускается одной строкой предупреждения.
+
+Из выдачи тестовый код исключён: файлы `test_*.py` / `*_test.py` и функции `test_*` —
+проверки инструментов, а не инструменты; на «скриншоты для отчёта» они только занимают
+место кандидатов. Печатается `weight` — тот же ранжир (score × coverage), что и порядок
+строк: какой номер напечатан, по тому и сортировка. `ё` в словах свёрнута в `е`, формы
+сводятся по основе, а не только по началу: «отчета» находит «отчёт», «поле» — «полях».
 """
 import os
 import re
 import sys
 
+from functools import lru_cache
 from pathlib import Path
 
 # Файл запускают и путём (`python3 py_modules/tool_/tool_find.py`). Тогда первым в путях
@@ -47,13 +57,30 @@ TOOL_FIND_WEAK = 0.5            # качество совпадения, ниж�
 # а слова примеров из его докстрингов иначе становятся корпусом и ловят чужие запросы.
 TOOL_FIND_SELF = 'tool_/tool_find.py'
 TOOL_FIND_WEIGHT = {'name': 5.0, 'summary': 3.0, 'where': 3.0, 'text': 1.0}
-TOOL_FIND_SPLIT = re.compile(r'[^0-9a-zа-яё]+')
+TOOL_FIND_SPLIT = re.compile(r'[^0-9a-zа-я]+')
+
+# Тестовый код — не инструмент: он проверяет инструменты, а не делает работу, и своими
+# словами («джоба», «запись», «uuid») ловит чужие запросы, вставляя проверки в выдачу.
+TOOL_FIND_TEST_FILE = re.compile(r'(?:^|/)(?:test_[^/]+|[^/]+_test)\.py$')
 
 # Слова, которыми описывают намерение, а не предмет: в описи они не значат ничего.
 TOOL_FIND_STOP = frozenset((
     'как', 'что', 'чем', 'где', 'для', 'это', 'или', 'без', 'над', 'под', 'при',
     'хочу', 'нужно', 'надо', 'мне', 'сделать', 'получить', 'py', 'the', 'and',
 ))
+
+# Окончания, срезаемые до основы: русские падежные plus английский `'s'`. Срезается
+# одно самое длинное; основа короче `TOOL_FIND_STEM_MIN` не остаётся.
+TOOL_FIND_SUFFIXES = (
+    'иями',
+    'иях', 'иям', 'ами', 'ями', 'ого', 'его', 'ому', 'ему', 'ыми', 'ими',
+    'ах', 'ях', 'ам', 'ям', 'ых', 'их', 'ов', 'ев', 'ий', 'ый', 'ей', 'ой',
+    'ая', 'яя', 'ое', 'ее', 'ые', 'ие', 'ия', 'ии', 'ья', 'ье', 'ом', 'ем',
+    'а', 'я', 'у', 'ю', 'ы', 'и', 'е', 'о', 'ь', 'es', 's',
+)
+TOOL_FIND_STEM_MIN = 3          # дальше этого основа не укорачивается
+
+_ROOTS_SCAN: dict[str, list[dict]] = {}  # опись корня один раз за процесс — см. `_scan`
 
 
 def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
@@ -66,18 +93,22 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
         root: корень py_modules; пусто — тот, где лежит этот файл.
         roots: дополнительные корни проекта (каталоги, чьи подкаталоги — namespace-ы);
             читаются и из `TOOL_FIND_ROOTS`, параметр их дополняет, а не заменяет.
+            Пусты оба — к поиску берётся `src/` git toplevel-а от cwd, если в нём
+            есть namespace-ы вида `dash_/`; находятся сами — молча, без предупреждения.
 
     Returns:
-        list[dict]: записи описи (см. `tool_catalog`) с добавленными `score` и
-        `coverage`. Порядок — по убыванию веса. Пусто — не нашлось ничего.
-        При нескольких корнях у записи появляется `root` (метка корня), а у функций
-        чужого корня — `run` (строка запуска); при одном общем слое записей нет —
-        выдача ровно как без этой возможности.
+        list[dict]: записи описи (см. `tool_catalog`) с добавленными `score`,
+        `coverage` и `weight`. Порядок — по убыванию `weight` (= score × coverage,
+        тот же ключ, что печатает CLI); равный вес решает порядок roots и путь.
+        Пусто — не нашлось ничего. Тестовые файлы и функции `test_*` из выдачи
+        исключены. При нескольких корнях у записи появляется `root` (метка корня),
+        а у функций чужого корня — `run` (строка запуска); при одном общем слое
+        записей нет — выдача ровно как без этой возможности.
 
     ⚠ `coverage` важнее `score` и считается **по качеству**, а не по числу слов:
-    точное совпадение даёт 1.0, общее начало — `TOOL_FIND_PREFIX`, кусок в
-    середине слова — всего `TOOL_FIND_FRAGMENT`. Поэтому запрос, совпавший одним
-    обрывком, честно проваливается ниже `TOOL_FIND_WEAK`, и CLI печатает карту
+    точное совпадение даёт 1.0, общее начало или та же основа — `TOOL_FIND_PREFIX`,
+    кусок в середине слова — всего `TOOL_FIND_FRAGMENT`. Поэтому запрос, совпавший
+    одним обрывком, честно проваливается ниже `TOOL_FIND_WEAK`, и CLI печатает карту
     вместо выдуманной выдачи.
 
     ⚠ Совпадение чисто лексическое. Синонимы без общего корня («залогиниться» и
@@ -97,8 +128,9 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
     rank_of: list[int] = []
     for rank, base in enumerate(bases):
         for record in base['records']:
-            if record['where'] == TOOL_FIND_SELF:
+            if record['where'] == TOOL_FIND_SELF or _is_test(record):
                 continue
+            record = dict(record)  # опись кэшируется: прогоны не пишут друг другу в словари
             if not base['default'] or len(bases) > 1:
                 record['root'] = base['tag']
                 if record['kind'] == 'func' and not base['default']:
@@ -132,17 +164,19 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
     unique = len(set(wanted))
     coverage = {i: sum(best.values()) / unique for i, best in covered.items()}
 
-    # Вес умножается на покрытие, а не складывается с ним. Иначе одно слово,
-    # попавшее в имя функции (вес 5), перевешивает три слова, попавшие в описание
-    # темы, — и лучший ответ уезжает вниз, что и случилось на «разовый запрос к базе».
-    ranked = sorted(score, key=lambda i: (-score[i] * coverage[i], rank_of[i],
-                                          records[i]['where']))
+    # Ранг — вес, умноженный на покрытие, а не сумма. Иначе одно слово, попавшее
+    # в имя функции (вес 5), перевешивает три слова, попавшие в описание темы, —
+    # и лучший ответ уезжает вниз, что и случилось на «разовый запрос к базе».
+    # Тот же ключ, и тот же номер печатается: что на экране первым, то и выше.
+    weight = {i: score[i] * coverage[i] for i in score}
+    ranked = sorted(weight, key=lambda i: (-weight[i], rank_of[i], records[i]['where']))
 
     out = []
     for index in ranked[:limit]:
         record = dict(records[index])
         record['score'] = round(score[index], 2)
         record['coverage'] = round(coverage[index], 2)
+        record['weight'] = round(weight[index], 2)
         out.append(record)
 
     return out
@@ -198,6 +232,7 @@ def main() -> None:
         return
 
     query = ' '.join(ns.query)
+    print(_roots_line(_roots(ns.root)[0]))  # что реально ищем — слепоту видно сразу
     found = tool_find(query, limit=ns.limit, roots=ns.root)
     best = max((f['coverage'] for f in found), default=0.0)
 
@@ -219,8 +254,9 @@ def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
     Корень — каталог, чьи подкаталоги — namespace-ы (как сам `py_modules`: пакет
     `ci_/` с файлами `ci_*.py`); опись берётся тем же `tool_catalog`, отдельного
     сканера для проекта нет. Повторяющиеся пути считаются один раз. Несуществующий
-    или пустой **проектный** корень — не ошибка: он уходит в `skipped`; пустой общий
-    слой молча даёт пустую выдачу, как и раньше.
+    или пустой **переданный** корень — не ошибка: он уходит в `skipped`; пустой общий
+    слой молча даёт пустую выдачу, как и раньше. Ни `--root`, ни `TOOL_FIND_ROOTS` —
+    в игру входит авто-корень от cwd (его пустота молчанием, не предупреждением).
 
     Args:
         extra: корни из `--root`; к ним добавляются пути из `TOOL_FIND_ROOTS`.
@@ -228,7 +264,7 @@ def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
 
     Returns:
         (bases, skipped): bases — `{base, tag, default, records}` в порядке
-        ранжирования; skipped — пути пропущенных проектных корней.
+        ранжирования; skipped — пути пропущенных переданных корней.
     """
     default = Path(root) if root else TOOL_CATALOG_ROOT
     if isinstance(extra, (str, Path)):  # один корень строкой не должен разбиться посимвольно
@@ -240,7 +276,9 @@ def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
     bases: list[dict] = []
     skipped: list[str] = []
     seen: set[str] = set()
-    todo = [(item, True) for item in given] + [(default, False)]
+    todo = [(item, True) for item in given]
+    todo += [(item, False) for item in ([] if given else _auto_roots())]
+    todo.append((default, False))
 
     for item, is_project in todo:
         base = Path(item).resolve()
@@ -248,7 +286,7 @@ def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
             continue
         seen.add(str(base))
 
-        records = tool_catalog(base) if base.is_dir() else []
+        records = _scan(base)
         if not records:
             if is_project:
                 skipped.append(str(base))
@@ -265,6 +303,56 @@ def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
     bases.sort(key=lambda item: item['default'])
 
     return bases, skipped
+
+
+def _scan(base: Path) -> list[dict]:
+    """Опись корня один раз за процесс: заголовок и поиск считают корни вдвоём.
+
+    Кэш живёт до конца запуска — для CLI это секунды экономии без потери свежести
+    (файлы за один запуск не меняются). Выдача копирует записи, кэш не пачкается.
+    """
+    if not base.is_dir():
+        return []
+    if str(base) not in _ROOTS_SCAN:
+        _ROOTS_SCAN[str(base)] = tool_catalog(base)
+    return _ROOTS_SCAN[str(base)]
+
+
+def _auto_roots() -> list[Path]:
+    """Корень проекта сам, из cwd: `src/` git toplevel-а, полный namespace-ов.
+
+    Глобальная инструкция зовёт поиск из каталога проекта без `--root`; без этого
+    авто-корня проектные инструменты (`src/provider_/…`) остаются невидимыми, и
+    агент пишет своё поверх готового. Нет git, нет `src` или в нём нет `*_` — не
+    предупреждение, а молчание: cwd бывает любым каталогом, и сломанный корень —
+    обычный, а не случайный.
+    """
+    top = _git_toplevel(Path.cwd())
+    if top is None:
+        return []
+    src = top / 'src'
+    return [src] if _has_namespaces(src) else []
+
+
+def _git_toplevel(start: Path) -> Path | None:
+    """Ближайший предок с `.git` — то же, что `git rev-parse --show-toplevel`."""
+    for base in (start, *start.parents):
+        if (base / '.git').exists():
+            return base
+    return None
+
+
+def _has_namespaces(base: Path) -> bool:
+    """`src` — корень инструментов, если под ним есть каталоги вида `dashboard_/`."""
+    if not base.is_dir():
+        return False
+    return any(p.is_dir() and len(p.name) > 1 and p.name.endswith('_')
+               for p in base.iterdir())
+
+
+def _roots_line(bases: list[dict]) -> str:
+    """Заголовок выдачи: какие корни реально прошли поиск, в порядке ранжирования."""
+    return 'Корни поиска: ' + ', '.join(f"[{base['tag']}]" for base in bases)
 
 
 def _tag(base: Path) -> str:
@@ -305,21 +393,37 @@ def _warn_roots(skipped: list[str]) -> None:
 
 
 def _tokens(text: str) -> list[str]:
-    """Слова строки: нижний регистр, без коротких и без слов-пустышек."""
-    return [word for word in TOOL_FIND_SPLIT.split(text.lower())
+    """Слова строки: нижний регистр, `ё` → `е`, без коротких и без слов-пустышек.
+
+    Свёртка `ё` — не пуританство, а память клавиатуры: «отчёт» в докстринге и
+    «отчета» в запросе — одно слово, а без свёртки у них ещё и разное начало.
+    """
+    return [word for word in TOOL_FIND_SPLIT.split(text.lower().replace('ё', 'е'))
             if len(word) >= 3 and word not in TOOL_FIND_STOP]
 
 
-def _kinship(want: str, token: str) -> float:
-    """Родство двух слов: то же слово, одно начало или лишь общий кусок.
+def _is_test(record: dict) -> bool:
+    """Тестовая запись: файл `test_*.py` / `*_test.py` или функция `test_*`."""
+    return record['kind'] == 'func' and (
+        bool(TOOL_FIND_TEST_FILE.search(record['where']))
+        or record['name'].startswith('test_'))
 
-    Различать два последних обязательно. Общее начало — почти всегда то же слово в
-    другой форме («картинка» и «картинке»). Кусок в середине — часто совпадение
-    без смысла: «логин» сидит внутри «залогиниться» по делу, а внутри «каталогинг»
-    уже случайно, и цена у такой находки должна быть низкой.
+
+def _kinship(want: str, token: str) -> float:
+    """Родство двух слов: то же слово, та же основа, одно начало или лишь общий кусок.
+
+    Различать последние три обязательно. Та же основа — то же слово в другой форме
+    («поле» и «полях»), и ловится она до проверки длины: у коротких слов общее
+    начало часто короче `TOOL_FIND_MIN_STEM`. Общее начало — почти всегда то же
+    слово в другой форме («картинка» и «картинке»). Кусок в середине — часто
+    совпадение без смысла: «логин» сидит внутри «залогиниться» по делу, а внутри
+    «каталогинг» уже случайно, и цена у такой находки должна быть низкой.
     """
     if want == token:
         return 1.0
+
+    if _stem(want) == _stem(token):
+        return TOOL_FIND_PREFIX
 
     if len(want) < TOOL_FIND_MIN_STEM or len(token) < TOOL_FIND_MIN_STEM:
         return 0.0
@@ -335,11 +439,28 @@ def _kinship(want: str, token: str) -> float:
     return TOOL_FIND_FRAGMENT if (want in token or token in want) else 0.0
 
 
+@lru_cache(maxsize=None)
+def _stem(word: str) -> str:
+    """Основа слова: срезано одно самое длинное окончание, не короче STEM_MIN.
+
+    Стеммера из библиотек здесь нет сознательно: опись — словарь терминов, а не
+    живая речь, и пары «поле»/«полях» хватает списку окончаний. Всё, что список
+    не срезал, остаётся собой и сравнивается прежними способами — промах только
+    в необнаруженное родство, но не в выдуманное.
+    """
+    for suffix in TOOL_FIND_SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= TOOL_FIND_STEM_MIN:
+            return word[:-len(suffix)]
+    return word
+
+
 def _found_print(found: list[dict]) -> None:
     """Печать выдачи одним ранжированным списком.
 
     Функции и темы намеренно не разведены по разделам: раздел ломает порядок, и
-    тема, покрывшая запрос на 95%, оказывается под функциями с 33%.
+    тема, покрывшая запрос на 95%, оказывается под функциями с 33%. Печатается
+    `weight` — ключ сортировки: какой номер сверху, тот и больше, без «67% третьей
+    после 64%». Покрытие осталось меткой честности, у него своя роль — карта (§5).
     """
     print()
     for item in found:
@@ -351,7 +472,7 @@ def _found_print(found: list[dict]) -> None:
 
         head += f"  [{item['root']}]" if 'root' in item else ''
 
-        print(f"  {head}  ({item['coverage']:.0%})")
+        print(f"  {head}  (вес {item['weight']:.1f})")
         if item.get('run'):
             print(f"      запуск: {item['run']}")
         if item['summary']:
