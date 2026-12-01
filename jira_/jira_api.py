@@ -36,6 +36,8 @@ Jira Cloud REST v3: задача по ключу, поиск по JQL, комм�
 * `jira_api_key` — ключ из «TIER-1635», ветки `fix/TIER-1635-x`, ссылки.
 * `jira_api_request` — запрос с выбором прямого адреса или шлюза.
 * `jira_api_issue` / `jira_api_issue_text` — задача сырым JSON / читаемым текстом.
+* `jira_api_issue_move` / `jira_api_issue_transitions` — перевод задачи в соседний
+  статус по имени; имена, доступные прямо сейчас, — вторым вызовом.
 * `jira_api_search` — JQL, свежие сверху.
 * `jira_api_comment` — добавить комментарий (⚠ публикация от имени владельца токена).
 * `jira_api_attach` — приложить файлы к задаче (⚠ тоже публикация).
@@ -175,6 +177,44 @@ def jira_api_issue_text(issue: dict, base_url: str = '') -> str:
         lines += ['', f"— {name(c.get('author'))}, {c.get('created', '')[:16]}:",
                   jira_api_adf_text(c.get('body'))]
     return '\n'.join(lines)
+
+
+def jira_api_issue_transitions(key: str, env: dict | None = None) -> list:
+    """Имена статусов, куда задача может перейти прямо сейчас (`…/transitions`, `to.name`)."""
+    env = env or jira_api_env()
+    got = jira_api_request('GET', f"rest/api/3/issue/{jira_api_key(key, env['aliases'])}/transitions",
+                           env=env)
+    return [t['to']['name'] for t in (got or {}).get('transitions', [])]
+
+
+def jira_api_issue_move(key: str, status: str, env: dict | None = None,
+                        fields: dict | None = None, update: dict | None = None) -> bool:
+    """Перевести задачу в статус `status` по его имени (регистр имени не важен); False — такого перехода сейчас нет.
+
+    Годен только соседний статус текущего (`transitions` workflow'а); имена,
+    доступные сейчас, — `jira_api_issue_move` вернёт False молча, список даёт
+    `jira_api_issue_transitions`.
+
+    `fields`/`update` — поля экрана перехода: у части переходов они обязательны,
+    без них Jira отвечает `400 Field … is required` (пример: «Send to QA» в CAS —
+    Deployment plan, Migrations текстом ADF и `update={'worklog': [{'add': {'timeSpent': '1h'}}]}`).
+
+    ⚠ Меняет задачу — звать только по прямой просьбе.
+    """
+    env = env or jira_api_env()
+    issue_key = jira_api_key(key, env['aliases'])
+    got = jira_api_request('GET', f'rest/api/3/issue/{issue_key}/transitions', env=env)
+    match = next((t for t in (got or {}).get('transitions', [])
+                  if t['to']['name'].lower() == status.lower()), None)
+    if not match:
+        return False
+    body = {'transition': {'id': match['id']}}
+    if fields:
+        body['fields'] = fields
+    if update:
+        body['update'] = update
+    jira_api_request('POST', f'rest/api/3/issue/{issue_key}/transitions', body=body, env=env)
+    return True
 
 
 def jira_api_search(jql: str, fields: list | None = None, limit: int = 50,

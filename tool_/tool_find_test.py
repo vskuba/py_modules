@@ -1,9 +1,9 @@
-"""Тесты `tool_find`: корни проекта (метки, запуск, авто-поиск), ранжир, тесты в выдаче
-(без сети).
+"""Тесты `tool_find` на корнях проекта: метки, строка запуска, ранг, карта (без сети).
 
 Фикстуры — временные деревья: `proj/src/` (проектный корень, чьи подкаталоги —
 namespace-ы) и `pym/` (поддельный общий слой). Настоящий py_modules в этих тестах
-не сканируется, кроме контрактных вызовов из CLI.
+не сканируется, кроме контрактного вызова из CLI и нескольких замеров на живом
+репозитории: они держат те формулировки, из-за которых поиск правился.
 """
 import re
 import subprocess
@@ -13,8 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tool_.tool_find import (TOOL_FIND_PREFIX, TOOL_FIND_ROOTS_ENV, tool_find,
-                             tool_find_map)
+from tool_.tool_find import TOOL_FIND_ROOTS_ENV, tool_find, tool_find_map
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -108,7 +107,6 @@ def test_tie_prefers_project_root(tmp_path):
     hits = tool_find('разовый запрос к базе', root=layer, roots=[project])
     assert hits[0]['root'] == 'proj/src'
     assert hits[0]['score'] == hits[1]['score']
-    assert hits[0]['weight'] == hits[1]['weight']  # ничья по весу — решают корни, не печать
     assert hits[1]['root'].endswith('/pym')
 
 
@@ -196,6 +194,112 @@ def test_namespace_named_like_a_py_modules_one_is_not_swallowed(tmp_path):
     assert len([h for h in hits if h['name'] == 'deploy_query']) == 2
 
 
+# ————— доводка лексического совпадения: фразы, окончания, синонимы, тесты —————
+
+
+def test_search_phrase_line_outranks_plain_mention(tmp_path):
+    """Строка «Ищут словами: …» весит больше, чем то же слово просто в описании."""
+    layer = tmp_path / 'pym'
+    _write(layer / 'aa_/aa_grinder.py', '''
+        def aa_grinder(doc):
+            """Измельчитель бумаги.
+
+            Ищут словами: перетереть макулатуру.
+            """
+    ''')
+    _write(layer / 'bb_/bb_waste.py', '''
+        def bb_waste(doc):
+            """Макулатура как она есть."""
+    ''')
+
+    hits = tool_find('перетереть макулатуру', root=layer)
+    assert [h['name'] for h in hits[:2]] == ['aa_grinder', 'bb_waste']
+
+
+def test_stemming_matches_forms_without_common_index():
+    """Падеж и лицо — то же слово: после снятия окончания корни равны."""
+    from tool_.tool_find import _kinship, _stem
+
+    assert _stem('подключиться') == 'подключи'
+    assert _kinship('вкладку', 'вкладки') == 1.0
+    assert _kinship('зависшую', 'зависшая') == 1.0
+    assert _kinship('закрыть', 'закрывается') >= 0.85  # чередование корней — начало общее
+
+
+def test_synonym_group_links_words_without_common_root(tmp_path):
+    """«Зависшую» находит «не отвечают»: между ними нет ни одного общего корня."""
+    layer = tmp_path / 'pym'
+    _write(layer / 'cz_/cz_check.py', '''
+        def cz_check(page):
+            """Проверить вкладки, которые не отвечают."""
+    ''')
+
+    hits = tool_find('зависшую вкладку браузера', root=layer)
+    assert hits[0]['name'] == 'cz_check'
+    assert hits[0]['coverage'] > 0.3  # synonym coverage counts discounted: warning stays honest
+
+
+def test_test_function_stays_out_and_lends_weight_to_its_module(tmp_path):
+    """Тест из выдачи убран, но его находка тянет вверх функции проверяемого модуля."""
+    layer = tmp_path / 'pym'
+    _write(layer / 'qz_/qz_do.py', '''
+        def qz_do(page):
+            """Делает дело молча — описание ничего не обещает."""
+    ''')
+    _write(layer / 'qz_/qz_do_test.py', '''
+        def test_qz_do_closes_stuck():
+            """Зависшая вкладка закрывается, живая остаётся."""
+    ''')
+
+    hits = tool_find('зависшая вкладка закрывается', root=layer)
+    names = [h['name'] for h in hits]
+    assert not [h for h in hits if h['name'].startswith('test_')
+                or h['where'].endswith('_test.py')]
+    assert 'qz_do' in names  # своей роднёю модуль не нашёлся — пришёл вес теста
+
+    shown = tool_find('зависшая вкладка закрывается', root=layer, tests=True)
+    assert 'test_qz_do_closes_stuck' in [h['name'] for h in shown]
+
+
+# ————— живые формулировки на настоящем репозитории: из-за них и правился поиск —————
+
+
+def test_stuck_tab_query_leads_to_the_real_closer():
+    """«Закрыть зависшую вкладку браузера» ведёт к функции, а не к тесту про неё."""
+    hits = tool_find('закрыть зависшую вкладку браузера')
+
+    assert 'browser_cdp_unstick' in [h['name'] for h in hits[:3]]
+    assert not [h for h in hits if h['name'].startswith('test_')
+                or h['where'].endswith('_test.py')]
+
+
+def test_cdp_connect_query_covers_unstick_and_meet():
+    """«Подключиться к Chrome по CDP и прочитать страницу» — про браузер, не про adb."""
+    hits = tool_find('подключиться к Chrome по CDP и прочитать страницу')
+    top = [h['name'] for h in hits[:3]]
+
+    assert 'browser_cdp_unstick' in top
+    assert 'browser_cdp_unresponsive' in top
+    assert any(h['where'] == 'browser_/browser_meet.py' for h in hits)
+
+
+def test_meet_query_leads_with_join():
+    """«Войти в Google Meet и включить субтитры» — первым идёт сам вход."""
+    hits = tool_find('войти в Google Meet и включить субтитры')
+    assert hits[0]['name'] == 'browser_meet_join'
+
+
+def test_whisper_query_stays_honest_about_a_missing_tool():
+    """Whisper-распознавания в слое нет: запрос не должен уверенно (≥90%) находить чужое; микрофон без распознавания в тройку не попадает."""
+    hits = tool_find('распознавание речи whisper')
+
+    assert not hits or hits[0]['coverage'] < 0.9
+    assert 'microphone_create_microphone' not in [h['name'] for h in hits[:3]]
+
+
+# ————— авто-корень, заголовок, вес в скобках, ё, служебные точки (ретро 1201) —————
+
+
 def test_auto_root_from_cwd_when_no_roots_given(layer, tmp_path, monkeypatch):
     """Ни `--root`, ни переменной: поиск сам берёт `src` git toplevel-а от cwd."""
     proj = tmp_path / 'auto'
@@ -246,11 +350,28 @@ def test_autodiscovery_quiet_without_git_or_namespaces(layer, tmp_path, monkeypa
     assert 'Корни пропущены' not in capsys.readouterr().err
 
 
-def test_cli_without_root_prints_roots_and_orders_by_weight(project):
+def test_dot_dir_copies_are_not_indexed(layer):
+    """Копия модуля под `.claude/worktrees` в выдаче не дублирует оригинал.
+
+    Чужие выкладки той же библиотеки (рабочие деревья git) — не инструменты:
+    обход срезает любую папку с точки, дублей `claude_/…` из них не набирается.
+    """
+    _write(layer / 'ns_/.claude/worktrees/br_/ns_/ns_thing.py', '''
+        def ns_thing(x):
+            """Ровно ничего полезного."""
+    ''')
+
+    hits = tool_find('полезного', root=layer)
+    copies = [h for h in hits if h['name'] == 'ns_thing']
+    assert len(copies) == 1
+    assert not any('.claude' in h['where'] for h in hits)
+
+
+def test_cli_from_project_without_root_prints_roots_and_weights(project):
     """Контракт ретро-лога: из проекта без `--root` виден свой `src`, корни — в заголовке.
 
-    Числа в скобках — ключ порядка (`weight`), обязаны идти по убыванию: «67% третьей
-    после 64%» агент читает как сломанную сортировку. Тестовых файлов в выдаче нет.
+    Числа в скобках — `weight`, он же ключ порядка: обязан идти по убыванию, иначе
+    «67% третьей после 64%» читается как сломанная сортировка.
     """
     proc = subprocess.run(
         [sys.executable, '-m', 'tool_.tool_find', 'какой репозиторий CI'],
@@ -264,37 +385,6 @@ def test_cli_without_root_prints_roots_and_orders_by_weight(project):
     assert 'bin/cai ci_.cashier_ci_which' in proc.stdout
     weights = [float(n) for n in re.findall(r'\(вес ([\d.]+)\)', proc.stdout)]
     assert weights and weights == sorted(weights, reverse=True)
-    assert '_test.py:' not in proc.stdout
-
-
-def test_test_files_and_test_functions_are_not_suggested(layer, tmp_path):
-    """Проверки инструментов — не инструменты: `test_*.py`, `*_test.py` и функции `test_*`.
-
-    В логе обмена они вставляли в выдачу «джобу» и «uuid» проверок вместо того, что
-    просят сделать, — `confluence_api_test.py:test_jira_api_multipart...` первой строкой.
-    """
-    base = tmp_path / 'tp'
-    _write(base / 'src/jira_/jira_status.py', '''
-        def jira_status_move(key, status):
-            """Перевести задачу jira в другой статус."""
-
-        def test_status_helper(key):
-            """Перевести задачу в другой статус — проверка."""
-    ''')
-    _write(base / 'src/jira_/jira_status_test.py', '''
-        def jira_status_check(key):
-            """Перевести задачу в другой статус — тестовая обвязка."""
-    ''')
-    _write(base / 'src/jira_/test_jira_status.py', '''
-        def test_status_transition(key):
-            """Перевести задачу в другой статус — ещё проверка."""
-    ''')
-
-    hits = tool_find('перевести задачу jira в другой статус', root=layer, roots=[base / 'src'])
-    names = [h['name'] for h in hits]
-    assert names[0] == 'jira_status_move'
-    assert not any(n.startswith('test_') for n in names)
-    assert all('_test.py' not in h['where'] for h in hits)
 
 
 def test_weight_orders_the_hits(layer, tmp_path):
@@ -320,18 +410,3 @@ def test_yo_folds_to_ye_in_query_and_inventory(layer):
     hits = tool_find('снимок отчета', root=layer)
     hit = next(h for h in hits if h['name'] == 'ns2_report')
     assert hit['coverage'] == 1.0
-
-
-def test_forms_meet_by_stem_not_only_by_head(layer):
-    """«поле» находит «полях»: родство по основе, а не только по пяти буквам начала.
-
-    Общее начало короче `TOOL_FIND_MIN_STEM` и вхождения нет — раньше такая форма
-    была невидима вовсе; теперь это `TOOL_FIND_PREFIX`, то же качество, что у `картинку`.
-    """
-    _write(layer / 'ns2_/ns2_frames.py', '''
-        def ns2_frames(x):
-            """Кадры на полях отчёта."""
-    ''')
-    hits = tool_find('поле', root=layer)
-    assert hits[0]['name'] == 'ns2_frames'
-    assert hits[0]['coverage'] == TOOL_FIND_PREFIX

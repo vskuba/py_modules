@@ -29,7 +29,7 @@ BROWSER_MEET_CDP = 'http://127.0.0.1:9223'
 # поэтому берём строки блока: первая — имя, остальные — текст.
 BROWSER_MEET_JS_ROWS = """() => {
   const region = document.querySelector(
-    '[role="region"][aria-label*="aption"], [role="region"][aria-label*="убтитр"], [aria-live="polite"]');
+    '[role="region"][aria-label*="aption"], [role="region"][aria-label*="убтитр"]');
   if (!region) return null;
   const rows = [];
   for (const block of region.children) {
@@ -108,6 +108,9 @@ def browser_meet_join(page, name: str = '') -> str:
     """
     Войти в звонок беззвучно: микрофон и камера выключены, субтитры включены.
 
+    Ищут словами: войти в google meet и включить субтитры; зайти в встречу с
+    выключенным микрофоном; подключиться к chrome по cdp и войти в meet.
+
     Returns:
         str: что нажато для входа — «Join now» / «Ask to join» и аналоги; пусто, если
         кнопки не нашлись (тогда вход нужно доделать руками).
@@ -117,17 +120,63 @@ def browser_meet_join(page, name: str = '') -> str:
     name_input = page.locator('input[aria-label*="name" i], input[placeholder*="name" i]').first
     if name and name_input.count() and name_input.is_visible():
         name_input.fill(name)
-    for key in ('Control+d', 'Control+e'):  # горячие клавиши Meet: микрофон, камера
-        page.keyboard.press(key)
-    joined = _click_any(page, ['Join now', 'Ask to join', 'Присоединиться', 'Попросить'])
+    for device in ('mic', 'cam'):
+        browser_meet_off(page, device)
+    joined = _click_any(page, ['Join now', 'Ask to join', 'Приєднатися', 'Попросити',
+                               'Присоединиться', 'Попросить'])
     page.wait_for_timeout(4000)
-    page.keyboard.press('c')  # субтитры
+    browser_meet_captions(page)
     return joined
+
+
+# Подпись кнопки, пока устройство ВКЛЮЧЕНО, начинается с глагола «выключить».
+BROWSER_MEET_ON_PREFIX = ('turn off', 'вимкнути', 'выключить', 'отключить')
+
+
+BROWSER_MEET_DEVICE_WORDS = {'mic': ('мікрофон', 'микрофон', 'microphone'),
+                             'cam': ('камеру', 'камеру', 'camera')}
+
+
+def browser_meet_off(page, device: str) -> bool:
+    """
+    Выключить микрофон (`'mic'`) или камеру (`'cam'`), только если они включены.
+
+    ⚠ Клавиши Meet (`Ctrl+D`, `Ctrl+E`) — переключатели: вслепую нажатая `Ctrl+E` на
+    выключенной камере её ВКЛЮЧИТ. Поэтому смотрим на подпись кнопки, которая меняется
+    вместе с состоянием («Вимкнути мікрофон» — включён, «Увімкнути» — выключен).
+    ⚠ Подсказка `(ctrl + d)` в подписи видна только при наведении — искать по ней нельзя.
+
+    Returns:
+        bool: True — выключили сейчас; False — уже было выключено или кнопки нет.
+    """
+    for button in page.locator('button[aria-label]').all():
+        label = (button.get_attribute('aria-label') or '').lower()
+        if any(w in label for w in BROWSER_MEET_DEVICE_WORDS[device]) and label.startswith(
+                BROWSER_MEET_ON_PREFIX):
+            button.click()
+            return True
+    return False
+
+
+def browser_meet_captions(page) -> bool:
+    """Включить субтитры, если область субтитров ещё не видна. True — они на экране."""
+    if page.evaluate(BROWSER_MEET_JS_ROWS) is not None:
+        return True
+    for label in ('Увімкнути субтитри', 'Turn on captions', 'Включить субтитры'):
+        button = page.locator(f'button[aria-label*="{label}"]').first
+        if button.count():
+            button.click()
+            page.wait_for_timeout(2000)
+            break
+    return page.evaluate(BROWSER_MEET_JS_ROWS) is not None
 
 
 def browser_meet_listen(page, out: str, minutes: float = 30, poll: float = 1.0) -> list:
     """
     Читать субтитры в файл `out`, пока не кончится время или звонок.
+
+    Ищут словами: расшифровка встречи google meet; прочитать субтитры разговора в
+    файл.
 
     Returns:
         list: расшифровка `[[говорящий, текст], …]`. Файл переписывается целиком при
@@ -184,7 +233,7 @@ def main(argv=None):
                 print('отправлено' if browser_meet_say(page, args.text) else 'чат не найден')
             else:
                 html = page.evaluate("() => (document.querySelector('[role=\"region\"][aria-label*=\"aption\"], "
-                                     "[aria-live=\"polite\"]') || document.body).outerHTML")
+                                     "[role=\"region\"][aria-label*=\"убтитр\"]') || document.body).outerHTML")
                 open(args.out, 'w', encoding='utf-8').write(html)
                 print(f'HTML субтитров → {args.out} ({len(html)} знаков)')
         finally:
