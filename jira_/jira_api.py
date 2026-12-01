@@ -220,6 +220,27 @@ def jira_api_comment_update(key: str, comment_id: str, text: str, env: dict | No
                             body={'body': jira_api_text_adf(text, media)}, env=env)
 
 
+def jira_api_issue_create(project: str, summary: str, description: str = '',
+                          issue_type: str = 'Task', assign_me: bool = True,
+                          fields: dict | None = None, env: dict | None = None) -> dict:
+    """Завести задачу; вернёт `{'id', 'key', 'self'}` созданной.
+
+    `description` — обычный текст (абзацы через пустую строку, `!имя!` не поддерживается:
+    вложения крепятся после создания `jira_api_attach`). `assign_me` — исполнитель =
+    владелец токена; `fields` — дополнительные поля как есть (`priority`, `labels`, …).
+
+    ⚠ Публикация от имени владельца токена — звать только по прямой просьбе.
+    """
+    env = env or jira_api_env()
+    body = {'project': {'key': project}, 'summary': summary, 'issuetype': {'name': issue_type}}
+    if description:
+        body['description'] = jira_api_text_adf(description)
+    if assign_me:
+        body['assignee'] = {'accountId': jira_api_request('GET', 'rest/api/3/myself', env=env)['accountId']}
+    body.update(fields or {})
+    return jira_api_request('POST', 'rest/api/3/issue', body={'fields': body}, env=env)
+
+
 def jira_api_attachments_media(key: str, env: dict | None = None) -> dict:
     """{имя файла: media-uuid} для всех вложений задачи — чтобы снова вставить их в текст."""
     env = env or jira_api_env()
