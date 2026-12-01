@@ -2,7 +2,8 @@
 
 Фикстуры — временные деревья: `proj/src/` (проектный корень, чьи подкаталоги —
 namespace-ы) и `pym/` (поддельный общий слой). Настоящий py_modules в этих тестах
-не сканируется, кроме одной проверки контрактного вызова из CLI.
+не сканируется, кроме контрактного вызова из CLI и нескольких замеров на живом
+репозитории: они держат те формулировки, из-за которых поиск правился.
 """
 import subprocess
 import sys
@@ -183,3 +184,106 @@ def test_namespace_named_like_a_py_modules_one_is_not_swallowed(tmp_path):
 
     hits = tool_find('разовый запрос к базе', root=layer, roots=str(project))
     assert len([h for h in hits if h['name'] == 'deploy_query']) == 2
+
+
+# ————— доводка лексического совпадения: фразы, окончания, синонимы, тесты —————
+
+
+def test_search_phrase_line_outranks_plain_mention(tmp_path):
+    """Строка «Ищут словами: …» весит больше, чем то же слово просто в описании."""
+    layer = tmp_path / 'pym'
+    _write(layer / 'aa_/aa_grinder.py', '''
+        def aa_grinder(doc):
+            """Измельчитель бумаги.
+
+            Ищут словами: перетереть макулатуру.
+            """
+    ''')
+    _write(layer / 'bb_/bb_waste.py', '''
+        def bb_waste(doc):
+            """Макулатура как она есть."""
+    ''')
+
+    hits = tool_find('перетереть макулатуру', root=layer)
+    assert [h['name'] for h in hits[:2]] == ['aa_grinder', 'bb_waste']
+
+
+def test_stemming_matches_forms_without_common_index():
+    """Падеж и лицо — то же слово: после снятия окончания корни равны."""
+    from tool_.tool_find import _kinship, _stem
+
+    assert _stem('подключиться') == 'подключи'
+    assert _kinship('вкладку', 'вкладки') == 1.0
+    assert _kinship('зависшую', 'зависшая') == 1.0
+    assert _kinship('закрыть', 'закрывается') >= 0.85  # чередование корней — начало общее
+
+
+def test_synonym_group_links_words_without_common_root(tmp_path):
+    """«Зависшую» находит «не отвечают»: между ними нет ни одного общего корня."""
+    layer = tmp_path / 'pym'
+    _write(layer / 'cz_/cz_check.py', '''
+        def cz_check(page):
+            """Проверить вкладки, которые не отвечают."""
+    ''')
+
+    hits = tool_find('зависшую вкладку браузера', root=layer)
+    assert hits[0]['name'] == 'cz_check'
+    assert hits[0]['coverage'] > 0.3  # synonym coverage counts discounted: warning stays honest
+
+
+def test_test_function_stays_out_and_lends_weight_to_its_module(tmp_path):
+    """Тест из выдачи убран, но его находка тянет вверх функции проверяемого модуля."""
+    layer = tmp_path / 'pym'
+    _write(layer / 'qz_/qz_do.py', '''
+        def qz_do(page):
+            """Делает дело молча — описание ничего не обещает."""
+    ''')
+    _write(layer / 'qz_/qz_do_test.py', '''
+        def test_qz_do_closes_stuck():
+            """Зависшая вкладка закрывается, живая остаётся."""
+    ''')
+
+    hits = tool_find('зависшая вкладка закрывается', root=layer)
+    names = [h['name'] for h in hits]
+    assert not [h for h in hits if h['name'].startswith('test_')
+                or h['where'].endswith('_test.py')]
+    assert 'qz_do' in names  # своей роднёю модуль не нашёлся — пришёл вес теста
+
+    shown = tool_find('зависшая вкладка закрывается', root=layer, tests=True)
+    assert 'test_qz_do_closes_stuck' in [h['name'] for h in shown]
+
+
+# ————— живые формулировки на настоящем репозитории: из-за них и правился поиск —————
+
+
+def test_stuck_tab_query_leads_to_the_real_closer():
+    """«Закрыть зависшую вкладку браузера» ведёт к функции, а не к тесту про неё."""
+    hits = tool_find('закрыть зависшую вкладку браузера')
+
+    assert 'browser_cdp_unstick' in [h['name'] for h in hits[:3]]
+    assert not [h for h in hits if h['name'].startswith('test_')
+                or h['where'].endswith('_test.py')]
+
+
+def test_cdp_connect_query_covers_unstick_and_meet():
+    """«Подключиться к Chrome по CDP и прочитать страницу» — про браузер, не про adb."""
+    hits = tool_find('подключиться к Chrome по CDP и прочитать страницу')
+    top = [h['name'] for h in hits[:3]]
+
+    assert 'browser_cdp_unstick' in top
+    assert 'browser_cdp_unresponsive' in top
+    assert any(h['where'] == 'browser_/browser_meet.py' for h in hits)
+
+
+def test_meet_query_leads_with_join():
+    """«Войти в Google Meet и включить субтитры» — первым идёт сам вход."""
+    hits = tool_find('войти в Google Meet и включить субтитры')
+    assert hits[0]['name'] == 'browser_meet_join'
+
+
+def test_whisper_query_stays_honest_about_a_missing_tool():
+    """Whisper-распознавания в слое нет: запрос не должен уверенно (≥90%) находить чужое; микрофон без распознавания в тройку не попадает."""
+    hits = tool_find('распознавание речи whisper')
+
+    assert not hits or hits[0]['coverage'] < 0.9
+    assert 'microphone_create_microphone' not in [h['name'] for h in hits[:3]]
