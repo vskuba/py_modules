@@ -12,7 +12,6 @@
 строит `code_map_render_tree_html`, поведение — `CODE_MAP_RENDER_TREE_JS`.
 """
 import html
-import json
 from pathlib import Path
 
 CODE_MAP_RENDER_TREE_IDE = 'http://localhost:63342/api/file'
