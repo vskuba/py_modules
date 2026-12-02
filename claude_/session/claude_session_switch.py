@@ -67,6 +67,9 @@ CLAUDE_SESSION_SWITCH_TIPS = [{'shown': 'ℹ', 'full': '<html>t - Сменить
                                                       'g = / l = - Пауза: круги стоят, субагенты снимаются с моторов.<br>'
                                                       'g - / l - - Снять цель.</html>'}]
 
+# Подсказка над колонкой инструментов — столько самых частых.
+CLAUDE_SESSION_SWITCH_TOOLS_TOP = 10
+
 # Подсказка над цифрой мотора — до стольких знаков на задачу субагента: кратко, не промпт.
 CLAUDE_SESSION_SWITCH_AGENT_TIP = 160
 
@@ -243,9 +246,11 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
             _claude_session_switch_tip_bg(tips, name, row)
         if row.get('goal'):
             _claude_session_switch_tip_goal(tips, name, row['goal'], row.get('wakeup') or {})
-        # Колонка моторов: за названием 50 клеток (цель, состояние, токены, окно, доля) и « bg».
+        # Колонка моторов: за названием 55 клеток (цель, состояние, токены, инструменты, окно,
+        # доля) и « bg».
         _claude_session_switch_tip_agents(tips, name, row['agents'],
-                                          CLAUDE_SESSION_SWITCH_NAME + 50 + (3 if row['kind'] == 'bg' else 0))
+                                          CLAUDE_SESSION_SWITCH_NAME + 55 + (3 if row['kind'] == 'bg' else 0))
+        _claude_session_switch_tip_tools(tips, name, row.get('tools') or {})
         # Ссылка — у каждой строки: сессия не в tmux на клик ответит страницей с причиной,
         # а `sessionId` в строке нужен статусной строке, чтобы пометить своё окно.
         url = f"http://{CLAUDE_SESSION_SWITCH_HOST}:{CLAUDE_SESSION_SWITCH_PORT}/switch/{row['sessionId']}"
@@ -266,6 +271,7 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
         # Значок IDE — перед названием, состояние — сразу за ним (ширина та же: 3 слева + 2+8+4).
         lines.append(f"\x1b[0m {close}  {radio} {host}\x1b[0m {padded}  {_claude_session_switch_goal(row.get('goal'))}  {_claude_session_switch_state(color, state, question)}\x1b[0m "
                      f"{_claude_session_switch_spent(row['tokens_in'], row['tokens_out'])} "
+                     f"{_claude_session_switch_tools(row.get('tools') or {})} "
                      f"{_claude_session_switch_spent(row['window_in'], row['window_out'])} "
                      f"{_claude_session_switch_pct(row['window_pct'])}\x1b[90m{bg}\x1b[0m"
                      f"  {_claude_session_switch_agents(row['agents'])}"
@@ -292,9 +298,9 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
                 f"http://{CLAUDE_SESSION_SWITCH_HOST}:{CLAUDE_SESSION_SWITCH_PORT}/close/{orphan['owner']}?hidden=1",
                 _claude_session_switch_cross(f"hidden:{orphan['owner']}" in armed)) + ' '
         # Значка IDE нет — пустые клетки его ширины перед названием.
-        _claude_session_switch_tip_agents(tips, name, orphan['agents'], CLAUDE_SESSION_SWITCH_NAME + 50)
+        _claude_session_switch_tip_agents(tips, name, orphan['agents'], CLAUDE_SESSION_SWITCH_NAME + 55)
         lines.append(f"\x1b[0m {close}        \x1b[38;5;244m {padded} \x1b[0m"
-                     f"{' ' * 2}\x1b[90m–     {_claude_session_switch_copies(orphan):<8}\x1b[0m {' ' * 12} {' ' * 12} {' ' * 4}"
+                     f"{' ' * 2}\x1b[90m–     {_claude_session_switch_copies(orphan):<8}\x1b[0m {' ' * 12} {' ' * 4} {' ' * 12} {' ' * 4}"
                      f"  {_claude_session_switch_agents(orphan['agents'])}")
     if len(sessions) > rows:
         lines.append(f'\x1b[0m  \x1b[90m… ещё {len(sessions) - rows}\x1b[0m')
@@ -407,6 +413,33 @@ def _claude_session_switch_tip_bg(tips: list, name: str, row: dict) -> None:
     start = CLAUDE_SESSION_SWITCH_NAME + 9
     tips.append({'shown': name, 'full': '<html><b>В фоне:</b><br>' + '<br>'.join(items) + '</html>',
                  'from': start, 'to': start + 8})
+
+
+def _claude_session_switch_tools(tools: dict) -> str:
+    # Колонка инструментов, 4 клетки за токенами: сколько инструментов проекта сессия
+    # запустила (журнал `tool_usage`). Ни одного — серый прочерк, как у пустых колонок.
+    runs = int(tools.get('runs') or 0)
+    if not runs:
+        return '\x1b[90m   –\x1b[0m'
+    return f'\x1b[38;5;183m{runs if runs < 10000 else "9k+":>4}\x1b[0m'
+
+
+def _claude_session_switch_tip_tools(tips: list, name: str, tools: dict) -> None:
+    # Подсказка над колонкой инструментов: какие запускались и сколько раз, сколько упало,
+    # сколько было поисков. Зона — за состоянием (NAME+18) токены 12 клеток и пробел.
+    if not tools.get('runs') and not tools.get('finds'):
+        return
+    start = CLAUDE_SESSION_SWITCH_NAME + 31
+    text = f"<html><b>Инструменты сессии</b>: запусков {tools.get('runs') or 0}"
+    if tools.get('failed'):
+        text += f", с ошибкой {tools['failed']}"
+    text += f", поисков {tools.get('finds') or 0}"
+    top = list((tools.get('tools') or {}).items())
+    for module, count in top[:CLAUDE_SESSION_SWITCH_TOOLS_TOP]:
+        text += f'<br>{count} × {html.escape(module)}'
+    if len(top) > CLAUDE_SESSION_SWITCH_TOOLS_TOP:
+        text += f'<br>… ещё {len(top) - CLAUDE_SESSION_SWITCH_TOOLS_TOP}'
+    tips.append({'shown': name, 'full': text + '</html>', 'from': start, 'to': start + 4})
 
 
 def _claude_session_switch_tip_agents(tips: list, name: str, agents: list, start: int) -> None:

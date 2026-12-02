@@ -101,8 +101,11 @@ def tool_usage_log(kind: str, project: str, path: str = '', **fields) -> bool:
     try:
         target = Path(path or os.environ.get('TOOL_USAGE_FILE') or TOOL_USAGE_FILE)
         target.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps({'t': int(time.time()), 'kind': kind, 'project': project, **fields},
-                          ensure_ascii=False)
+        # Номер сессии Claude Code, из которой запуск, — его кладёт в окружение команд сам
+        # Claude Code; по нему таблица сессий считает инструменты сессии (`tool_usage_session`).
+        session = os.environ.get('CLAUDE_CODE_SESSION_ID') or ''
+        line = json.dumps({'t': int(time.time()), 'kind': kind, 'project': project,
+                           **({'session': session} if session else {}), **fields}, ensure_ascii=False)
         fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         with os.fdopen(fd, 'a', encoding='utf-8') as out:
             out.write(line + '\n')

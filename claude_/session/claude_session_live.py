@@ -31,6 +31,7 @@ from dsh_.dsh_saving import dsh_saving_calibrate, dsh_saving_owner_of
 from dsh_.dsh_session import dsh_session_asking
 from dsh_.dsh_wait import dsh_wait_owner_of
 from tmux_.tmux_ import tmux_clients, tmux_pane_label, tmux_pane_of_pid, tmux_panes
+from tool_.tool_usage_session import tool_usage_session_counts
 
 # Где сессии держат свои файлы.
 CLAUDE_SESSION_LIVE_DIR = '~/.claude/sessions'
@@ -111,11 +112,14 @@ def claude_session_live_list() -> list:
     attached = {pane['target'] for pane in panes if pane['attached']}
     pids = {row['pid'] for row in rows}
     agents = _claude_session_live_agents()
+    tools = tool_usage_session_counts()
     clients = tmux_clients() if panes else []
     for row in rows:
         row['tokens_in'] = digest.get(row['sessionId'], {}).get('tokens_in', 0)
         row['tokens_out'] = digest.get(row['sessionId'], {}).get('tokens_out', 0)
         row['agents'] = agents.get(row['sessionId'], [])
+        # Запуски и поиски инструментов проекта из этой сессии — журнал `tool_usage`.
+        row['tools'] = tools.get(row['sessionId']) or {}
         # Цель сессии (`g …`): `{goal, at}` или `{}`; ключи — как у названия.
         row['goal'] = claude_session_goal_get(row['sessionId'], f"pid:{row['pid']}", row.get('job') or '')
         # Следующий круг цели — по последнему ScheduleWakeup в транскрипте (`{at, stop}`).
