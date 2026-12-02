@@ -822,6 +822,6 @@ _BODY = '''<div class="layout">{tree}<main>
 <th>Где</th></tr></thead><tbody>{rows}</tbody></table></div></section>
 </main></div>{data}'''
 # Вкладки — виды схем для главного блока: (id, подпись). Схему вида строит `_code_map_render_views`.
-CODE_MAP_RENDER_TABS = (('content', 'Содержимое'), ('flow', 'Блок-схема'), ('sequence', 'Последовательность'),
+CODE_MAP_RENDER_TABS = (('content', 'Что делает'), ('flow', 'Блок-схема'), ('sequence', 'Последовательность'),
                         ('classes', 'Классы'), ('calls', 'Граф вызовов'))
 
