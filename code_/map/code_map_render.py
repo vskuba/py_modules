@@ -19,7 +19,7 @@ from pathlib import Path
 from code_.map.code_map_render_tree import (CODE_MAP_RENDER_TREE_CSS, CODE_MAP_RENDER_TREE_JS,
                                              CODE_MAP_RENDER_TREE_SHAPES,
                                              code_map_render_tree_html, code_map_render_tree_index,
-                                             code_map_render_tree_legend)
+                                             code_map_render_tree_icon, code_map_render_tree_legend)
 
 # Сколько шагов в ленте одного сценария: длиннее — не читается, хвост сворачивается.
 CODE_MAP_RENDER_STEPS = 40
@@ -57,11 +57,11 @@ def code_map_render_data(model: dict) -> str:
         node = ids.get('k', key)
         lines.append(f'  {node}{_code_map_render_shape(_clean(key), "read")}')
         for writer in OrderedDict.fromkeys(ref['scenario'] for ref in refs['write']):
-            lines.append(f'  {ids.get("w", writer)}["{_clean(labels.get(writer, writer))}"] --> {node}')
+            lines.append(f'  {ids.get("w", writer)}["▶ {_clean(labels.get(writer, writer))}"] --> {node}')
         for reader in OrderedDict.fromkeys(ref['scenario'] for ref in refs['read']):
             arrow = '-. "без проверки" .->' if not all(r['safe'] for r in refs['read'] if r['scenario'] == reader) \
                 else '-.->'
-            lines.append(f'  {node} {arrow} {ids.get("r", reader)}["{_clean(labels.get(reader, reader))}"]')
+            lines.append(f'  {node} {arrow} {ids.get("r", reader)}["▶ {_clean(labels.get(reader, reader))}"]')
     return '\n'.join(lines) + '\n' + _CLASSES
 
 
@@ -76,7 +76,7 @@ def code_map_render_overview(model: dict, findings: list) -> str:
     for scenario in model['scenarios']:
         node = ids.get('s', scenario['id'])
         level = worst.get(scenario['label'])
-        lines.append(f'  {node}["{_clean(scenario["label"])}"]' + (f':::{level}' if level else ''))
+        lines.append(f'  {node}["▶ {_clean(scenario["label"])}"]' + (f':::{level}' if level else ''))
         targets = Counter()
         for step in scenario['steps']:
             if step['kind'] == 'external':
@@ -93,7 +93,7 @@ def code_map_render_overview(model: dict, findings: list) -> str:
 def code_map_render_flow(scenario: dict, findings: list, shared: dict) -> str:
     """Лента одного сценария: вход, данные, чужая система; условия — `opt`, находки — красным."""
     marked = {(item['file'], item['line']): item for item in findings}
-    lines = ['sequenceDiagram', f'  participant S as {_clean(scenario["label"], 40)}',
+    lines = ['sequenceDiagram', f'  participant S as ▶ {_clean(scenario["label"], 40)}',
              '  participant D as Данные и хранилище', '  participant X as Чужая система']
     opened, last, count = [], None, 0
     for step in scenario['steps']:
@@ -154,7 +154,7 @@ def code_map_render_file(model: dict, path: str, root: str = '') -> str:
         rows = [steps[start:start + CODE_MAP_RENDER_ROW] for start in range(0, len(steps), CODE_MAP_RENDER_ROW)] or [[]]
         for number, row in enumerate(rows):
             lane = ids.get('lane', f'{func["id"]}#{number}')
-            title = f'{"▶ " if func["entry"] else ""}{_clean(func["name"])}()' if not number else '…'
+            title = f'{"▶" if func["entry"] else "ƒ"} {_clean(func["name"])}()' if not number else '…'
             lines += [f'  subgraph {lane}["{title}"]', '    direction LR']
             chain = []
             for text, kind, cond in row:
@@ -230,7 +230,7 @@ def code_map_render_dir(model: dict, prefix: str, findings: list, root: str = ''
         for rel in shown:
             entry = any(func['entry'] for func in files[rel])
             level = worst.get(rel) or ('entry' if entry else '')
-            lines.append(f'    {ids.get("file", rel)}["{"▶ " if entry else ""}{_clean(Path(rel).name)}"]'
+            lines.append(f'    {ids.get("file", rel)}["{"▶ " if entry else ""}▤ {_clean(Path(rel).name)}"]'
                          + (f':::{level}' if level else ''))
         if quiet:
             names = ', '.join(Path(rel).stem for rel in quiet[:4]) + (f' +{len(quiet) - 4}' if len(quiet) > 4 else '')
@@ -262,13 +262,16 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
         blocks.append((scenario['label'], where, code_map_render_flow(scenario, findings, shared),
                        f' id="sc-{index}" data-sc="{index}"'))
     sections = ''.join(
-        f'<section{attrs}><h2>{html.escape(head)}</h2><p class="sub">{html.escape(sub)}</p>'
+        f'<section{attrs}><h2>{code_map_render_tree_icon("entry") if attrs else ""}{html.escape(head)}</h2>'
+        f'<p class="sub">{code_map_render_tree_icon("file") if attrs else ""}{html.escape(sub)}</p>'
         f'<div class="dia"><pre class="mermaid">{html.escape(text)}</pre></div></section>'
         for head, sub, text, attrs in blocks if text)
     rows = ''.join(
         f'<tr><td><span class="pill {item["level"]}">{_LEVEL[item["level"]]}</span></td>'
-        f'<td>{html.escape(item["text"])}</td><td>{html.escape(item["scenario"])}</td>'
-        f'<td class="mono">{html.escape(_rel(item["file"], root))}:{item["line"]}</td></tr>' for item in findings)
+        f'<td>{html.escape(item["text"])}</td>'
+        f'<td>{code_map_render_tree_icon("entry") if item["scenario"] else ""}{html.escape(item["scenario"])}</td>'
+        f'<td class="mono">{code_map_render_tree_icon("file")}{html.escape(_rel(item["file"], root))}:{item["line"]}</td></tr>'
+        for item in findings)
     tree, data = '', ''
     if facts:
         index = code_map_render_tree_index(model, findings, facts.get('funcs') or [], facts.get('paths') or [], root)

@@ -49,6 +49,23 @@ CODE_MAP_RENDER_TREE_ICONS = {
                 '<path d="M9.5 4.5c-2 0-2 1-2.3 3.5S6.5 11.5 5 11.5M5.5 7.5h4" fill="none" stroke="currentColor" stroke-width="1.3"/>',
     'entry': '<rect x="1.5" y="1.5" width="13" height="13" rx="7" fill="none" stroke="currentColor" stroke-width="1.3"/>'
              '<path d="M6.5 5l4.5 3-4.5 3z" fill="currentColor"/>',
+    'external': '<path d="M5 2.5h6l3.5 5.5-3.5 5.5H5L1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+    'db': '<ellipse cx="8" cy="3.8" rx="5.5" ry="2" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+          '<path d="M2.5 3.8v8.4c0 2.6 11 2.6 11 0V3.8" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+    'queue': '<rect x="1.5" y="3.5" width="13" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+             '<path d="M1.8 4l6.2 5 6.2-5" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+    'read': '<path d="M4 3h10.5l-2.5 10H1.5z" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+            '<path d="M5 8h5" stroke="currentColor" stroke-width="1.3"/>',
+    'write': '<path d="M1.5 3H12l2.5 10H4z" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+             '<path d="M6 8h5" stroke="currentColor" stroke-width="1.3"/>',
+    'throw': '<circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+             '<path d="M5.5 5.5l5 5m0-5-5 5" stroke="currentColor" stroke-width="1.5"/>',
+    'drop': '<path d="M8 1.8l6.5 12H1.5z" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+            '<path d="M8 6v3.6M8 11.3v.9" stroke="currentColor" stroke-width="1.5"/>',
+    'table': '<rect x="1.5" y="2.5" width="13" height="11" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+             '<path d="M1.5 6h13M1.5 9.5h13M6 2.5v11" stroke="currentColor" stroke-width="1.1"/>',
+    'key': '<circle cx="5" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+           '<path d="M8 8h6.5M12 8v2.5M14 8v2" stroke="currentColor" stroke-width="1.3"/>',
 }
 
 
@@ -92,6 +109,7 @@ def code_map_render_tree_index(model: dict, findings: list, funcs: list, files: 
         card['steps'].sort(key=lambda row: row['line'])
         card['funcs'].sort(key=lambda row: row['line'])
     return {'root': str(Path(root).resolve()) if root else '', 'ide': CODE_MAP_RENDER_TREE_IDE,
+            'icons': {name: code_map_render_tree_icon(name) for name in CODE_MAP_RENDER_TREE_ICONS},
             'scenarios': [scenario['label'] for scenario in model['scenarios']], 'files': cards,
             'dirs': _code_map_render_tree_dirs(cards)}
 
@@ -126,6 +144,11 @@ def code_map_render_tree_html(index: dict, name: str) -> str:
             f'{_code_map_render_tree_ul(tree, index["files"], "")}</aside>')
 
 
+def code_map_render_tree_icon(name: str) -> str:
+    """SVG-иконка по имени (`folder`, `file`, `class`, `function`, `entry`, `external`, `db` …)."""
+    return _SVG.format(name=name, body=CODE_MAP_RENDER_TREE_ICONS[name])
+
+
 def code_map_render_tree_legend() -> str:
     """Легенда: кнопка у правого края и выезжающая панель — иконки дерева, формы схем, находки."""
     tree_rows = [('folder', 'папка — клик по имени: логика папки, ▾ — свернуть'),
@@ -142,7 +165,10 @@ def code_map_render_tree_legend() -> str:
             '<li><svg class="shape" viewBox="0 0 44 22" aria-hidden="true"><rect x="3" y="4" width="38" height="14" rx="3"'
             ' fill="none" stroke="currentColor" stroke-dasharray="4 3"/></svg><span>пунктир — шаг выполняется по условию</span></li>'
             '<li><svg class="shape" viewBox="0 0 44 22" aria-hidden="true"><path d="M3 11h34m-5-4 5 4-5 4" fill="none"'
-            ' stroke="currentColor" stroke-dasharray="3 3"/></svg><span>пунктирная стрелка — данные читаются</span></li></ul>'
+            ' stroke="currentColor" stroke-dasharray="3 3"/></svg><span>пунктирная стрелка — данные читаются</span></li>'
+            '<li><span class="glyph">ƒ</span><span>функция (подпись полосы на схеме файла)</span></li>'
+            '<li><span class="glyph">▶</span><span>функция-вход</span></li>'
+            '<li><span class="glyph">▤</span><span>файл (на схеме папки)</span></li></ul>'
             '<h3>Находки</h3><ul><li><span class="dot crit"></span><span>дефект</span></li>'
             '<li><span class="dot warn"></span><span>риск</span></li><li><span class="dot minor"></span><span>мелочь</span></li>'
             '<li><span class="acts">14</span><span>число действий файла</span></li></ul></aside>')
@@ -194,7 +220,7 @@ def _code_map_render_tree_members(funcs: list, path: str) -> str:
 
 
 def _icon(name: str) -> str:
-    return _SVG.format(name=name, body=CODE_MAP_RENDER_TREE_ICONS[name])
+    return code_map_render_tree_icon(name)
 
 
 # Миниатюры форм Mermaid для легенды (44×22): те же формы, что `CODE_MAP_RENDER_TREE_SHAPES`.
@@ -245,6 +271,7 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .tree .quiet { color:var(--muted); }
 .acts { margin-left:auto; font-size:11px; color:var(--muted); }
 .dot { width:8px; height:8px; border-radius:50%; flex:none; }
+.dot.inline { display:none; }
 .dot.crit { background:var(--crit); } .dot.warn { background:var(--warn); } .dot.minor { background:var(--minor); }
 #file-card { border-color:var(--accent); }
 #file-card h2 { font-family:ui-monospace, monospace; font-size:16px; word-break:break-all; }
@@ -284,6 +311,14 @@ section.dim { opacity:.35; } section.hit { box-shadow:0 0 0 2px var(--accent); }
 .legend ul { list-style:none; margin:0; padding:0; display:grid; gap:7px; }
 .legend li { display:flex; align-items:center; gap:10px; font-size:13px; }
 .legend .shape { width:44px; height:22px; flex:none; }
+.legend .glyph { width:44px; text-align:center; flex:none; font-size:15px; }
+.ico-external, .ico-db, .ico-queue { color:#2e7d32; } .ico-read, .ico-write, .ico-table, .ico-key { color:var(--accent); }
+.ico-throw { color:var(--warn); } .ico-drop { color:var(--crit); }
+.with-ico { display:inline-flex; align-items:center; gap:6px; vertical-align:middle; }
+#file-card h2 .ico, section > h2 .ico { width:18px; height:18px; margin-right:6px; vertical-align:-3px; }
+#file-card li { list-style:none; } #file-card ul { padding-left:0; }
+#file-card li .ico { margin-right:5px; vertical-align:-3px; }
+#file-card .ln { word-break:break-all; }
 .legend .acts, .legend .dot { margin-left:0; } .legend .acts { width:44px; text-align:center; flex:none; }
 .legend .dot { margin:0 18px; }
 .s-entry { fill:#e8f0fc; stroke:#1f5fbf; stroke-width:2; } .s-fn { fill:#f6f7f9; stroke:#5a6573; }
@@ -346,11 +381,18 @@ CODE_MAP_RENDER_TREE_JS = '''
     document.querySelectorAll('.tree .sel').forEach(function (n) { n.classList.remove('sel'); });
     document.querySelectorAll('section[data-sc]').forEach(function (s) { s.classList.remove('dim', 'hit'); });
   }
+  function ico(name) { return data.icons[name] || ''; }
+  var KIND_ICO = {external: 'external', db: 'db', queue: 'queue', 'throw': 'throw', drop: 'drop', table: 'table'};
   function scenarios(rows) {
-    return list(rows, function (i) { return '<li><a class="ln" href="#sc-' + i + '">' + esc(data.scenarios[i]) + '</a></li>'; });
+    return list(rows, function (i) {
+      return '<li>' + ico('entry') + '<a class="ln" href="#sc-' + i + '">' + esc(data.scenarios[i]) + '</a></li>'; });
   }
-  function open(head, sub, text, grid) {
-    card.innerHTML = '<button type="button" class="close">закрыть</button><h2>' + esc(head) + '</h2>' +
+  function finding(f, path) {
+    return '<li><span class="dot ' + f.level + ' inline"></span><span class="pill ' + f.level + '">' + LEVEL[f.level] +
+      '</span> ' + esc(f.text) + ' ' + (path ? '' : ico('file') + esc(f.file)) + link(path || f.file, f.line) + '</li>';
+  }
+  function open(icon, head, sub, text, grid) {
+    card.innerHTML = '<button type="button" class="close">закрыть</button><h2>' + ico(icon) + esc(head) + '</h2>' +
       '<p class="sub">' + sub + '</p><div class="logic"></div><div class="grid">' + grid + '</div>';
     card.hidden = false;
     card.querySelector('.close').addEventListener('click', reset);
@@ -361,31 +403,29 @@ CODE_MAP_RENDER_TREE_JS = '''
     var info = data.files[path];
     if (!info) { return; }
     mark(button, info.scenarios);
-    open(path, 'Логика файла: функции (▶ — вход) и что каждая делает. Пунктир — чужой файл.', info.logic,
+    open('file', path, 'Логика файла: каждая функция (ƒ, ▶ — вход) полосой своих шагов. Формы — в легенде справа.', info.logic,
       '<div><h3>Сценарии через файл</h3>' + scenarios(info.scenarios) + '</div>' +
       '<div><h3>Действия</h3>' + list(info.steps, function (s) {
-        return '<li><span class="kind">' + esc(KIND[s.kind] || s.kind) + (s.op ? ' · ' + (s.op === 'write' ?
+        var name = s.kind === 'key' ? (s.op === 'write' ? 'write' : 'read') : (KIND_ICO[s.kind] || 'function');
+        return '<li>' + ico(name) + '<span class="kind">' + esc(KIND[s.kind] || s.kind) + (s.op ? ' · ' + (s.op === 'write' ?
           'пишет' : 'читает') : '') + '</span> ' + esc(s.label) + ' ' + link(path, s.line) +
           ' <span class="sub">' + esc(s.via) + '</span></li>'; }) + '</div>' +
-      '<div><h3>Находки</h3>' + list(info.findings, function (f) {
-        return '<li><span class="pill ' + f.level + '">' + LEVEL[f.level] + '</span> ' + esc(f.text) + ' ' +
-          link(path, f.line) + '</li>'; }) + '</div>' +
+      '<div><h3>Находки</h3>' + list(info.findings, function (f) { return finding(f, path); }) + '</div>' +
       '<div><h3>Функции</h3>' + list(info.funcs, function (f) {
-        return '<li>' + esc((f.cls ? f.cls + '.' : '') + f.name) + ' ' + link(path, f.line) + '</li>'; }) + '</div>');
+        return '<li>' + (f.cls ? ico('class') + esc(f.cls) + ' · ' : '') + ico(f.entry ? 'entry' : 'function') +
+          esc(f.name) + '() ' + link(path, f.line) + '</li>'; }) + '</div>');
   }
   function showDir(prefix, button) {
     var info = data.dirs[prefix];
     if (!info) { return; }
     mark(button, info.scenarios);
-    open((prefix || 'весь код') + '/', 'Логика папки: файлы (▶ — есть вход), вызовы между ними и выходы наружу.',
+    open('folder-open', (prefix || 'весь код') + '/', 'Логика папки: файлы (▤, ▶ — есть вход), вызовы между ними и выходы наружу.',
       info.logic,
       '<div><h3>Сценарии</h3>' + scenarios(info.scenarios) + '</div>' +
       '<div><h3>Файлы</h3>' + list(info.files, function (f) {
-        return '<li><a class="ln" href="#" data-open="' + esc(f.path) + '">' + esc(f.path) + '</a>' +
+        return '<li>' + ico('file') + '<a class="ln" href="#" data-open="' + esc(f.path) + '">' + esc(f.path) + '</a>' +
           (f.acts ? ' <span class="sub">' + f.acts + '</span>' : '') + '</li>'; }) + '</div>' +
-      '<div><h3>Находки</h3>' + list(info.findings, function (f) {
-        return '<li><span class="pill ' + f.level + '">' + LEVEL[f.level] + '</span> ' + esc(f.text) + ' ' +
-          esc(f.file) + link(f.file, f.line) + '</li>'; }) + '</div>');
+      '<div><h3>Находки</h3>' + list(info.findings, function (f) { return finding(f, ''); }) + '</div>');
     card.querySelectorAll('[data-open]').forEach(function (a) {
       a.addEventListener('click', function (e) {
         e.preventDefault();
