@@ -188,7 +188,11 @@ def jira_api_issue_text(issue: dict, base_url: str = '') -> str:
 
 def jira_api_issue_qa(key: str, env: dict | None = None) -> dict | None:
     """Кого упоминать при выкладке в Прод — `{accountId, displayName}` или None: автор
-    последнего перевода задачи в «QA Verified», иначе репортёр, если он не владелец токена.
+    последнего перевода задачи в «QA Verified», иначе репортёр — оба, только если это не
+    владелец токена.
+
+    ⚠ Владелец токена пропускается и в истории: Хозяин сам переводит статусы своих задач
+    (2026-12-02 CAS-2210 в «QA Verified» перевёл он), и упоминание самого себя — не QA.
 
     История — `rest/api/3/issue/{key}/changelog`, листается сам; у части записей смены
     статуса `author` отсутствует — такая запись пропускается, поиск идёт дальше
@@ -196,7 +200,8 @@ def jira_api_issue_qa(key: str, env: dict | None = None) -> dict | None:
     """
     env = env or jira_api_env()
     issue_key = jira_api_key(key, env['aliases'])
-    qa = _qa_from_changelog(issue_key, env)
+    me = (jira_api_request('GET', 'rest/api/3/myself', env=env) or {}).get('accountId')
+    qa = _qa_from_changelog(issue_key, env, skip=me)
     if qa:
         return qa
     issue = jira_api_request('GET', f'rest/api/3/issue/{issue_key}',
@@ -204,8 +209,7 @@ def jira_api_issue_qa(key: str, env: dict | None = None) -> dict | None:
     reporter = (issue.get('fields') or {}).get('reporter') or {}
     if not reporter.get('accountId'):
         return None
-    me = jira_api_request('GET', 'rest/api/3/myself', env=env) or {}
-    if reporter['accountId'] == me.get('accountId'):
+    if reporter['accountId'] == me:
         return None  # репортёр — сам автор токена: упоминать некого
     return {'accountId': reporter['accountId'],
             'displayName': reporter.get('displayName') or reporter['accountId']}
@@ -572,7 +576,7 @@ def _jira_adf_walk(node) -> str:
     return inner
 
 
-def _qa_from_changelog(issue_key: str, env: dict) -> dict | None:
+def _qa_from_changelog(issue_key: str, env: dict, skip: str | None = None) -> dict | None:
     """Автор последнего перевода в `QA_VERIFIED_STATUS` по истории задачи; листает сам.
 
     Идём по всем страницам и помним последнюю удачную находку: записи идут старые → новые,
@@ -588,7 +592,7 @@ def _qa_from_changelog(issue_key: str, env: dict) -> dict | None:
             for item in record.get('items', []):
                 author = item.get('author') or record.get('author')
                 if (item.get('field') == 'status' and item.get('toString') == QA_VERIFIED_STATUS
-                        and author and author.get('accountId')):
+                        and author and author.get('accountId') and author['accountId'] != skip):
                     found = {'accountId': author['accountId'],
                              'displayName': author.get('displayName') or author['accountId']}
         start += len(values)

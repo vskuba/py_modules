@@ -109,7 +109,7 @@ def test_prod_pushed_mentions_author_of_qa_verified(monkeypatch):
 
     assert got['qa'] == {'accountId': 'qa-1', 'displayName': 'QA Person'}
     assert got['comment'] == {'id': '777'}
-    assert calls[0][:2] == ('GET', 'rest/api/3/issue/CAS-2159/changelog')
+    assert ('GET', 'rest/api/3/issue/CAS-2159/changelog') in [c[:2] for c in calls]
     assert calls[-1][:2] == ('POST', 'rest/api/3/issue/CAS-2159/comment')
     assert _posted(calls) == {'type': 'paragraph', 'content': [
         {'type': 'mention', 'attrs': {'id': 'qa-1', 'text': '@QA Person'}},
@@ -244,3 +244,15 @@ def test_cli_prod_pushed_mention_fallback_once_per_run(monkeypatch, capsys):
     posts = [c for c in calls if c[0] == 'POST']
     assert [p for _, p, _ in posts] == ['rest/api/3/issue/CAS-2193/comment',
                                         'rest/api/3/issue/CAS-2197/comment']
+
+
+def test_issue_qa_skips_token_owner_in_changelog(monkeypatch):
+    """Хозяин сам перевёл задачу в «QA Verified» (CAS-2210, 2026-12-02): себя не упоминаем,
+    берём более ранний перевод другого человека."""
+    mine = {'items': [{'field': 'status', 'toString': 'QA Verified',
+                       'author': {'accountId': ME['accountId'], 'displayName': 'me'}}]}
+    request, _ = _prod_api({0: {'values': [QA_REC, mine], 'isLast': True}})
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    assert jira_api.jira_api_issue_qa('CAS-2210', env=ENV) == {'accountId': 'qa-1',
+                                                                 'displayName': 'QA Person'}
