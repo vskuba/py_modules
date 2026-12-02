@@ -317,13 +317,15 @@ def _claude_session_live_agents_fetch():
             agents.setdefault(owner, []).append({
                 'motor': item.get('motor'),
                 'question': asking.get(item.get('session') or '', ''),
-                'name': item.get('goal') or item.get('title') or item.get('session')})
+                'name': item.get('goal') or item.get('title') or item.get('session'),
+                'session': item.get('session') or '', 'title': item.get('title') or ''})
     # Очередь моторов — тем же списком с пометкой `queued` (мотора ещё нет): «+N» в колонке.
     for item in busy.get('waiting') or []:
         owner = dsh_wait_owner_of(item.get('session') or '') or dsh_saving_owner_of(item.get('session') or '')
         if owner:
             agents.setdefault(owner, []).append({'motor': None, 'question': '', 'queued': True,
-                                                 'name': item.get('goal') or item.get('session')})
+                                                 'name': item.get('goal') or item.get('session'),
+                                                 'session': item.get('session') or ''})
     return agents
 
 

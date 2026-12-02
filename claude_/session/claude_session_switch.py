@@ -67,6 +67,9 @@ CLAUDE_SESSION_SWITCH_TIPS = [{'shown': 'ℹ', 'full': '<html>t - Сменить
                                                       'g = / l = - Пауза: круги стоят, субагенты снимаются с моторов.<br>'
                                                       'g - / l - - Снять цель.</html>'}]
 
+# Подсказка над цифрой мотора — до стольких знаков на задачу субагента: кратко, не промпт.
+CLAUDE_SESSION_SWITCH_AGENT_TIP = 160
+
 # Сколько строк таблицы в статусной строке.
 CLAUDE_SESSION_SWITCH_ROWS = 8
 
@@ -240,6 +243,9 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
             _claude_session_switch_tip_bg(tips, name, row)
         if row.get('goal'):
             _claude_session_switch_tip_goal(tips, name, row['goal'], row.get('wakeup') or {})
+        # Колонка моторов: за названием 50 клеток (цель, состояние, токены, окно, доля) и « bg».
+        _claude_session_switch_tip_agents(tips, name, row['agents'],
+                                          CLAUDE_SESSION_SWITCH_NAME + 50 + (3 if row['kind'] == 'bg' else 0))
         # Ссылка — у каждой строки: сессия не в tmux на клик ответит страницей с причиной,
         # а `sessionId` в строке нужен статусной строке, чтобы пометить своё окно.
         url = f"http://{CLAUDE_SESSION_SWITCH_HOST}:{CLAUDE_SESSION_SWITCH_PORT}/switch/{row['sessionId']}"
@@ -286,6 +292,7 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
                 f"http://{CLAUDE_SESSION_SWITCH_HOST}:{CLAUDE_SESSION_SWITCH_PORT}/close/{orphan['owner']}?hidden=1",
                 _claude_session_switch_cross(f"hidden:{orphan['owner']}" in armed)) + ' '
         # Значка IDE нет — пустые клетки его ширины перед названием.
+        _claude_session_switch_tip_agents(tips, name, orphan['agents'], CLAUDE_SESSION_SWITCH_NAME + 50)
         lines.append(f"\x1b[0m {close}        \x1b[38;5;244m {padded} \x1b[0m"
                      f"{' ' * 2}\x1b[90m–     {_claude_session_switch_copies(orphan):<8}\x1b[0m {' ' * 12} {' ' * 12} {' ' * 4}"
                      f"  {_claude_session_switch_agents(orphan['agents'])}")
@@ -400,6 +407,33 @@ def _claude_session_switch_tip_bg(tips: list, name: str, row: dict) -> None:
     start = CLAUDE_SESSION_SWITCH_NAME + 9
     tips.append({'shown': name, 'full': '<html><b>В фоне:</b><br>' + '<br>'.join(items) + '</html>',
                  'from': start, 'to': start + 8})
+
+
+def _claude_session_switch_tip_agents(tips: list, name: str, agents: list, start: int) -> None:
+    # Подсказка над цифрой мотора: что делает субагент — кратко (цель карточки, а не промпт),
+    # и его вопрос, если ждёт ответа. Зоны — клетки значков в том порядке и той ширины, что
+    # рисует `_claude_session_switch_agents`: цифра (1), с вопросом « ?» (+2), пробел между.
+    working = sorted((agent for agent in agents or [] if not agent.get('queued')),
+                     key=lambda agent: str(agent['motor']))
+    cell = start
+    for agent in working:
+        width = 3 if agent.get('question') else 1
+        text = f"<html><b>Мотор {html.escape(str(agent.get('motor') or '?'))}</b>"
+        if agent.get('session'):
+            text += f" · {html.escape(agent['session'])}"
+        text += '<br>' + html.escape(_claude_session_switch_short(agent.get('name') or '',
+                                                                   CLAUDE_SESSION_SWITCH_AGENT_TIP))
+        if agent.get('question'):
+            text += ('<br><b><font color="#ff8700">Ждёт ответа</font></b>: '
+                     + html.escape(_claude_session_switch_short(agent['question'], CLAUDE_SESSION_SWITCH_AGENT_TIP)))
+        tips.append({'shown': name, 'full': text + '</html>', 'from': cell, 'to': cell + width})
+        cell += width + 1
+    queued = [agent for agent in agents or [] if agent.get('queued')]
+    if queued:
+        items = [html.escape(_claude_session_switch_short(agent.get('name') or agent.get('session') or '',
+                                                          CLAUDE_SESSION_SWITCH_AGENT_TIP)) for agent in queued]
+        tips.append({'shown': name, 'full': '<html><b>В очереди моторов:</b><br>' + '<br>'.join(items) + '</html>',
+                     'from': cell, 'to': cell + len(f'+{len(queued)}')})
 
 
 def _claude_session_switch_goal(goal: dict) -> str:
