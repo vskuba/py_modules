@@ -67,7 +67,45 @@ def code_map_model(facts: dict) -> dict:
     # в свой массив) — не сценарий, а деталь чужого вызова.
     scenarios = [scenario for scenario in scenarios
                  if any(step['kind'] != 'key' or step['label'] in keys for step in scenario['steps'])]
-    return {'scenarios': scenarios, 'keys': keys, 'endpoints': _code_map_model_endpoints(scenarios)}
+    entries = {scenario['id'] for scenario in scenarios}
+    return {'scenarios': scenarios, 'keys': keys, 'endpoints': _code_map_model_endpoints(scenarios),
+            'funcs': [_code_map_model_digest(func, resolve, entries) for func in funcs]}
+
+
+def _code_map_model_digest(func, resolve, entries) -> dict:
+    """Логика одной функции без раскрытия: прямые действия и вызовы своих функций.
+
+    Из этого строятся схемы файла и папки (`code_map_render_file` / `_dir`): там важно, что
+    делает каждая функция сама и кого зовёт, а не сквозной путь от входа.
+    """
+    acts = []
+    for event in func['events']:
+        kind = event['kind']
+        cond = event['conds'][-1] if event['conds'] else ''
+        here = {'line': event['line'], 'cond': cond}
+        if kind == 'call':
+            callee = resolve.callee(func, event)
+            if callee is not None:
+                acts.append(dict(here, kind='call', target=callee['id'], label=callee['name']))
+                if not event['used'] and (callee['returns'].lstrip('?') == 'bool'
+                                          or CODE_MAP_MODEL_CHECK_NAME.match(callee['name'])):
+                    acts.append(dict(here, kind='drop', label=callee['name']))
+                continue
+            effect = _code_map_model_effect(event, func, resolve)
+            if effect:
+                acts.append(dict(here, **effect))
+        elif kind == 'key':
+            key = event['key']
+            if key.startswith('@'):
+                key = resolve.const(key, func['cls']) or key[1:].split('::')[-1]
+            acts.append(dict(here, kind='key', label=key, op=event['op'],
+                             family=_code_map_model_family(event.get('base_var', ''))))
+        elif kind == 'throw':
+            acts.append(dict(here, kind='throw', label=event['name'] or 'исключение'))
+        elif kind == 'ret' and event.get('items'):
+            acts.append(dict(here, kind='table', label=str(event['items'])))
+    return {'id': func['id'], 'name': func['name'], 'cls': func['cls'], 'file': func['file'], 'line': func['line'],
+            'entry': func['id'] in entries, 'acts': acts}
 
 
 class _Resolver:
@@ -83,7 +121,9 @@ class _Resolver:
         recv = event.get('recv') or ''
         # ⚠ Свой метод — только свой класс: `$this->getSessionToken()` у билдера — его
         # унаследованный геттер, а не одноимённый метод соседа (02.12 так билдеры «ходили» в Nuvei).
-        if recv in ('$this', 'self', 'static', 'this', 'parent') or recv.startswith(('self::', 'static::')):
+        if recv in ('parent', 'super') or recv.startswith(('parent::', 'super')):
+            return None                                # родительский класс — не свой метод
+        if recv in ('$this', 'self', 'static', 'this') or recv.startswith(('self::', 'static::')):
             same = [func for func in candidates if func['cls'] == caller['cls']]
             return same[0] if same else None
         if not recv:                                   # голый вызов функции

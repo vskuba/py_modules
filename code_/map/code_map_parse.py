@@ -192,7 +192,7 @@ class _Walker:
         elif kind in spec['throw']:
             func['events'].append(dict(base, kind='throw', name=self._new_type(node) or self._text(node)))
         elif kind in spec['ret']:
-            func['events'].append(dict(base, kind='ret', text=self._text(node)))
+            func['events'].append(dict(base, kind='ret', text=self._text(node), items=self._table(node)))
         elif kind in spec['sub']:
             key = self._key(node)
             if key:
@@ -291,6 +291,17 @@ class _Walker:
             return '@' + text.replace('self::', f'{self.cls}::').replace('static::', f'{self.cls}::')
         return ''
 
+    def _table(self, node) -> int:
+        """Возврат таблицы-литерала (`return [ … ]`, `{…}`): сколько в ней записей; 0 — не таблица.
+
+        Логика файла-словаря (маппинг ошибок, метаданные) — это его таблица: схема файла
+        показывает её размером, а не «нет действий».
+        """
+        value = node.named_children[0] if node.named_children else None
+        if value is None or value.type not in _TABLES:
+            return 0
+        return sum(1 for child in value.named_children if child.type not in ('comment',))
+
     def _sub_base(self, node) -> str:
         first = node.named_children[0] if node.named_children else None
         return self._text(first) if first is not None else ''
@@ -330,6 +341,9 @@ class _Walker:
             return ''
         text = ' '.join(self.src[node.start_byte:node.end_byte].decode('utf-8', 'replace').split())
         return text if len(text) <= limit else text[:limit - 1] + '…'
+
+
+_TABLES = ('array_creation_expression', 'dictionary', 'list', 'object', 'array', 'set', 'tuple')
 
 
 def _code_map_parse_files(paths: list):

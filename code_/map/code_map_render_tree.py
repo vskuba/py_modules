@@ -59,7 +59,25 @@ def code_map_render_tree_index(model: dict, findings: list, funcs: list, files: 
         card['steps'].sort(key=lambda row: row['line'])
         card['funcs'].sort(key=lambda row: row['line'])
     return {'root': str(Path(root).resolve()) if root else '', 'ide': CODE_MAP_RENDER_TREE_IDE,
-            'scenarios': [scenario['label'] for scenario in model['scenarios']], 'files': cards}
+            'scenarios': [scenario['label'] for scenario in model['scenarios']], 'files': cards,
+            'dirs': _code_map_render_tree_dirs(cards)}
+
+
+def _code_map_render_tree_dirs(cards: dict) -> dict:
+    """Карточки папок: файлы под папкой, их находки и сценарии — сумма карточек файлов."""
+    dirs = {}
+    for path, card in cards.items():
+        parts = Path(path).parts[:-1]
+        for depth in range(len(parts) + 1):
+            prefix = '/'.join(parts[:depth])
+            item = dirs.setdefault(prefix, {'files': [], 'findings': [], 'scenarios': [], 'worst': ''})
+            item['files'].append({'path': path, 'acts': len(card['steps']), 'worst': card['worst']})
+            item['findings'] += [dict(found, file=path) for found in card['findings']]
+            item['scenarios'] += [index for index in card['scenarios'] if index not in item['scenarios']]
+            if card['worst'] and (not item['worst']
+                                  or _LEVEL_ORDER.index(card['worst']) < _LEVEL_ORDER.index(item['worst'])):
+                item['worst'] = card['worst']
+    return dirs
 
 
 def code_map_render_tree_html(index: dict, name: str) -> str:
@@ -70,18 +88,21 @@ def code_map_render_tree_html(index: dict, name: str) -> str:
         for part in Path(path).parts[:-1]:
             node = node.setdefault(part + '/', {})
         node[Path(path).name] = path
-    return (f'<aside class="tree" aria-label="Файлы"><div class="tree-root">{html.escape(name)}/</div>'
-            f'{_code_map_render_tree_ul(tree, index["files"])}</aside>')
+    return (f'<aside class="tree" aria-label="Файлы"><button type="button" class="node tree-root" data-dir-path="">'
+            f'<span class="name">{html.escape(name)}/</span></button>'
+            f'{_code_map_render_tree_ul(tree, index["files"], "")}</aside>')
 
 
-def _code_map_render_tree_ul(node: dict, cards: dict) -> str:
+def _code_map_render_tree_ul(node: dict, cards: dict, prefix: str) -> str:
     items = []
     dirs = sorted((key, value) for key, value in node.items() if isinstance(value, dict))
     leaves = sorted((key, value) for key, value in node.items() if not isinstance(value, dict))
     for key, child in dirs:
-        items.append(f'<li class="dir"><button type="button" class="node" data-dir title="{html.escape(key)}">'
+        path = (prefix + '/' if prefix else '') + key.rstrip('/')
+        items.append(f'<li class="dir"><button type="button" class="node" data-dir-path="{html.escape(path)}" '
+                     f'title="{html.escape(path)}/"><span class="twisty" data-toggle aria-label="свернуть">▾</span>'
                      f'<span class="name">{html.escape(key)}</span></button>'
-                     f'{_code_map_render_tree_ul(child, cards)}</li>')
+                     f'{_code_map_render_tree_ul(child, cards, path)}</li>')
     for key, path in leaves:
         card = cards[path]
         acts = len(card['steps'])
@@ -109,7 +130,6 @@ CODE_MAP_RENDER_TREE_CSS = '''
   margin:0 auto; align-items:start; }
 .tree { position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; background:var(--panel);
   border:1px solid var(--line); border-radius:8px; padding:12px 8px; font:13px/1.45 ui-monospace, monospace; }
-.tree-root { padding:0 8px 6px; font-weight:600; }
 .tree ul { list-style:none; margin:0; padding-left:14px; border-left:1px solid var(--line); }
 .tree > ul { border-left:0; padding-left:6px; }
 .tree li.closed > ul { display:none; }
@@ -118,8 +138,11 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .tree .name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .tree .node:hover, .tree .node:focus-visible { background:var(--hover); outline:none; }
 .tree .node.sel { background:var(--sel); }
-.tree .dir > .node::before { content:'▾'; color:var(--muted); }
-.tree li.closed > .node::before { content:'▸'; }
+.tree .twisty { color:var(--muted); width:12px; flex:none; text-align:center; }
+.tree .twisty:hover { color:var(--fg); }
+.tree-root { font-weight:600; }
+.logic { overflow-x:auto; margin-top:12px; padding:8px; border:1px solid var(--line); border-radius:6px; }
+.logic svg { max-width:none !important; height:auto; }
 .tree .quiet { color:var(--muted); }
 .acts { margin-left:auto; font-size:11px; color:var(--muted); }
 .dot { width:8px; height:8px; border-radius:50%; flex:none; }
@@ -143,7 +166,7 @@ CODE_MAP_RENDER_TREE_JS = '''
 (function () {
   var el = document.getElementById('code-map-data');
   if (!el) { return; }
-  var data = JSON.parse(el.textContent), card = document.getElementById('file-card');
+  var data = JSON.parse(el.textContent), card = document.getElementById('file-card'), seq = 0;
   var KIND = {external: 'чужая система', db: 'запись', queue: 'очередь', 'throw': 'исключение',
               drop: 'проверка выброшена', key: 'ключ'};
   var LEVEL = {crit: 'дефект', warn: 'риск', minor: 'мелочь'};
@@ -154,42 +177,103 @@ CODE_MAP_RENDER_TREE_JS = '''
       encodeURIComponent(file) + '&line=' + line + '">:' + line + '</a>';
   }
   function list(rows, fn) { return rows.length ? '<ul>' + rows.map(fn).join('') + '</ul>' : '<p class="sub">нет</p>'; }
+  // Mermaid: в артефакте его даёт страница, в отдельном файле — наш скрипт; нет — грузим сами.
+  function mermaidReady() {
+    return new Promise(function (ok, fail) {
+      if (window.mermaid && window.mermaid.render) { ok(window.mermaid); return; }
+      var s = document.createElement('script');
+      s.src = data.mermaid;
+      s.onload = function () { window.mermaid.initialize({startOnLoad: false}); ok(window.mermaid); };
+      s.onerror = fail;
+      document.head.appendChild(s);
+    });
+  }
+  function draw(box, text) {
+    if (!text) { box.innerHTML = '<p class="sub">логики нет — в файле нет функций</p>'; return; }
+    box.textContent = 'рисую схему…';
+    mermaidReady().then(function (m) { return m.render('code-map-logic-' + (++seq), text); })
+      .then(function (out) {
+        box.innerHTML = out.svg;
+        // Mermaid ставит width=100%: схема ужимается под карточку и текст мельчает. Натуральная
+        // ширина из viewBox — схема в свою величину, шире карточки — прокрутка.
+        var svg = box.querySelector('svg'), vb = svg && svg.viewBox && svg.viewBox.baseVal;
+        if (vb && vb.width) { svg.setAttribute('width', vb.width); svg.style.width = vb.width + 'px'; }
+      })
+      .catch(function (e) { box.innerHTML = '<p class="sub">схему не нарисовать: ' + esc(e && e.message || e) + '</p><pre class="mono">' + esc(text) + '</pre>'; });
+  }
+  function mark(button, scenarios) {
+    document.querySelectorAll('.tree .sel').forEach(function (n) { n.classList.remove('sel'); });
+    button.classList.add('sel');
+    document.querySelectorAll('section[data-sc]').forEach(function (s) {
+      var on = scenarios.indexOf(Number(s.dataset.sc)) >= 0;
+      s.classList.toggle('hit', on); s.classList.toggle('dim', !on);
+    });
+  }
   function reset() {
     card.hidden = true;
     document.querySelectorAll('.tree .sel').forEach(function (n) { n.classList.remove('sel'); });
     document.querySelectorAll('section[data-sc]').forEach(function (s) { s.classList.remove('dim', 'hit'); });
   }
-  function show(path, button) {
+  function scenarios(rows) {
+    return list(rows, function (i) { return '<li><a class="ln" href="#sc-' + i + '">' + esc(data.scenarios[i]) + '</a></li>'; });
+  }
+  function open(head, sub, text, grid) {
+    card.innerHTML = '<button type="button" class="close">закрыть</button><h2>' + esc(head) + '</h2>' +
+      '<p class="sub">' + sub + '</p><div class="logic"></div><div class="grid">' + grid + '</div>';
+    card.hidden = false;
+    card.querySelector('.close').addEventListener('click', reset);
+    draw(card.querySelector('.logic'), text);
+    card.scrollIntoView({behavior: 'smooth', block: 'start'});
+  }
+  function showFile(path, button) {
     var info = data.files[path];
     if (!info) { return; }
-    document.querySelectorAll('.tree .sel').forEach(function (n) { n.classList.remove('sel'); });
-    button.classList.add('sel');
-    document.querySelectorAll('section[data-sc]').forEach(function (s) {
-      var on = info.scenarios.indexOf(Number(s.dataset.sc)) >= 0;
-      s.classList.toggle('hit', on); s.classList.toggle('dim', !on);
-    });
-    card.innerHTML = '<button type="button" class="close">закрыть</button><h2>' + esc(path) + '</h2>' +
-      '<div class="grid"><div><h3>Сценарии через файл</h3>' + list(info.scenarios, function (i) {
-        return '<li><a class="ln" href="#sc-' + i + '">' + esc(data.scenarios[i]) + '</a></li>'; }) + '</div>' +
+    mark(button, info.scenarios);
+    open(path, 'Логика файла: функции (▶ — вход) и что каждая делает. Пунктир — чужой файл.', info.logic,
+      '<div><h3>Сценарии через файл</h3>' + scenarios(info.scenarios) + '</div>' +
       '<div><h3>Действия</h3>' + list(info.steps, function (s) {
-        return '<li><span class="kind">' + esc(KIND[s.kind] || s.kind) + (s.op ? ' · ' + esc(s.op === 'write' ?
+        return '<li><span class="kind">' + esc(KIND[s.kind] || s.kind) + (s.op ? ' · ' + (s.op === 'write' ?
           'пишет' : 'читает') : '') + '</span> ' + esc(s.label) + ' ' + link(path, s.line) +
           ' <span class="sub">' + esc(s.via) + '</span></li>'; }) + '</div>' +
       '<div><h3>Находки</h3>' + list(info.findings, function (f) {
         return '<li><span class="pill ' + f.level + '">' + LEVEL[f.level] + '</span> ' + esc(f.text) + ' ' +
           link(path, f.line) + '</li>'; }) + '</div>' +
       '<div><h3>Функции</h3>' + list(info.funcs, function (f) {
-        return '<li>' + esc((f.cls ? f.cls + '.' : '') + f.name) + ' ' + link(path, f.line) + '</li>'; }) +
-      '</div></div>';
-    card.hidden = false;
-    card.querySelector('.close').addEventListener('click', reset);
-    card.scrollIntoView({behavior: 'smooth', block: 'start'});
+        return '<li>' + esc((f.cls ? f.cls + '.' : '') + f.name) + ' ' + link(path, f.line) + '</li>'; }) + '</div>');
   }
-  document.querySelectorAll('.tree [data-dir]').forEach(function (b) {
-    b.addEventListener('click', function () { b.parentElement.classList.toggle('closed'); });
+  function showDir(prefix, button) {
+    var info = data.dirs[prefix];
+    if (!info) { return; }
+    mark(button, info.scenarios);
+    open((prefix || 'весь код') + '/', 'Логика папки: файлы (▶ — есть вход), вызовы между ними и выходы наружу.',
+      info.logic,
+      '<div><h3>Сценарии</h3>' + scenarios(info.scenarios) + '</div>' +
+      '<div><h3>Файлы</h3>' + list(info.files, function (f) {
+        return '<li><a class="ln" href="#" data-open="' + esc(f.path) + '">' + esc(f.path) + '</a>' +
+          (f.acts ? ' <span class="sub">' + f.acts + '</span>' : '') + '</li>'; }) + '</div>' +
+      '<div><h3>Находки</h3>' + list(info.findings, function (f) {
+        return '<li><span class="pill ' + f.level + '">' + LEVEL[f.level] + '</span> ' + esc(f.text) + ' ' +
+          esc(f.file) + link(f.file, f.line) + '</li>'; }) + '</div>');
+    card.querySelectorAll('[data-open]').forEach(function (a) {
+      a.addEventListener('click', function (e) {
+        e.preventDefault();
+        var b = document.querySelector('.tree [data-file="' + a.dataset.open.replace(/"/g, '') + '"]');
+        if (b) { showFile(a.dataset.open, b); }
+      });
+    });
+  }
+  document.querySelectorAll('.tree [data-dir-path]').forEach(function (b) {
+    b.addEventListener('click', function (e) {
+      if (e.target.hasAttribute('data-toggle')) {
+        var li = b.parentElement, closed = li.classList.toggle('closed');
+        e.target.textContent = closed ? '▸' : '▾';
+        return;
+      }
+      showDir(b.dataset.dirPath, b);
+    });
   });
   document.querySelectorAll('.tree [data-file]').forEach(function (b) {
-    b.addEventListener('click', function () { show(b.dataset.file, b); });
+    b.addEventListener('click', function () { showFile(b.dataset.file, b); });
   });
 })();
 '''
