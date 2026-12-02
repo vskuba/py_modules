@@ -426,6 +426,19 @@ CODE_MAP_RENDER_TREE_JS = '''
         // огромный), широкая ужимается. Вбок страница не листается никогда — только вниз.
         var svg = box.querySelector('svg'), vb = svg && svg.viewBox && svg.viewBox.baseVal;
         if (vb && vb.width) { fit(svg, vb, box.clientWidth - 16); }
+        // Рамки функций и путей — цветом страницы, а не жёлтым Mermaid: в тёмной теме фон тёмный.
+        if (svg) {
+          svg.querySelectorAll('g.cluster > rect').forEach(function (rect) {
+            rect.style.fill = 'var(--lane)'; rect.style.stroke = 'var(--line)'; });
+          svg.querySelectorAll('g.cluster .cluster-label, g.cluster .cluster-label *').forEach(function (label) {
+            label.style.color = 'var(--fg)'; label.style.fill = 'var(--fg)'; });
+          svg.querySelectorAll('.edgeLabel, .edgeLabel *').forEach(function (label) {
+            label.style.color = 'var(--fg)'; label.style.backgroundColor = 'var(--panel)'; });
+          svg.querySelectorAll('.flowchart-link, .messageLine0, .messageLine1, path.relation').forEach(function (line) {
+            line.style.stroke = 'var(--muted)'; });
+          svg.querySelectorAll('marker path').forEach(function (head) {
+            head.style.fill = 'var(--muted)'; head.style.stroke = 'var(--muted)'; });
+        }
         if (svg) { clickable(svg, item.meta); }
       })
       .catch(function (e) { box.innerHTML = '<p class="sub">схему не нарисовать: ' + esc(e && e.message || e) +

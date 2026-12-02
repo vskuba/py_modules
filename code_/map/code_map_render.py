@@ -54,7 +54,8 @@ _COMPACT = ('%%{init: {"themeVariables": {"fontSize": "13px"}, '
             '"subGraphTitleMargin": {"top": 2, "bottom": 2}}}}%%')
 _LOGIC_CLASSES = ('  classDef other fill:#f1f1f1,stroke:#9aa0a6,color:#333,stroke-dasharray:4 3\n'
                   '  classDef entry fill:#e8f0fc,stroke:#1f5fbf,color:#0d2a55,stroke-width:2px\n'
-                  '  classDef fn fill:#f6f7f9,stroke:#5a6573,color:#17202b\n')
+                  '  classDef fn fill:#f6f7f9,stroke:#5a6573,color:#17202b\n'
+                  '  classDef cond fill:#fff8e1,stroke:#9a6700,color:#3d2a00\n')
 
 
 def code_map_render_data(model: dict) -> str:
@@ -384,7 +385,7 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
     lines.append('  en(["конец"]):::fn')
     meta['en'] = _meta('конец функции', 'fn', path, func['line'], ['возврат вызывающему'])
     lines += _code_map_render_edges(tails, 'en')
-    return '\n'.join(lines) + '\n' + _CLASSES + _LOGIC_CLASSES + _FLOW_CLASSES
+    return '\n'.join(lines) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 
 def code_map_render_classes(funcs: list, by_id: dict, root: str = '', meta: dict = None) -> str:
@@ -871,16 +872,16 @@ _PLAIN_KINDS = {'call': 'fn', 'send': 'ext', 'save': 'db', 'read': 'read', 'writ
                 'error': 'throw', 'return': 'ret'}
 _KIND_WORDS = {'external': 'чужая система', 'db': 'запись в хранилище', 'queue': 'очередь', 'throw': 'исключение',
                'drop': 'результат проверки выброшен', 'table': 'таблица, записей'}
-_FLOW_CLASSES = '  classDef cond fill:#fff8e1,stroke:#9a6700,color:#3d2a00\n'
+
 _STYLE = '''
-:root { --bg:#f6f7f9; --panel:#fff; --fg:#17202b; --muted:#5a6573; --line:#dde2e8; --accent:#1f5fbf;
+:root { --bg:#f6f7f9; --panel:#fff; --fg:#17202b; --muted:#5a6573; --line:#dde2e8; --accent:#1f5fbf; --lane:#f1f4f8;
   --hover:#eef2f7; --sel:#dce7f8; --crit:#c62828; --crit-bg:#fdecec; --warn:#b26a00; --warn-bg:#fff4e0;
   --minor:#6b6f00; --minor-bg:#f6f6dc; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#11161d; --panel:#18202a;
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#11161d; --panel:#18202a; --lane:#1f2833;
   --fg:#e4e9ef; --muted:#9aa6b4; --line:#2a3441; --accent:#6ea4f5; --hover:#212b37; --sel:#1d3352;
   --crit:#ff7b72; --crit-bg:#3a1d1d; --warn:#f0b75a; --warn-bg:#3a2a12; --minor:#d4d47a; --minor-bg:#2c2c16;
   color-scheme: dark; } }
-:root[data-theme="dark"] { --bg:#11161d; --panel:#18202a; --fg:#e4e9ef; --muted:#9aa6b4; --line:#2a3441;
+:root[data-theme="dark"] { --bg:#11161d; --panel:#18202a; --lane:#1f2833; --fg:#e4e9ef; --muted:#9aa6b4; --line:#2a3441;
   --accent:#6ea4f5; --hover:#212b37; --sel:#1d3352; --crit:#ff7b72; --crit-bg:#3a1d1d; --warn:#f0b75a;
   --warn-bg:#3a2a12; --minor:#d4d47a; --minor-bg:#2c2c16; color-scheme: dark; }
 body { background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; margin:0;
