@@ -79,6 +79,10 @@ DSH_BOARD_BRIEF_ASK = ('\n\nANSWER FORMAT IS MANDATORY: write the answer in Engl
                        'total), then an empty line and the details. Nothing before "SUMMARY:". The '
                        'orchestrator reads only the summary.')
 DSH_BOARD_BRIEF_LINES = 5
+# Строка итога в ответе — один разбор на выжимку и на проверку «был ли итог»: ответ без неё
+# при требовании формата — ход, оборванный на полумысли (02.12), а не ответ.
+DSH_BOARD_BRIEF_RE = re.compile(r'(?im)^\W*(?:итог|summary)[*_]*\s*:?[*_]*[ \t]*(.+?)(?:\n\s*\n|\Z)',
+                                re.DOTALL)
 # Пишущей задаче в своей копии — как прогнать тесты именно на её коде: свой одноразовый
 # сервер над копией (`project_worktree_test`), не общий стенд с кодом основной выкладки.
 DSH_BOARD_WORKTREE_TEST_ASK = (
@@ -503,12 +507,14 @@ def dsh_board_ask(session: str, text: str, wait: bool = False,
     deadline = time.time() + timeout
     dsh_saving_sent(session, text)
     goal_id, mark = _box_place(session, text, images=images, deadline=deadline, base=base)
+    # Требовал ли промпт итога — метка несёт это до забора: ждун заметит ответ без SUMMARY.
+    fmt = dsh_board_brief_demanded(text)
     if not wait:
-        dsh_wait_expect(session)
+        dsh_wait_expect(session, fmt=fmt)
         return ''
     # Ответ этой карточки ждёт сессия Claude, отдавшая задачу: без метки ответ, не
     # дождавшийся здесь, ушёл бы в никуда (dsh_wait).
-    dsh_wait_expect(session)
+    dsh_wait_expect(session, fmt=fmt)
     return _box_answer(session, goal_id, mark, text, deadline, base=base)
 
 
@@ -964,7 +970,7 @@ def dsh_board_brief(answer: str, limit: int = DSH_BOARD_BRIEF_CHARS) -> str:
     """
     text = (answer or '').strip()
     # После «ИТОГ» — только разметка (`**`, `:`), не первый знак самого итога (`код`).
-    match = re.search(r'(?im)^\W*(?:итог|summary)[*_]*\s*:?[*_]*[ \t]*(.+?)(?:\n\s*\n|\Z)', text, re.DOTALL)
+    match = DSH_BOARD_BRIEF_RE.search(text)
     brief = match.group(1).strip() if match else '\n'.join(text.splitlines()[:DSH_BOARD_BRIEF_LINES])
     if len(brief) <= limit:
         return brief
@@ -973,6 +979,25 @@ def dsh_board_brief(answer: str, limit: int = DSH_BOARD_BRIEF_CHARS) -> str:
     cut = brief[:limit - 1]
     end = max(cut.rfind(mark) for mark in ('. ', '! ', '? ', '\n', '.\n'))
     return (cut[:end + 1] if end > limit // 3 else cut).rstrip() + ' …'
+
+
+def dsh_board_brief_demanded(prompt: str) -> bool:
+    """Требовал ли промпт формат «SUMMARY:» — по той же константе, которой слой её дописывает.
+
+    Формат дописывают `ask`/`new --ask` с `--out`, `fanout` с `--out-dir` (там, где полный
+    ответ уходит в файл) и `verify`. Прямой промпт без `--out` итога не просит — и ответ
+    без него не дефект, а нормальная реплика.
+    """
+    return bool(prompt) and DSH_BOARD_BRIEF_ASK in prompt
+
+
+def dsh_board_brief_missing(answer: str) -> bool:
+    """Нет ли в ответе строки итога — тем же разбором, каким `dsh_board_brief` её ищет.
+
+    Круг мог кончаться нормально (не `interrupted`), а реплика — оказаться половиной мысли
+    («Let me re-read `x` precisely:»), правок ноль: это не ответ (грабель 02.12).
+    """
+    return not DSH_BOARD_BRIEF_RE.search((answer or '').strip())
 
 
 def dsh_board_fanout(tasks: list, timeout: float = DSH_BOARD_WAIT_TIMEOUT, on_start=None, on_done=None, *,
@@ -1060,7 +1085,8 @@ def dsh_board_fanout(tasks: list, timeout: float = DSH_BOARD_WAIT_TIMEOUT, on_st
             dsh_saving_sent(session, text)
             goal_id, mark = _box_place(session, text, images=task.get('images'),
                                        deadline=time.time() + timeout, base=base)
-            dsh_wait_expect(session)
+            # `fmt` — как в `dsh_board_ask`: ждун заметит ответ без SUMMARY при требовании формата.
+            dsh_wait_expect(session, fmt=dsh_board_brief_demanded(text))
             plans.append({'index': index, 'task': task, 'session': session, 'tree': tree,
                           'goal': goal_id, 'mark': mark, 'text': text})
         except Exception as error:   # noqa: BLE001 — контракт: у каждой задачи строка результата

@@ -555,3 +555,53 @@ def test_wait_run_reports_dead_round_and_exits(home, monkeypatch):
     assert taken[0]['dead'] is True
     assert time.time() - started < 10
     assert dsh_wait.dsh_wait_pending('orch-dead') == []      # метка снята: будильник не звонит
+
+
+# ── ответ без SUMMARY: ход, оборванный на полумысли (грабель 02.12) ──
+
+def _half_answer_row(home, monkeypatch, card, owner, answer, fmt):
+    """Карточка с меткой (`fmt` — формат требовали) ответила `answer` обычным концом; ждун забрал.
+
+    Возвращает строку ждуна — по ней CLI решает, что печатать и каким кодом выходить.
+    """
+    dsh_wait.dsh_wait_expect(card, owner=owner, fmt=fmt)
+    t0 = time.time()
+    done = lambda: time.time() - t0 > 0.3
+    monkeypatch.setattr(dsh_wait, 'DSH_WAIT_POLL', 0.05)
+    _board(monkeypatch, state={'robots': [card], 'archived': [], 'goals': []},
+           items=lambda: [_item(card, running=not done(), turns=int(done()))],
+           history=lambda session, span=2, **kw: _end(t0 + 0.3) if done() else [])
+    _took_fast(monkeypatch, text=answer)
+    return dsh_wait.dsh_wait_run(owner, str(home / 'out'), timeout=10)[0]
+
+
+def test_half_thought_answer_is_flagged_incomplete(home, monkeypatch):
+    """02.12: круг кончился нормально, но реплика — половина мысли при требовании формата.
+
+    Правильный исход — не «🤖 ответ», а строка с `incomplete`: по ней CLI даёт подсказку
+    допросить карточку и код 5.
+    """
+    row = _half_answer_row(home, monkeypatch, 'continuous-half00001', 'orch-half',
+                           'Let me re-read `dsh_session_turn_reply` precisely:', fmt=True)
+
+    assert row['session'] == 'continuous-half00001'
+    assert row.get('incomplete') is True
+    # ответ при этом забран как обычно: файл на месте, метка снята — ждун не виснет.
+    assert (home / 'out' / 'continuous-half00001.md').exists()
+    assert dsh_wait.dsh_wait_pending('orch-half') == []
+
+
+def test_answer_with_summary_is_not_flagged(home, monkeypatch):
+    """Итог на месте — ответа достаточно: формата требовали, и он соблюдён, ничего не помечено."""
+    row = _half_answer_row(home, monkeypatch, 'continuous-half00002', 'orch-half',
+                           'SUMMARY: тесты зелёные\n\nпрогнал полный набор, все прошли', fmt=True)
+
+    assert not row.get('incomplete')
+
+
+def test_half_thought_without_format_demand_is_not_flagged(home, monkeypatch):
+    """Задача итога не просила (прямой промпт) — реплика без SUMMARY нормальна: не дефект."""
+    row = _half_answer_row(home, monkeypatch, 'continuous-half00003', 'orch-half',
+                           'Let me re-read `dsh_session_turn_reply` precisely:', fmt=False)
+
+    assert not row.get('incomplete')
