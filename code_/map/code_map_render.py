@@ -663,7 +663,7 @@ def _code_map_render_func_meta(func, by_id, root, plain: dict = None) -> dict:
     where = _rel(func['file'], root)
     if plain:
         item = _meta(plain['summary'], 'entry' if func['entry'] else 'function', where, func['line'],
-                     [step['do'] + (f' — если {step["if"]}' if step['if'] else '') for step in plain['steps']],
+                     [step['do'] + (f' — если {_code_map_render_if(step["if"])}' if step['if'] else '') for step in plain['steps']],
                      fn=func['id'], file=where)
         item.update({'in': plain['input'], 'out': plain['output'], 'model': True})
         return item
@@ -686,7 +686,7 @@ def _code_map_render_func_meta(func, by_id, root, plain: dict = None) -> dict:
 
 def _code_map_render_step_meta(step, func, path) -> dict:
     """Расшифровка шага: что он делает и при каком условии — словами; место в коде — только ссылкой."""
-    rows = [f'если {_clean(cond, 160)}' for cond in step['conds']]
+    rows = [f'если {_code_map_render_if(_clean(cond, 160))}' for cond in step['conds']]
     item = _meta(step['text'], step['kind'], path, step['line'], rows, fn=step.get('target') or '')
     if step.get('plain'):
         item['model'] = True
@@ -729,6 +729,11 @@ def _code_map_render_mark(node, step, path, marks, item) -> list:
     color = {'crit': 'fill:#fdecec,stroke:#c62828,stroke-width:3px', 'warn': 'fill:#fff4e0,stroke:#b26a00,stroke-width:3px',
              'minor': 'stroke:#6b6f00,stroke-width:2.5px'}[worst]
     return [f'  style {node} {color}']
+
+
+def _code_map_render_if(text: str) -> str:
+    """Условие без своего «если»: модель пишет «если опция есть», а подпись добавляет «если» сама."""
+    return re.sub(r'^(если|if)\s+', '', text, flags=re.I)
 
 
 def _code_map_render_edges(tails, target) -> list:

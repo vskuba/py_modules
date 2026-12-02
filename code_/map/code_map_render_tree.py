@@ -264,8 +264,8 @@ def _rel(path: str, root: str) -> str:
 
 
 CODE_MAP_RENDER_TREE_CSS = '''
-.layout { display:grid; grid-template-columns:minmax(220px, 300px) minmax(0, 1fr); gap:20px; max-width:1500px;
-  margin:0 auto; align-items:start; }
+.layout { display:grid; grid-template-columns:minmax(220px, 300px) minmax(0, 1fr); gap:20px; width:100%;
+  align-items:start; }
 .tree { position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; background:var(--panel);
   border:1px solid var(--line); border-radius:8px; padding:12px 8px; font:13px/1.45 ui-monospace, monospace; }
 .tree ul { list-style:none; margin:0; padding-left:14px; border-left:1px solid var(--line); }
@@ -290,10 +290,10 @@ CODE_MAP_RENDER_TREE_CSS = '''
 #main-view { border-color:var(--accent); min-height:240px; }
 #main-view h2, #explain h2 { font-size:17px; } #main-view h2 { font-family:ui-monospace, monospace; word-break:break-all; }
 #main-view .logic:empty { display:none; }
-.mv-grid { display:grid; grid-template-columns:minmax(180px, 230px) minmax(0, 1fr) minmax(220px, 300px); gap:14px;
-  margin-top:12px; align-items:start; }
+.mv-grid { display:grid; grid-template-columns:minmax(180px, 260px) minmax(0, 1fr) minmax(240px, 360px); gap:14px;
+  margin-top:12px; align-items:stretch; }
 .mv-left, .mv-right { border:1px solid var(--line); border-radius:6px; padding:10px; min-width:0; }
-.mv-left { max-height:70vh; overflow:auto; } .mv-right { position:sticky; top:12px; max-height:80vh; overflow:auto; }
+.mv-left { align-self:stretch; overflow:auto; } .mv-right { align-self:stretch; overflow:auto; }
 .mv-left ul, .mv-right ul { list-style:none; margin:0; padding:0; display:grid; gap:2px; }
 .mv-right ul { margin:6px 0 10px; gap:4px; } .mv-right li { overflow-wrap:anywhere; font-size:13px; }
 .mv-left h3, .mv-right h3 { margin:0 0 6px; font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
