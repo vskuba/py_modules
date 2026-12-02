@@ -283,7 +283,10 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
         tree = code_map_render_tree_html(index, Path(root).name if root else 'код') + code_map_render_tree_legend()
         data = ('<script type="application/json" id="code-map-data">'
                 + json.dumps(index, ensure_ascii=False).replace('</', '<\\/') + '</script>')
-    body = _BODY.format(
+    tabs = ''.join(f'<button type="button" role="tab" id="tab-btn-{key}" aria-controls="tab-{key}" '
+                   f'aria-selected="{"true" if not number else "false"}">{html.escape(label)}</button>'
+                   for number, (key, label) in enumerate(CODE_MAP_RENDER_TABS))
+    body = _BODY.format(tabs=tabs, tabs_js=_TABS_JS,
                         rows=rows or '<tr><td colspan="4">находок нет</td></tr>', sections=sections, tree=tree,
                         data=data)
     style = '<style>' + _STYLE + CODE_MAP_RENDER_TREE_CSS + '</style>'
@@ -446,10 +449,37 @@ td .ico, .sub .ico { margin-right:5px; vertical-align:-3px; }
 .with-ico { display:inline-flex; align-items:flex-start; gap:5px; }
 .with-ico > .ico { margin:2px 0 0; flex:none; } .with-ico > span { overflow-wrap:anywhere; }
 @media (prefers-reduced-motion: reduce) { section { transition:none; } }
+.tab-panel { display:grid; gap:20px; min-width:0; }
+.tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); overflow-x:auto; }
+.tabs [role=tab] { all:unset; cursor:pointer; padding:9px 16px; font-weight:600; font-size:14px; color:var(--muted);
+  border-bottom:2px solid transparent; margin-bottom:-1px; white-space:nowrap; }
+.tabs [role=tab]:hover { color:var(--fg); }
+.tabs [role=tab]:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.tabs [role=tab][aria-selected=true] { color:var(--fg); border-bottom-color:var(--accent); }
 '''
 _BODY = '''<div class="layout">{tree}<main>
+<nav class="tabs" role="tablist" aria-label="Разделы">{tabs}</nav>
+<div class="tab-panel" id="tab-content" role="tabpanel" aria-labelledby="tab-btn-content">
 <section id="file-card" hidden></section>
 <section><h2>Находки</h2><div class="dia"><table><thead><tr><th>Уровень</th><th>Что</th><th>Сценарий</th>
 <th>Где</th></tr></thead><tbody>{rows}</tbody></table></div></section>
 {sections}
-</main></div>{data}'''
+</div>
+</main></div>{data}<script>{tabs_js}</script>'''
+# Вкладки над содержимым: (id, подпись). Новая вкладка — строка здесь и панель `tab-<id>` в `_BODY`.
+CODE_MAP_RENDER_TABS = (('content', 'Содержимое'),)
+_TABS_JS = '''
+(function () {
+  var tabs = document.querySelectorAll('.tabs [role=tab]');
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      tabs.forEach(function (other) {
+        var on = other === tab;
+        other.setAttribute('aria-selected', on ? 'true' : 'false');
+        var panel = document.getElementById(other.getAttribute('aria-controls'));
+        if (panel) { panel.hidden = !on; }
+      });
+    });
+  });
+})();
+'''
