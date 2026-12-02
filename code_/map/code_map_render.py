@@ -207,72 +207,66 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
     return '\n'.join(lines + styles) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 
-def code_map_render_dir(model: dict, prefix: str, findings: list, root: str = '', meta: dict = None) -> str:
-    """Логика папки: файлы со связями, вызовы между ними и выходы наружу.
+def code_map_render_dir_logic(model: dict, prefix: str, root: str = '', meta: dict = None) -> str:
+    """Общая логика папки: шаги всех её файлов, сведённые в одну схему.
 
-    Файлы без единой связи (их зовёт каркас: билдеры, фабрики) сворачиваются в одну вершину на
-    подпапку — иначе они растягивают лист и прячут главное (02.12: 8 билдеров `Request/`).
-
-    Args:
-        prefix: папка относительно `root`; пусто — корень.
+    Последовательности шагов — по каждому сценарию, проходящему через папку (только шаги её файлов),
+    и по функциям папки, которых не достигает ни один сценарий (их зовёт каркас: билдеры). Одинаковые
+    шаги — одна вершина, стрелка — «что за чем идёт» (×N — встречается в N местах). Вызовы между
+    файлами — внутренняя проводка, в общую логику не входят: остаются только действия.
 
     Returns:
-        Mermaid `flowchart LR`; пусто — в папке нет функций.
+        Mermaid `flowchart TB`; пусто — в папке нет действий.
     """
     meta = {} if meta is None else meta
-    funcs = model.get('funcs') or []
-    inside = lambda rel: rel.startswith(prefix + '/') if prefix else True   # noqa: E731
-    files = OrderedDict()
-    for func in funcs:
-        rel = _rel(func['file'], root)
-        if inside(rel):
-            files.setdefault(rel, []).append(func)
-    if not files:
+    inside = lambda path: (not prefix or _rel(path, root).startswith(prefix + '/'))   # noqa: E731
+    shared = model.get('keys') or {}
+    by_id = {func['id']: func for func in model.get('funcs') or []}
+    sequences, reached = [], set()
+    for scenario in model['scenarios']:
+        steps = [step for step in scenario['steps'] if inside(step['file'])]
+        reached.update(step['via'] for step in steps)
+        row = [item for item in (_code_map_render_dir_step(step, shared, root) for step in steps) if item]
+        if row:
+            sequences.append((scenario['label'], row))
+    for func in model.get('funcs') or []:
+        if not inside(func['file']) or func['id'] in reached or not func['acts']:
+            continue
+        path = _rel(func['file'], root)
+        row = [dict(step, where=f'{path}:{step["line"]}', via=func['name'])
+               for step in _code_map_render_steps(func, by_id, path, root) if step['kind'] not in ('fn', 'other', 'entry')]
+        if row:
+            sequences.append((f'{func["cls"] + "." if func["cls"] else ""}{func["name"]}() — зовёт каркас', row))
+    if not sequences:
         return ''
-    by_id = {func['id']: func for func in funcs}
-    worst = {}
-    for item in findings:
-        rel = _rel(item['file'], root)
-        if item['level'] in ('crit', 'warn') and rel not in worst:
-            worst[rel] = item['level']
-    ids, edges = _Ids(), Counter()
-    linked = set()
-    for rel, members in files.items():
-        for func in members:
-            for act in func['acts']:
-                target = _code_map_render_dir_target(act, by_id, rel, files, ids, root)
-                if target:
-                    node, shape, inner = target
-                    edges[(ids.get('file', rel), node, shape)] += 1
-                    linked.update({rel, inner} - {''})
-                    _code_map_render_dir_meta(meta, node, act, by_id, rel, root)
-    groups = OrderedDict()
-    for rel in files:
-        inner = rel[len(prefix) + 1:] if prefix else rel
-        groups.setdefault(inner.split('/')[0] + '/' if '/' in inner else '', []).append(rel)
-    lines = [_COMPACT, 'flowchart LR']
-    for group, members in groups.items():
-        shown = [rel for rel in members if rel in linked]
-        quiet = [rel for rel in members if rel not in linked]
-        if group:
-            lines += [f'  subgraph {ids.get("g", group)}["{_clean(group)}"]', '    direction TB']
-            meta[ids.get('g', group)] = _meta(group, 'dir', '', 0, [f'файлов: {len(members)}'])
-        for rel in shown:
-            entry = any(func['entry'] for func in files[rel])
-            meta[ids.get('file', rel)] = _code_map_render_file_meta(rel, files[rel])
-            level = worst.get(rel) or ('entry' if entry else '')
-            lines.append(f'    {ids.get("file", rel)}["{"▶\u00a0" if entry else ""}▤\u00a0{_clean(Path(rel).name)}"]'
-                         + (f':::{level}' if level else ''))
-        if quiet:
-            names = ', '.join(Path(rel).stem for rel in quiet[:4]) + (f' +{len(quiet) - 4}' if len(quiet) > 4 else '')
-            lines.append(f'    {ids.get("quiet", group)}["{len(quiet)} без связей в папке: {_clean(names, 120)}"]:::other')
-            meta[ids.get('quiet', group)] = _meta('файлы без связей в папке', 'file', '', 0,
-                                                  ['их зовёт каркас или код вне папки:'] + quiet)
-        if group:
-            lines.append('  end')
-    for (source, target, shape), count in edges.items():
-        label = f'-- "×{count}" -->' if count > 1 else '-->'
-        lines.append(f'  {source} {label} {target}{shape}')
+    ids, edges, nodes = _Ids(), Counter(), OrderedDict()
+    for label, row in sequences:
+        previous = 'st'
+        for step in row:
+            key = (step['kind'], step['text'])
+            node = ids.get('n', f'{key}')
+            item = nodes.setdefault(node, {'step': step, 'where': [], 'from': []})
+            item['where'].append(f'{step["where"]} — {step["via"]}()')
+            item['from'].append(label)
+            if node != previous:
+                edges[(previous, node)] += 1
+            # Исключение и выброшенная проверка — боковой выход, а не шаг пути: после броска работа
+            # не продолжается (иначе «токен → ✖ → initPayment» и петли по всей схеме).
+            if step['kind'] not in ('throw', 'drop'):
+                previous = node
+        edges[(previous, 'en')] += 1
+    lines = [_COMPACT, 'flowchart TB', f'  st(["▶ вход: {len(sequences)} путей"]):::entry']
+    meta['st'] = _meta('входы папки', 'entry', '', 0, [label for label, _ in sequences])
+    for node, item in nodes.items():
+        step = item['step']
+        lines.append(f'  {node}{_code_map_render_shape(step["text"], step["kind"])}')
+        meta[node] = _meta(step['text'], step['kind'], '', 0,
+                           ['где в коде:'] + list(OrderedDict.fromkeys(item['where']))[:10]
+                           + ['в путях:'] + list(OrderedDict.fromkeys(item['from']))[:8])
+    lines.append('  en(["конец"]):::fn')
+    meta['en'] = _meta('конец', 'fn', '', 0, ['исход возвращается вызывающему (каркасу)'])
+    for (source, target), count in edges.items():
+        lines.append(f'  {source} -- "×{count}" --> {target}' if count > 1 else f'  {source} --> {target}')
     return '\n'.join(lines) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 
@@ -499,7 +493,7 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
         card['fns'] = _code_map_render_fns(own, index['flows'])
     for prefix, card in index['dirs'].items():
         own = [func for func in funcs if not prefix or _rel(func['file'], root).startswith(prefix + '/')]
-        card['views'] = views(own, lambda meta, prefix=prefix: code_map_render_dir(model, prefix, findings, root, meta))
+        card['views'] = views(own, lambda meta, prefix=prefix: code_map_render_dir_logic(model, prefix, root, meta))
         card['fns'] = _code_map_render_fns(own, index['flows'])
 
 
@@ -522,6 +516,26 @@ def _meta(title, kind, where='', line=0, details=None, fn='', file='') -> dict:
     if file:
         item['file'] = file
     return item
+
+
+def _code_map_render_dir_step(step, shared, root):
+    """Шаг сценария → шаг общей логики папки: действие с подписью и местом; ключ — только переданный."""
+    kind, label = step['kind'], _clean(step['label'], 60)
+    where, via = f'{_rel(step["file"], root)}:{step["line"]}', step['via'].split('::')[-1]
+    if kind == 'external':
+        return {'kind': 'ext', 'text': label, 'where': where, 'via': via, 'line': step['line']}
+    if kind in ('db', 'queue'):
+        return {'kind': kind, 'text': 'запись в хранилище' if kind == 'db' else 'в очередь', 'where': where, 'via': via,
+                'line': step['line']}
+    if kind == 'throw':
+        return {'kind': 'throw', 'text': f'✖ {label}', 'where': where, 'via': via, 'line': step['line']}
+    if kind == 'drop':
+        return {'kind': 'drop', 'text': f'⚠ результат {label}() выброшен', 'where': where, 'via': via, 'line': step['line']}
+    if kind == 'key' and step['label'] in shared:
+        op = 'write' if step['op'] == 'write' else 'read'
+        return {'kind': op, 'text': f'{"пишет" if op == "write" else "читает"} {label}', 'where': where, 'via': via,
+                'line': step['line']}
+    return None
 
 
 def _code_map_render_func_meta(func, by_id, root) -> dict:
@@ -554,18 +568,6 @@ def _code_map_render_file_meta(rel, members) -> dict:
     rows = [f'функций: {len(members)}, действий: {acts}'] + [f'вход: {name}' for name in entries]
     return _meta(Path(rel).name, 'file', rel, 0, rows, file=rel)
 
-
-def _code_map_render_dir_meta(meta, node, act, by_id, rel, root) -> None:
-    """Расшифровка цели стрелки на схеме папки: чужой файл, адрес, хранилище — кто туда ходит."""
-    if node in meta:
-        meta[node]['d'] = sorted(set(meta[node]['d'] + [f'из {Path(rel).name}']))
-        return
-    if act['kind'] == 'call':
-        other = _rel(by_id[act['target']]['file'], root)
-        meta[node] = _meta(Path(other).name, 'other', other, 0, [f'из {Path(rel).name}'], file=other)
-    else:
-        meta[node] = _meta(act['label'] if act['kind'] == 'external' else _KIND_WORDS[act['kind']], act['kind'],
-                           '', 0, [f'из {Path(rel).name}'])
 
 
 def _code_map_render_linked(groups, by_id, root) -> set:
@@ -653,22 +655,6 @@ def _code_map_render_keys(text: str) -> str:
         return text
     return f'{head}: {", ".join(parts[:CODE_MAP_RENDER_KEYS])} +{len(parts) - CODE_MAP_RENDER_KEYS}'
 
-
-def _code_map_render_dir_target(act, by_id, rel, files, ids, root):
-    """Куда ведёт действие файла на схеме папки: (id, форма новой вершины, файл папки или '') или None."""
-    if act['kind'] == 'call' and act['target'] in by_id:
-        other = _rel(by_id[act['target']]['file'], root)
-        if other == rel:
-            return None
-        if other in files:
-            return ids.get('file', other), '', other
-        return ids.get('out', other), _code_map_render_shape(f'↗ {_clean(other)}', 'other'), ''
-    if act['kind'] == 'external':
-        return ids.get('x', act['label']), _code_map_render_shape(_clean(act['label']), 'ext'), ''
-    if act['kind'] in ('db', 'queue'):
-        name = 'хранилище' if act['kind'] == 'db' else 'очередь'
-        return ids.get(act['kind'], name), _code_map_render_shape(name, act['kind']), ''
-    return None
 
 
 def _code_map_render_step(step: dict, shared: dict) -> str:

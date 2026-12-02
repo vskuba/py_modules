@@ -290,6 +290,7 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .pick.in { padding-left:20px; } .pick small { color:var(--muted); }
 .pick .ico { margin-top:2px; } .mv-left .grp { display:flex; gap:6px; align-items:center; padding:6px 6px 2px; font-weight:600; font-size:13px; }
 .mv-left .idle { padding:6px; font-size:12px; color:var(--muted); }
+.mv-grid.no-left { grid-template-columns:minmax(0, 1fr) minmax(220px, 300px); }
 .mv-mid { min-width:0; } .mv-mid .logic { margin-top:0; }
 @media (max-width: 1100px) { .mv-grid { grid-template-columns:1fr; } .mv-right { position:static; } }
 .clickable { cursor:pointer; } g.clickable:hover > rect, g.clickable:hover > polygon, g.clickable:hover > path { filter:brightness(.94); }
@@ -372,6 +373,10 @@ CODE_MAP_RENDER_TREE_JS = '''
     sequence: 'Как сценарий, проходящий через выбранное, обменивается сообщениями. Сценарий — в списке слева.',
     classes: 'Классы выбранного: методы (+ публичный, − закрытый) и кто кого зовёт.',
     calls: 'Граф вызовов: функции выбранного по файлам и кто кого вызывает.'};
+  var TAB_DIR = {
+    content: 'Общая логика папки: шаги всех её файлов сведены в одну схему — одинаковые шаги слиты, ×N — сколько раз встречается. Справа — расшифровка шага.',
+    classes: 'Классы папки: методы (+ публичный, − закрытый) и кто кого зовёт.',
+    calls: 'Граф вызовов папки: функции по файлам и кто кого вызывает.'};
   var LEVEL = {crit: 'дефект', warn: 'риск', minor: 'мелочь'};
   function esc(text) { var d = document.createElement('div'); d.textContent = String(text); return d.innerHTML; }
   function ico(name) { return data.icons[name] || ''; }
@@ -436,11 +441,7 @@ CODE_MAP_RENDER_TREE_JS = '''
         return '<li><button type="button" class="pick' + (i === state.sc ? ' on' : '') + '" data-sc="' + i + '">' +
           ico('entry') + '<span>' + esc(data.seqs[i].label) + '</span></button></li>'; });
     }
-    if (state.type === 'dir') {
-      return '<h3>Файлы</h3>' + list(it.files, function (f) {
-        return '<li><button type="button" class="pick" data-open="' + esc(f.path) + '">' + ico('file') + '<span>' +
-          esc(f.path.split('/').pop()) + (f.acts ? ' <small>' + f.acts + '</small>' : '') + '</span></button></li>'; });
-    }
+    if (state.type === 'dir') { return ''; }
     var fns = it.fns, rows = [], cls = null;
     if (state.tab !== 'flow') {
       rows.push('<li><button type="button" class="pick' + (!state.fn ? ' on' : '') + '" data-fn="">' + ico('file') +
@@ -476,16 +477,17 @@ CODE_MAP_RENDER_TREE_JS = '''
     var it = info();
     if (!it) { return; }
     if (state.type === 'file' && state.fn && it.fns.indexOf(state.fn) < 0) { state.fn = null; }
-    var name = state.key || (data.rootName || 'весь код'), mid = middle(it);
+    var name = state.key || (data.rootName || 'весь код'), mid = middle(it), left = leftList(it);
     view.innerHTML = '<h2>' + ico(state.type === 'dir' ? 'folder-open' : 'file') + esc(name + (state.type === 'dir' ? '/' : '')) +
-      '</h2><p class="sub">' + TAB[state.tab] + '</p><div class="mv-grid"><nav class="mv-left">' + leftList(it) +
-      '</nav><div class="mv-mid"><div class="logic"></div></div><aside class="mv-right" id="explain"></aside></div>';
+      '</h2><p class="sub">' + (state.type === 'dir' && TAB_DIR[state.tab] || TAB[state.tab]) + '</p>' +
+      (left ? '<div class="mv-grid"><nav class="mv-left">' + left + '</nav>' : '<div class="mv-grid no-left">') +
+      '<div class="mv-mid"><div class="logic"></div></div><aside class="mv-right" id="explain"></aside></div>';
     explain = view.querySelector('#explain');
     view.querySelectorAll('.mv-left [data-fn]').forEach(function (b) {
       b.addEventListener('click', function () { state.fn = b.dataset.fn || null; render(); }); });
     view.querySelectorAll('.mv-left [data-sc]').forEach(function (b) {
       b.addEventListener('click', function () { state.sc = Number(b.dataset.sc); render(); }); });
-    wire(view.querySelector('.mv-left'));
+    if (left) { wire(view.querySelector('.mv-left')); }
     var box = view.querySelector('.logic');
     if (mid.item && mid.item.text) { draw(box, mid.item); } else { box.innerHTML = '<p class="sub">' + esc(mid.empty) + '</p>'; }
     summary();
