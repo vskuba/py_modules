@@ -161,8 +161,12 @@ class ToolFindProject(ABC):
         """Запись поиска в журнал статистики (`tool_usage`): запрос и верхние находки-модули."""
         from tool_.tool_usage import TOOL_USAGE_HITS, tool_usage_key, tool_usage_log
         keys = list(dict.fromkeys(key for key in (tool_usage_key(hit) for hit in hits) if key))[:TOOL_USAGE_HITS]
+        # Качество — по общему слою: у своих находок `coverage` нет; сильная своя — уже не слабо.
+        best = max((hit.get('coverage', 0.0) for hit in hits if 'kind' in hit), default=0.0)
+        own = any('kind' not in hit for hit in hits)
         tool_usage_log('find', os.path.basename(self.entry().split()[0]), query=query,
-                       hits=keys, n=len(hits))
+                       hits=keys, n=len(hits), best=round(best, 2),
+                       weak=best < TOOL_FIND_WEAK and not own)
 
     def show(self, hits: list[dict]) -> str:
         """Выдача найденного текстом — тем же форматом, что печатает CLI `tool_find`.

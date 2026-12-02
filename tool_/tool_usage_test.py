@@ -43,8 +43,8 @@ def test_stats_counts_runs_find_outcome_and_failures():
           {'t': 9000, 'kind': 'find', 'query': 'без запуска', 'hits': ['b_.b_y']},
           {'t': 90000, 'kind': 'run', 'name': 'a_.a_x', 'rc': 1}]
     got = tool_usage_stats(ev)
-    assert got['finds'] == {'total': 3, 'zero': 1, 'followed': 1}
-    assert got['runs'] == [('a_.a_x', 2)] and got['failed'] == [('a_.a_x', 1)]
+    assert got['finds'] == {'total': 3, 'zero': 1, 'weak': 0, 'followed': 1}
+    assert got['runs'] == [('a_.a_x', 2)] and got['declined'] == [('a_.a_x', 1)] and got['failed'] == []
     assert got['misses'] == ['пусто', 'без запуска'] and got['shown']['b_.b_y'] == 2
 
 
@@ -147,3 +147,42 @@ def test_catalog_probe_skips_cli_main(tmp_path):
     ns.mkdir()
     (ns / 'z_job.py').write_text('def main():\n    """CLI: запуск покраски."""\n')
     assert tool_usage_catalog_probe(str(tmp_path)) == {}
+
+
+def test_crash_and_signal_are_failures_rc_one_two_are_declines():
+    ev = [{'t': 1, 'kind': 'run', 'name': 'x', 'rc': 70}, {'t': 2, 'kind': 'run', 'name': 'x', 'rc': 137},
+          {'t': 3, 'kind': 'run', 'name': 'y', 'rc': 1}, {'t': 4, 'kind': 'run', 'name': 'y', 'rc': 2},
+          {'t': 5, 'kind': 'run', 'name': 'z', 'rc': 0}]
+    got = tool_usage_stats(ev)
+    assert got['failed'] == [('x', 2)] and got['declined'] == [('y', 2)]
+    text = tool_usage_format(got)
+    assert 'Падают (трейсбек' in text and 'Отвечают «нет»' in text
+
+
+def test_weak_finds_counted_and_listed_once():
+    ev = [{'t': 1, 'kind': 'find', 'query': 'факс', 'hits': ['w_.w'], 'best': 0.3, 'weak': True},
+          {'t': 2, 'kind': 'find', 'query': 'факс', 'hits': ['w_.w'], 'best': 0.3, 'weak': True},
+          {'t': 3, 'kind': 'find', 'query': 'база', 'hits': ['d_.d'], 'best': 1.0, 'weak': False}]
+    got = tool_usage_stats(ev)
+    assert got['finds']['weak'] == 2 and got['weak'] == ['факс', 'факс']
+    text = tool_usage_format(got)
+    assert 'слабых 2' in text and text.count('«факс»') == 2  # раз в «слабых», раз в «без исхода»
+
+
+def test_find_project_logs_best_and_weak(tmp_path, monkeypatch):
+    import tool_.tool_find_project as base
+    from tool_.tool_find_project import ToolFindProject
+
+    class P(ToolFindProject):
+        def roots(self): return []
+        def entry(self): return 'bin/zed find'
+
+    monkeypatch.setenv('TOOL_USAGE_FILE', str(tmp_path / 'u.jsonl'))
+    monkeypatch.setattr(base, 'tool_find', lambda *a, **k: [
+        {'kind': 'func', 'where': 'w_/w_x.py', 'name': 'w_x', 'coverage': 0.3}])
+    P().search('отправить факс')
+    monkeypatch.setattr(base, 'tool_find', lambda *a, **k: [
+        {'kind': 'func', 'where': 'w_/w_x.py', 'name': 'w_x', 'coverage': 1.0}])
+    P().search('запрос к базе')
+    first, second = tool_usage_load(str(tmp_path / 'u.jsonl'))
+    assert (first['best'], first['weak']) == (0.3, True) and (second['best'], second['weak']) == (1.0, False)

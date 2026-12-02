@@ -35,6 +35,9 @@ TOOL_USAGE_WINDOW_MIN = 10
 TOOL_USAGE_HITS = 5
 # Сколько топ-находок смотреть в пробе: тот же потолок, что у выдачи поиска.
 TOOL_USAGE_PROBE_LIMIT = 8
+# Коды «рабочего отказа»: инструмент ответил «нет» (не найдено, публиковать нельзя) или не понял
+# аргументы. Всё прочее ненулевое — падение: 70 (`tool_run`, необработанное исключение), сигналы.
+TOOL_USAGE_DECLINE_RC = (1, 2)
 
 
 def tool_usage_key(hit: dict) -> str:
@@ -86,7 +89,8 @@ def tool_usage_log(kind: str, project: str, path: str = '', **fields) -> bool:
     Дописать событие в журнал; никогда не бросает.
 
     Args:
-        kind: `find` (поиск: `query`, `hits`, `n`) или `run` (запуск: `name`, `rc`, `sec`).
+        kind: `find` (поиск: `query`, `hits`, `n`, `best` — лучшее покрытие слов запроса, `weak` —
+            ниже порога доверия поиска) или `run` (запуск: `name`, `rc`, `sec`).
         project: чей журнал (`cai`); по нему статистика фильтрует.
         path: файл журнала; пусто — `TOOL_USAGE_FILE` из окружения или умолчание.
 
@@ -181,24 +185,32 @@ def tool_usage_stats(events: list, inventory: list | None = None, probe: dict | 
         probe: результат `tool_usage_probe`; без него `unfindable` не определяется.
 
     Returns:
-        `{'finds': {'total','zero','followed'}, 'runs': [(модуль, число)], 'failed': [(модуль, число)],
-        'shown': {модуль: число}, 'idle': {диагноз: [модули]}, 'misses': [запрос, …]}` —
+        `{'finds': {'total','zero','weak','followed'}, 'runs': [(модуль, число)],
+        'failed': [(модуль, число)] — падения (rc вне 0/1/2), 'declined': [(модуль, число)] — рабочие
+        отказы (rc 1/2), 'shown': {модуль: число}, 'idle': {диагноз: [модули]}, 'misses': [запрос, …],
+        'weak': [запрос, …] — под запрос инструмента нет или он плохо описан}` —
         `followed`: после поиска в окне запущен один из его верхних результатов; `misses` — запросы
         без находок или без последующего запуска (материал для правки описаний).
     """
-    runs, failed, shown = Counter(), Counter(), Counter()
-    finds = {'total': 0, 'zero': 0, 'followed': 0}
-    misses = []
+    runs, failed, declined, shown = Counter(), Counter(), Counter(), Counter()
+    finds = {'total': 0, 'zero': 0, 'weak': 0, 'followed': 0}
+    misses, weak = [], []
     runs_at = [(e['t'], e.get('name', '')) for e in events if e.get('kind') == 'run']
     for event in events:
         if event.get('kind') == 'run':
             runs[event.get('name', '')] += 1
-            if event.get('rc', 0) != 0:
+            rc = event.get('rc', 0)
+            if rc in TOOL_USAGE_DECLINE_RC:
+                declined[event.get('name', '')] += 1
+            elif rc != 0:
                 failed[event.get('name', '')] += 1
         elif event.get('kind') == 'find':
             hits = list(event.get('hits') or [])
             finds['total'] += 1
             shown.update(hits)
+            if event.get('weak'):
+                finds['weak'] += 1
+                weak.append(event.get('query', ''))
             if not hits:
                 finds['zero'] += 1
                 misses.append(event.get('query', ''))
@@ -219,20 +231,24 @@ def tool_usage_stats(events: list, inventory: list | None = None, probe: dict | 
         else:
             idle['never_surfaced'].append(module)
     return {'finds': finds, 'runs': runs.most_common(), 'failed': failed.most_common(),
-            'shown': dict(shown), 'idle': idle, 'misses': misses}
+            'declined': declined.most_common(), 'shown': dict(shown), 'idle': idle,
+            'misses': misses, 'weak': weak}
 
 
 def tool_usage_format(stats: dict, top: int = 10, total_tools: int = 0) -> str:
     """Сводка словами: самые частые, нетронутые по причинам, исход поисков, запросы без исхода."""
     finds, lines = stats['finds'], []
     rate = f'{100 * finds["followed"] // finds["total"]}%' if finds['total'] else '—'
-    lines.append(f'Поиск: {finds["total"]} запросов, пустых {finds["zero"]}, закончились запуском '
-                 f'найденного {finds["followed"]} ({rate})')
+    lines.append(f'Поиск: {finds["total"]} запросов, слабых {finds.get("weak", 0)} (инструмента нет или он '
+                 f'плохо описан), закончились запуском найденного {finds["followed"]} ({rate})')
     lines.append(f'Запусков: {sum(n for _, n in stats["runs"])}, разных инструментов {len(stats["runs"])}'
                  + (f' из {total_tools}' if total_tools else ''))
     lines += ['', f'Чаще всего ({top}):'] + [f'  {n:>5}  {name}' for name, n in stats['runs'][:top]]
     if stats['failed']:
-        lines += ['', 'Чаще всего падают (rc≠0):'] + [f'  {n:>5}  {name}' for name, n in stats['failed'][:top]]
+        lines += ['', 'Падают (трейсбек или сигнал — дефект):'] + [f'  {n:>5}  {name}' for name, n in stats['failed'][:top]]
+    if stats.get('declined'):
+        lines += ['', 'Отвечают «нет» (rc 1/2 — рабочий отказ, не сбой):'] + [
+            f'  {n:>5}  {name}' for name, n in stats['declined'][:top]]
     notes = {'unfindable': 'не находятся даже по своему описанию — чинить опись/докстринг',
              'shown_not_run': 'поиск показывал, никто не запустил — описание или ненужность',
              'never_surfaced': 'ни запусков, ни показов — редкая задача'}
@@ -240,8 +256,12 @@ def tool_usage_format(stats: dict, top: int = 10, total_tools: int = 0) -> str:
         names = stats['idle'][key]
         if names:
             lines += ['', f'{len(names)} {text}:'] + [f'  {name}' for name in names]
+    if stats.get('weak'):
+        lines += ['', 'Слабые запросы — инструмента нет или описание не теми словами:'] + [
+            f'  «{q}»' for q in list(dict.fromkeys(stats['weak']))[-10:]]
     if stats['misses']:
-        lines += ['', 'Запросы без исхода (последние):'] + [f'  «{q}»' for q in stats['misses'][-10:]]
+        lines += ['', 'Запросы без исхода (последние):'] + [
+            f'  «{q}»' for q in list(dict.fromkeys(stats['misses']))[-10:]]
     return '\n'.join(lines)
 
 

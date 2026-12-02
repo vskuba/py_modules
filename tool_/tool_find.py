@@ -288,8 +288,9 @@ def _log(query: str, found: list[dict]) -> None:
     """Прямой поиск — в журнал статистики `tool_usage` (проект `tool_find`); запись не бросает."""
     from tool_.tool_usage import TOOL_USAGE_HITS, tool_usage_key, tool_usage_log
     keys = list(dict.fromkeys(k for k in (tool_usage_key(f) for f in found) if k))[:TOOL_USAGE_HITS]
+    best = max((f.get('coverage', 0.0) for f in found), default=0.0)
     tool_usage_log('find', 'tool_find', query=query, hits=keys, n=len(found),
-                   repo=Path.cwd().name)
+                   best=round(best, 2), weak=best < TOOL_FIND_WEAK, repo=Path.cwd().name)
 
 
 def tool_find_text(found: list[dict]) -> str:
