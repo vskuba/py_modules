@@ -40,6 +40,7 @@ _IMPORT = re.compile(r'^\s*import\s+([A-Za-z_][\w.]*)', re.M)
 _CD = re.compile(r'(?:^|[;&|(\s])cd\s+([^\s;&|)]+)')
 _SEGMENT = re.compile(r'(?:^|&&|\|\||[;|(\n])\s*((?:\w+=\S*\s+)*)([\w./~-]+)')
 _SCRIPT_IMPORT = re.compile(r'^from\s+([\w.]+)\s+import\s+main', re.M)
+_HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?")
 
 
 def tool_usage_bash_runs(command: str, roots: list) -> list:
@@ -55,7 +56,7 @@ def tool_usage_bash_runs(command: str, roots: list) -> list:
         [{'name': 'web_.web_shot', 'project': 'py_modules', 'via': 'cli'|'import'|'script',
           'func': 'web_shot_capture'?}]
     """
-    text = '\n'.join(line for line in str(command).splitlines() if 'bin/cai' not in line)
+    text = '\n'.join(line for line in _tool_usage_bash_code(str(command)) if 'bin/cai' not in line)
     bases = _tool_usage_bash_bases(roots, _CD.findall(text))
     runs, seen = [], set()
 
@@ -73,7 +74,12 @@ def tool_usage_bash_runs(command: str, roots: list) -> list:
     for module, names in _FROM_IMPORT.findall(text):
         project = _tool_usage_bash_project(module, bases)
         for func in _tool_usage_bash_names(names) if project else ():
-            add(module, project, 'import', func)
+            # `from пакет import модуль` — импортирован сам модуль, а не функция пакета.
+            inner = f'{module}.{func}'
+            if _tool_usage_bash_project(inner, bases):
+                add(inner, project, 'import')
+            else:
+                add(module, project, 'import', func)
     for module in _IMPORT.findall(text):
         project = _tool_usage_bash_project(module, bases)
         if project:
@@ -107,6 +113,28 @@ def tool_usage_bash_log(data: dict, path: str = '') -> int:
         written += tool_usage_log('run', run['project'], path, src='bash',
                                   **({'session': session} if session else {}), **fields)
     return written
+
+
+def _tool_usage_bash_code(command: str) -> list:
+    """Строки команды без тел heredoc, которые не исполняет Python.
+
+    ⚠ `cat > t.py <<'EOF' … from code_.code_import import … EOF` — запись файла, а не запуск:
+    02.12 так в счёт попал «запуск» пакета из теста, который только писали на диск. Тело
+    heredoc остаётся, только если строку с `<<` читает `python`.
+    """
+    out, until, keep = [], '', True
+    for line in command.splitlines():
+        if until:
+            if line.strip() == until:
+                until = ''
+            elif keep:
+                out.append(line)
+            continue
+        out.append(line)
+        marker = _HEREDOC.search(line)
+        if marker:
+            until, keep = marker.group(1), 'python' in line
+    return out
 
 
 def _tool_usage_bash_bases(roots: list, cds: list) -> list:

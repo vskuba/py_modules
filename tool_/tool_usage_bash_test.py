@@ -48,6 +48,18 @@ def test_console_script_from_a_venv_names_its_project(tmp_path, monkeypatch):
     assert [(run['name'], run['project'], run['via']) for run in runs] == [('dsh-board', 'claude-shell', 'script')]
 
 
+def test_heredoc_written_to_a_file_is_not_a_run():
+    """`cat > x.py <<EOF … from code_.code_import import …` — запись файла, а не запуск."""
+    command = "cat > t_test.py <<'EOF'\nfrom code_.code_import import code_import\nEOF\npython -m pytest -q"
+    assert tool_usage_bash_runs(command, [ROOT]) == []
+
+
+def test_from_package_import_module_names_the_module():
+    command = "python3 - <<EOF\nfrom claude_.session import claude_session_switch as switch\nEOF"
+    assert _keys(tool_usage_bash_runs(command, [ROOT])) == [
+        ('claude_.session.claude_session_switch', '', 'import')]
+
+
 def test_same_tool_twice_in_one_command_counts_once():
     command = 'python -m code_.code_import a.py; python -m code_.code_import b.py'
     assert len(tool_usage_bash_runs(command, [ROOT])) == 1
