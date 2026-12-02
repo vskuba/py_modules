@@ -47,7 +47,7 @@ def i18n_text_resolve(value, language: str):
 
 
 def i18n_languages_parse(languages: str) -> list[str]:
-    """'ru, en' -> ['ru', 'en']; пустая строка -> ['ru']."""
+    """Разобрать список языков из строки через запятую: `'ru, en'` → `['ru', 'en']`, пусто → `['ru']`."""
     result = [x.strip().lower() for x in str(languages or '').split(',') if x.strip()]
     return result or ['ru']
 

@@ -106,7 +106,7 @@ def browser_http_close(sid: str) -> None:
 
 def browser_http_goto(sid: str, url: str, wait_until: str = 'load',
                       timeout_ms: int = 60000) -> dict:
-    """Открыть адрес в сессии; `wait_until` — `domcontentloaded` для медленных.
+    """Открыть страницу по URL в браузере HTTP-сервиса; `wait_until` — `domcontentloaded` для медленных.
 
     Для страниц с тяжёлым JS `load` может не наступить никогда (счётчики,
     аналитика держат соединение) — тогда `domcontentloaded` и признак в `wait`.

@@ -139,3 +139,11 @@ def test_direct_tool_find_cli_logs_find(tmp_path, monkeypatch):
     tf.main()
     event = tool_usage_load(str(tmp_path / 'u.jsonl'))[0]
     assert event['project'] == 'tool_find' and event['query'] == 'покрасить забор' and event['hits'] == ['z_.z_job']
+
+
+def test_catalog_probe_skips_cli_main(tmp_path):
+    from tool_.tool_usage import tool_usage_catalog_probe
+    ns = tmp_path / 'z_'
+    ns.mkdir()
+    (ns / 'z_job.py').write_text('def main():\n    """CLI: запуск покраски."""\n')
+    assert tool_usage_catalog_probe(str(tmp_path)) == {}

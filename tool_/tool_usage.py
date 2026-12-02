@@ -57,7 +57,9 @@ def tool_usage_catalog_probe(root=None, limit: int = TOOL_USAGE_PROBE_LIMIT) -> 
     """
     Проба находимости функций общего слоя: каждую публичную функцию ищут первой строкой её докстринга.
 
-    Тесты, приватные функции и функции без описания не участвуют. Около 0.15 с на функцию —
+    Тесты, приватные функции, функции без описания, `main` и сам `tool_find` (он исключает себя
+    из выдачи намеренно) не участвуют. Ранг 0 у низкоуровневой функции за фасадом (`dsh_session_*`
+    за `dsh_board_*`) — обычно правильная выдача, а не дефект: смотри, кто стоит сверху. Около 0.15 с на функцию —
     полторы тысячи функций это минуты; запросы пробы в журнал не пишутся.
 
     Args:
@@ -67,12 +69,14 @@ def tool_usage_catalog_probe(root=None, limit: int = TOOL_USAGE_PROBE_LIMIT) -> 
         `{'package.module:function': ранг | 0}`.
     """
     from tool_.tool_catalog import TOOL_CATALOG_ROOT, tool_catalog
-    from tool_.tool_find import tool_find
+    from tool_.tool_find import TOOL_FIND_SELF, tool_find
     base = root or TOOL_CATALOG_ROOT
     inventory = [{'module': f'{r["where"][:-3].replace("/", ".")}:{r["name"]}', 'summary': r.get('summary', '')}
                  for r in tool_catalog(base)
                  if r.get('kind') == 'func' and r.get('summary') and not r['name'].startswith(('_', 'test_'))
-                 and not r['where'].endswith('_test.py')]
+                 and not r['where'].endswith('_test.py')
+                 # `main` — вход CLI, не инструмент; сам поиск себя из выдачи исключает намеренно
+                 and r['name'] != 'main' and r['where'] != TOOL_FIND_SELF]
     return tool_usage_probe(inventory, lambda q, n: tool_find(q, limit=n, root=base, roots=[]),
                             limit, key=tool_usage_func_key)
 
