@@ -57,11 +57,11 @@ def code_map_render_data(model: dict) -> str:
         node = ids.get('k', key)
         lines.append(f'  {node}{_code_map_render_shape(_clean(key), "read")}')
         for writer in OrderedDict.fromkeys(ref['scenario'] for ref in refs['write']):
-            lines.append(f'  {ids.get("w", writer)}["▶ {_clean(labels.get(writer, writer))}"] --> {node}')
+            lines.append(f'  {ids.get("w", writer)}["▶\u00a0{_clean(labels.get(writer, writer))}"] --> {node}')
         for reader in OrderedDict.fromkeys(ref['scenario'] for ref in refs['read']):
             arrow = '-. "без проверки" .->' if not all(r['safe'] for r in refs['read'] if r['scenario'] == reader) \
                 else '-.->'
-            lines.append(f'  {node} {arrow} {ids.get("r", reader)}["▶ {_clean(labels.get(reader, reader))}"]')
+            lines.append(f'  {node} {arrow} {ids.get("r", reader)}["▶\u00a0{_clean(labels.get(reader, reader))}"]')
     return '\n'.join(lines) + '\n' + _CLASSES
 
 
@@ -76,7 +76,7 @@ def code_map_render_overview(model: dict, findings: list) -> str:
     for scenario in model['scenarios']:
         node = ids.get('s', scenario['id'])
         level = worst.get(scenario['label'])
-        lines.append(f'  {node}["▶ {_clean(scenario["label"])}"]' + (f':::{level}' if level else ''))
+        lines.append(f'  {node}["▶\u00a0{_clean(scenario["label"])}"]' + (f':::{level}' if level else ''))
         targets = Counter()
         for step in scenario['steps']:
             if step['kind'] == 'external':
@@ -93,7 +93,7 @@ def code_map_render_overview(model: dict, findings: list) -> str:
 def code_map_render_flow(scenario: dict, findings: list, shared: dict) -> str:
     """Лента одного сценария: вход, данные, чужая система; условия — `opt`, находки — красным."""
     marked = {(item['file'], item['line']): item for item in findings}
-    lines = ['sequenceDiagram', f'  participant S as ▶ {_clean(scenario["label"], 40)}',
+    lines = ['sequenceDiagram', f'  participant S as ▶\u00a0{_clean(scenario["label"], 40)}',
              '  participant D as Данные и хранилище', '  participant X as Чужая система']
     opened, last, count = [], None, 0
     for step in scenario['steps']:
@@ -154,7 +154,7 @@ def code_map_render_file(model: dict, path: str, root: str = '') -> str:
         rows = [steps[start:start + CODE_MAP_RENDER_ROW] for start in range(0, len(steps), CODE_MAP_RENDER_ROW)] or [[]]
         for number, row in enumerate(rows):
             lane = ids.get('lane', f'{func["id"]}#{number}')
-            title = f'{"▶" if func["entry"] else "ƒ"} {_clean(func["name"])}()' if not number else '…'
+            title = f'{"▶" if func["entry"] else "ƒ"}\u00a0{_clean(func["name"])}()' if not number else '…'
             lines += [f'  subgraph {lane}["{title}"]', '    direction LR']
             chain = []
             for text, kind, cond in row:
@@ -230,7 +230,7 @@ def code_map_render_dir(model: dict, prefix: str, findings: list, root: str = ''
         for rel in shown:
             entry = any(func['entry'] for func in files[rel])
             level = worst.get(rel) or ('entry' if entry else '')
-            lines.append(f'    {ids.get("file", rel)}["{"▶ " if entry else ""}▤ {_clean(Path(rel).name)}"]'
+            lines.append(f'    {ids.get("file", rel)}["{"▶\u00a0" if entry else ""}▤\u00a0{_clean(Path(rel).name)}"]'
                          + (f':::{level}' if level else ''))
         if quiet:
             names = ', '.join(Path(rel).stem for rel in quiet[:4]) + (f' +{len(quiet) - 4}' if len(quiet) > 4 else '')
@@ -269,8 +269,8 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
     rows = ''.join(
         f'<tr><td><span class="pill {item["level"]}">{_LEVEL[item["level"]]}</span></td>'
         f'<td>{html.escape(item["text"])}</td>'
-        f'<td>{code_map_render_tree_icon("entry") if item["scenario"] else ""}{html.escape(item["scenario"])}</td>'
-        f'<td class="mono">{code_map_render_tree_icon("file")}{html.escape(_rel(item["file"], root))}:{item["line"]}</td></tr>'
+        f'<td>{_with_icon("entry", item["scenario"]) if item["scenario"] else ""}</td>'
+        f'<td class="mono">{_with_icon("file", _rel(item["file"], root) + ":" + str(item["line"]))}</td></tr>'
         for item in findings)
     tree, data = '', ''
     if facts:
@@ -283,7 +283,7 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
         tree = code_map_render_tree_html(index, Path(root).name if root else 'код') + code_map_render_tree_legend()
         data = ('<script type="application/json" id="code-map-data">'
                 + json.dumps(index, ensure_ascii=False).replace('</', '<\\/') + '</script>')
-    body = _BODY.format(title=html.escape(title), count=len(model['scenarios']), found=len(findings),
+    body = _BODY.format(
                         rows=rows or '<tr><td colspan="4">находок нет</td></tr>', sections=sections, tree=tree,
                         data=data)
     style = '<style>' + _STYLE + CODE_MAP_RENDER_TREE_CSS + '</style>'
@@ -397,6 +397,11 @@ class _Ids:
         return self.ids.setdefault((prefix, key), f'{prefix}{len(self.ids)}')
 
 
+def _with_icon(icon: str, text: str) -> str:
+    """Иконка и текст одним блоком: длинное имя переносится рядом с иконкой, а не под неё."""
+    return f'<span class="with-ico">{code_map_render_tree_icon(icon)}<span>{html.escape(text)}</span></span>'
+
+
 def _clean(text: str, limit: int = 80) -> str:
     text = re.sub(r'[\"#;<>{}|`]', "'", str(text)).replace('->', '→').replace('=>', '⇒')
     text = ' '.join(text.split())
@@ -437,12 +442,12 @@ td, th { text-align:left; padding:8px; border-bottom:1px solid var(--line); vert
 .pill { font:600 12px/1 ui-monospace, monospace; padding:4px 7px; border-radius:4px; }
 .pill.crit { background:var(--crit-bg); color:var(--crit); } .pill.warn { background:var(--warn-bg); color:var(--warn); }
 .pill.minor { background:var(--minor-bg); color:var(--minor); }
+td .ico, .sub .ico { margin-right:5px; vertical-align:-3px; }
+.with-ico { display:inline-flex; align-items:flex-start; gap:5px; }
+.with-ico > .ico { margin:2px 0 0; flex:none; } .with-ico > span { overflow-wrap:anywhere; }
 @media (prefers-reduced-motion: reduce) { section { transition:none; } }
 '''
 _BODY = '''<div class="layout">{tree}<main>
-<header><h1>{title}</h1><p class="sub">Сценариев: {count}, находок: {found}. Схема построена по коду
-(<code>code_.map.code_map</code>): каждая стрелка — строка кода, функции свёрнуты в действия.
-Слева — файлы: клик показывает, что файл делает и через какие сценарии проходит.</p></header>
 <section id="file-card" hidden></section>
 <section><h2>Находки</h2><div class="dia"><table><thead><tr><th>Уровень</th><th>Что</th><th>Сценарий</th>
 <th>Где</th></tr></thead><tbody>{rows}</tbody></table></div></section>
