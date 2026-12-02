@@ -269,6 +269,7 @@ def main() -> None:
     print(_roots_line(_roots(ns.root)[0]))  # что реально ищем — слепоту видно сразу
     found = tool_find(query, limit=ns.limit, roots=ns.root, tests=ns.tests)
     best = max((f['coverage'] for f in found), default=0.0)
+    _log(query, found)
 
     if found:
         print()
@@ -281,6 +282,14 @@ def main() -> None:
         print('  Возьмите namespace или тему с карты ниже и спросите ещё раз'
               ' теми словами, которыми описан модуль.\n')
         print(tool_find_map_text(tool_find_map(roots=ns.root, warn=False)))
+
+
+def _log(query: str, found: list[dict]) -> None:
+    """Прямой поиск — в журнал статистики `tool_usage` (проект `tool_find`); запись не бросает."""
+    from tool_.tool_usage import TOOL_USAGE_HITS, tool_usage_key, tool_usage_log
+    keys = list(dict.fromkeys(k for k in (tool_usage_key(f) for f in found) if k))[:TOOL_USAGE_HITS]
+    tool_usage_log('find', 'tool_find', query=query, hits=keys, n=len(found),
+                   repo=Path.cwd().name)
 
 
 def tool_find_text(found: list[dict]) -> str:

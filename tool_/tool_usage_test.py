@@ -107,3 +107,35 @@ def test_probe_leaves_no_journal_and_restores_switch(tmp_path, monkeypatch):
 def test_probe_dedupes_repeated_module_hits():
     hits = [{'module': 'b_.b_y'}, {'module': 'b_.b_y'}, {'module': 'a_.a_x'}]
     assert tool_usage_probe(INV[:1], lambda q, n: hits, limit=2) == {'a_.a_x': 2}
+
+
+def test_func_key_and_probe_by_function():
+    from tool_.tool_usage import tool_usage_func_key
+    assert tool_usage_func_key({'where': 'a_/a_x.py', 'name': 'a_x_run'}) == 'a_.a_x:a_x_run'
+    assert tool_usage_func_key({'where': 'docs/a.md', 'name': 'x'}) == ''
+    inv = [{'module': 'a_.a_x:a_x_run', 'summary': 'бег'}, {'module': 'a_.a_x:a_x_stop', 'summary': 'стоп'}]
+    hits = [{'where': 'a_/a_x.py', 'name': 'a_x_run'}]
+    assert tool_usage_probe(inv, lambda q, n: hits, key=tool_usage_func_key) == {'a_.a_x:a_x_run': 1, 'a_.a_x:a_x_stop': 0}
+
+
+def test_catalog_probe_skips_private_tests_and_empty(tmp_path):
+    from tool_.tool_usage import tool_usage_catalog_probe
+    ns = tmp_path / 'z_'
+    ns.mkdir()
+    (ns / 'z_job.py').write_text('def z_job_paint_fence():\n    """Покрасить забор зелёной краской."""\n\n'
+                                 'def _hidden():\n    """Скрытое."""\n\ndef z_job_bare():\n    pass\n')
+    (ns / 'z_job_test.py').write_text('def test_x():\n    """Тест."""\n')
+    assert tool_usage_catalog_probe(str(tmp_path)) == {'z_.z_job:z_job_paint_fence': 1}
+
+
+def test_direct_tool_find_cli_logs_find(tmp_path, monkeypatch):
+    import sys
+    import tool_.tool_find as tf
+    monkeypatch.setenv('TOOL_USAGE_FILE', str(tmp_path / 'u.jsonl'))
+    monkeypatch.setattr(sys, 'argv', ['tool_find', 'покрасить', 'забор'])
+    monkeypatch.setattr(tf, 'tool_find', lambda *a, **k: [{'where': 'z_/z_job.py', 'name': 'z', 'coverage': 1.0,
+                                                           'score': 1, 'weight': 1, 'kind': 'func', 'summary': 's'}])
+    monkeypatch.setattr(tf, 'tool_find_text', lambda found: '')
+    tf.main()
+    event = tool_usage_load(str(tmp_path / 'u.jsonl'))[0]
+    assert event['project'] == 'tool_find' and event['query'] == 'покрасить забор' and event['hits'] == ['z_.z_job']

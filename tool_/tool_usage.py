@@ -17,6 +17,8 @@
 обёртка проекта (`bin/cai`).
 
     python -m tool_.tool_usage --days 30 --project cai          # сводка из журнала
+    python -m tool_.tool_usage --project tool_find               # поиски прямым `tool_find`
+    python -m tool_.tool_usage --probe-catalog                   # находимость функций общего слоя
 """
 import argparse
 import json
@@ -43,6 +45,36 @@ def tool_usage_key(hit: dict) -> str:
     if not where.endswith('.py'):
         return ''
     return where[:-3].replace('/', '.')
+
+
+def tool_usage_func_key(hit: dict) -> str:
+    """Ключ функции из находки: `package.module:function`; пусто — находка не про функцию модуля."""
+    module = tool_usage_key(hit)
+    return f'{module}:{hit.get("name")}' if module and hit.get('name') else ''
+
+
+def tool_usage_catalog_probe(root=None, limit: int = TOOL_USAGE_PROBE_LIMIT) -> dict:
+    """
+    Проба находимости функций общего слоя: каждую публичную функцию ищут первой строкой её докстринга.
+
+    Тесты, приватные функции и функции без описания не участвуют. Около 0.15 с на функцию —
+    полторы тысячи функций это минуты; запросы пробы в журнал не пишутся.
+
+    Args:
+        root: корень описи; пусто — сам `py_modules`.
+
+    Returns:
+        `{'package.module:function': ранг | 0}`.
+    """
+    from tool_.tool_catalog import TOOL_CATALOG_ROOT, tool_catalog
+    from tool_.tool_find import tool_find
+    base = root or TOOL_CATALOG_ROOT
+    inventory = [{'module': f'{r["where"][:-3].replace("/", ".")}:{r["name"]}', 'summary': r.get('summary', '')}
+                 for r in tool_catalog(base)
+                 if r.get('kind') == 'func' and r.get('summary') and not r['name'].startswith(('_', 'test_'))
+                 and not r['where'].endswith('_test.py')]
+    return tool_usage_probe(inventory, lambda q, n: tool_find(q, limit=n, root=base, roots=[]),
+                            limit, key=tool_usage_func_key)
 
 
 def tool_usage_log(kind: str, project: str, path: str = '', **fields) -> bool:
@@ -93,7 +125,7 @@ def tool_usage_load(path: str = '', days: int = 0, project: str = '') -> list:
     return sorted(events, key=lambda e: e.get('t', 0))
 
 
-def tool_usage_probe(inventory: list, search, limit: int = TOOL_USAGE_PROBE_LIMIT) -> dict:
+def tool_usage_probe(inventory: list, search, limit: int = TOOL_USAGE_PROBE_LIMIT, key=None) -> dict:
     """
     Находится ли каждый инструмент по собственному описанию: дефект поиска, а не редкость.
 
@@ -101,6 +133,8 @@ def tool_usage_probe(inventory: list, search, limit: int = TOOL_USAGE_PROBE_LIMI
         inventory: `[{'module': 'pkg.mod', 'summary': '…'}]` — что проект умеет.
         search: `search(query, limit) -> [hit]` — поиск проекта (`ToolFindProject.search`).
         limit: сколько верхних находок считается «нашёлся».
+        key: находка → ключ, сравниваемый с `module` описи; пусто — `tool_usage_key` (модуль).
+            Для пробы по функциям — `tool_usage_func_key`.
 
     Returns:
         `{module: ранг (с 1) | 0}` — 0: в верхних `limit` его нет. Инструмент без описания
@@ -113,7 +147,7 @@ def tool_usage_probe(inventory: list, search, limit: int = TOOL_USAGE_PROBE_LIMI
             summary = str(tool.get('summary') or '').strip()
             rank = 0
             if summary:
-                keys = _tool_usage_unique(tool_usage_key(hit) for hit in search(summary, limit))[:limit]
+                keys = _tool_usage_unique((key or tool_usage_key)(hit) for hit in search(summary, limit))[:limit]
                 rank = keys.index(tool['module']) + 1 if tool['module'] in keys else 0
             ranks[tool['module']] = rank
     finally:
@@ -210,7 +244,17 @@ def _main(argv=None) -> int:
     ap.add_argument('--project', default='', help='чей журнал (cai)')
     ap.add_argument('--file', default='')
     ap.add_argument('--top', type=int, default=10)
+    ap.add_argument('--probe-catalog', action='store_true',
+                    help='проба находимости всех функций общего слоя (минуты)')
     a = ap.parse_args(argv)
+    if a.probe_catalog:
+        ranks = tool_usage_catalog_probe()
+        lost = sorted(name for name, rank in ranks.items() if rank == 0)
+        spread = Counter(ranks.values())
+        print(f'функций: {len(ranks)}; первыми: {spread[1]}; в верхних {TOOL_USAGE_PROBE_LIMIT}: '
+              f'{len(ranks) - len(lost)}; не находятся по своему описанию: {len(lost)}')
+        print('\n'.join(f'  {name}' for name in lost))
+        return 1 if lost else 0
     events = tool_usage_load(a.file, a.days, a.project)
     print(tool_usage_format(tool_usage_stats(events), a.top) if events else 'журнал пуст')
     return 0
