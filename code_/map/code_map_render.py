@@ -427,10 +427,10 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
         facts: факты разбора (`funcs`, `paths`) — для дерева файлов; без них дерева нет.
     """
     shared = model.get('keys') or {}
+    # Обзор «сценарии и чужие системы» на страницу не идёт (убран по просьбе 02.12 — повторяет
+    # вкладки); он остаётся файлом `overview.mmd`.
     blocks = [('Передача данных между сценариями', 'Слева — кто пишет, в центре — данные, справа — кто читает.',
-               code_map_render_data(model)),
-              ('Сценарии и чужие системы', 'Каждый вход и то, с чем он говорит. Цвет — худшая находка.',
-               code_map_render_overview(model, findings))]
+               code_map_render_data(model))]
     sections = ''.join(
         f'<section><h2>{html.escape(head)}</h2><p class="sub">{html.escape(sub)}</p>'
         f'<div class="dia"><pre class="mermaid">{html.escape(text)}</pre></div></section>'
