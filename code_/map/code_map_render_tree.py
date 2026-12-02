@@ -89,8 +89,12 @@ def code_map_render_tree_index(model: dict, findings: list, funcs: list, files: 
     entries = {scenario['id'] for scenario in model['scenarios']}
     cards = {_rel(path, root): {'funcs': [], 'steps': [], 'findings': [], 'scenarios': [], 'worst': ''}
              for path in files}
+    # Функции без логики (конструкторы, пустые геттеры) — ни в дереве, ни в списках: место без смысла.
+    busy = {func['id'] for func in model.get('funcs') or [] if func['acts']} | entries
     for func in funcs:
         card = cards.setdefault(_rel(func['file'], root), _blank())
+        if func['id'] not in busy:
+            continue
         card['funcs'].append({'name': func['name'], 'cls': func['cls'], 'line': func['line'],
                               'entry': func['id'] in entries})
     for index, scenario in enumerate(model['scenarios']):
@@ -299,7 +303,6 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .pick:hover, .pick:focus-visible { background:var(--hover); outline:none; } .pick.on { background:var(--sel); }
 .pick.in { padding-left:20px; } .pick small { color:var(--muted); }
 .pick .ico { margin-top:2px; } .mv-left .grp { display:flex; gap:6px; align-items:center; padding:6px 6px 2px; font-weight:600; font-size:13px; }
-.mv-left .idle { padding:6px; font-size:12px; color:var(--muted); }
 .mv-grid.no-left { grid-template-columns:minmax(0, 1fr) minmax(220px, 300px); }
 .mv-mid { min-width:0; } .mv-mid .logic { margin-top:0; }
 @media (max-width: 1100px) { .mv-grid { grid-template-columns:1fr; } .mv-right { position:static; } }
@@ -490,8 +493,6 @@ CODE_MAP_RENDER_TREE_JS = '''
       rows.push('<li><button type="button" class="pick' + (id === state.fn ? ' on' : '') + (f.cls ? ' in' : '') +
         '" data-fn="' + esc(id) + '">' + ico(f.entry ? 'entry' : 'function') + '<span>' + esc(f.name) + '()</span></button></li>');
     });
-    var idle = it.funcs.filter(function (f) { return !fns.some(function (id) { return data.flows[id].line === f.line; }); });
-    if (idle.length) { rows.push('<li class="idle">без действий: ' + esc(idle.map(function (f) { return f.name + '()'; }).join(', ')) + '</li>'); }
     return '<h3>' + (cls ? 'Класс и функции' : 'Функции') + '</h3><ul>' + rows.join('') + '</ul>';
   }
   // Средняя колонка: схема по вкладке и выбранному в левом списке.

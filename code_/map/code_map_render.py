@@ -173,7 +173,6 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
         return ''
     by_id = {func['id']: func for func in model.get('funcs') or []}
     busy = sorted((func for func in funcs if func['acts']), key=lambda func: (not func['entry'], func['line']))
-    idle = [func['name'] for func in funcs if not func['acts']]
     ids, lines, styles, previous = _Ids(), [_COMPACT, 'flowchart TB'], [], ''
     for func in busy:
         plain = (model.get('plain') or {}).get('funcs', {}).get(func['id'])
@@ -205,12 +204,7 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
             if previous:
                 lines.append(f'  {previous} ~~~ {lane}')
             previous = lane
-    if idle:
-        names = ', '.join(f'{name}()' for name in idle[:8]) + (f' +{len(idle) - 8}' if len(idle) > 8 else '')
-        lines.append(f'  idle["без действий: {_clean(names, 160)}"]:::other')
-        meta['idle'] = _meta('функции без действий', 'function', path, 0, [f'{name}()' for name in idle])
-        if previous:
-            lines.append(f'  {previous} ~~~ idle')
+    # Функции без логики (конструкторы, пустые геттеры) не рисуются: занимают место, смысла нет.
     return '\n'.join(lines + styles) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 
