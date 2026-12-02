@@ -675,7 +675,7 @@ def _jira_main():
                 for k, qa in planned:
                     made = jira_api_prod_pushed(k, mention=qa, env=env)
                     print(f"{made['key']} · комментарий {made['comment']['id']}: "
-                          f"{env['url']}/browse/{made['key']}")
+                          f"{env['url']}/browse/{made['key']}?focusedCommentId={made['comment']['id']}")
         elif args.cmd == 'myself':
             me = jira_api_request('GET', 'rest/api/3/myself', env=env)
             print(f"{me['displayName']} · {me['emailAddress']} · {me['accountId']}")
