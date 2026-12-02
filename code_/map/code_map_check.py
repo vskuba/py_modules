@@ -11,8 +11,10 @@
 
 ⚠ `unsafe` — только для входа: свои словари программа читает по ключу законно, и на
 `py_modules` проверка без этого фильтра дала 71 шум из 71 (02.12). Вход узнаётся по имени
-переменной (`CODE_MAP_CHECK_INPUT`); ключ, уже проверенный в этом сценарии (защищённое
-чтение, условие с ним), дальше читается спокойно.
+переменной (`CODE_MAP_CHECK_INPUT`), разметку ставит модель (`step['input']`); ключ, уже
+проверенный в этом сценарии (защищённое чтение, условие с ним), дальше читается спокойно.
+⚠ Ключ — пара (семейство, имя), как в модели: `threeD` запроса не проверяется условием на
+`threeD` ответа. Ключ, переданный другому сценарию (`step['shared']`), — уже не вход.
 ⚠ `escape` — мелочь, а не риск: у библиотеки бросок — договор с вызывающим. Важен он там,
 где вызывающий каркас превращает любое исключение в исход (платёж FAILED) — это видно на ленте.
 
@@ -43,7 +45,6 @@ def code_map_check(model: dict) -> list:
             found.append({'kind': kind, 'level': level, 'scenario': scenario, 'text': text,
                           'file': file, 'line': line})
 
-    shared = model.get('keys') or {}
     for scenario in model['scenarios']:
         label = scenario['label']
         checked, escapes = set(), []
@@ -53,10 +54,13 @@ def code_map_check(model: dict) -> list:
                     step['file'], step['line'])
             elif step['kind'] == 'throw' and not step['caught']:
                 escapes.append(step)
-            elif step['kind'] == 'key' and step['op'] == 'read' and step['label'] not in shared:
+            elif step['kind'] == 'key' and step['op'] == 'read' and not step['shared']:
+                # Ключ — пара (семейство, имя): `threeD` запроса и `threeD` ответа проверкой
+                # одного не проверяются, и «передан другому сценарию» по одному имени не узнать.
+                pair = (step['family'], step['label'])
                 if step['safe'] or any(f"'{step['label']}'" in cond for cond in step['conds']):
-                    checked.add(step['label'])
-                elif step['label'] not in checked and CODE_MAP_CHECK_INPUT.search(step.get('family') or ''):
+                    checked.add(pair)
+                elif pair not in checked and step['input']:
                     add('unsafe', 'minor', label, f"ключ «{step['label']}» входных данных читается без проверки наличия",
                         step['file'], step['line'])
         if escapes:
