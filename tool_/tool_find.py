@@ -262,7 +262,7 @@ def main() -> None:
     ns = ap.parse_args()
 
     if ns.map or not ns.query:
-        _map_print(tool_find_map(roots=ns.root))
+        print(tool_find_map_text(tool_find_map(roots=ns.root)))
         return
 
     query = ' '.join(ns.query)
@@ -271,7 +271,8 @@ def main() -> None:
     best = max((f['coverage'] for f in found), default=0.0)
 
     if found:
-        _found_print(found)
+        print()
+        print(tool_find_text(found))
 
     if best < TOOL_FIND_WEAK:
         print(f'\n⚠ Запрос «{query}» покрыт слабо'
@@ -279,7 +280,68 @@ def main() -> None:
               ' слова совпали обрывками, а не целиком.')
         print('  Возьмите namespace или тему с карты ниже и спросите ещё раз'
               ' теми словами, которыми описан модуль.\n')
-        _map_print(tool_find_map(roots=ns.root, warn=False))
+        print(tool_find_map_text(tool_find_map(roots=ns.root, warn=False)))
+
+
+def tool_find_text(found: list[dict]) -> str:
+    """Выдача одним ранжированным списком — тем же текстом, которым её печатает CLI.
+
+    Args:
+        found: находки `tool_find()`; пустой список — пустая строка.
+
+    Returns:
+        str: блок без ведущей пустой строки: попадание, при необходимости строка
+        запуска и опись. Текст, а не печать, потому что проектный поиск
+        (`tool_find_project`) ставит поверх делегированного вывода свои находки и
+        отдаёт выдачу целиком — печатающую половину общего слоя он повторяет, а не
+        переписывает.
+
+    ⚠ Функции и темы намеренно в одном списке: раздел ломает порядок, и тема,
+    покрывшая запрос на 95%, оказывается ниже функций с 33%.
+    """
+    lines = []
+
+    for item in found:
+        if item['kind'] == 'func':
+            head = f"🔧 {item['where']}:{item['name']}"
+            head += '  [CLI]' if item['cli'] else ''
+        else:
+            head = f"📄 {item['where']}"
+
+        head += f"  [{item['root']}]" if 'root' in item else ''
+
+        lines.append(f"  {head}  (вес {item['weight']:.1f})")
+        if item.get('run'):
+            lines.append(f"      запуск: {item['run']}")
+        if item['summary']:
+            lines.append(f"      {item['summary']}")
+
+    return '\n'.join(lines)
+
+
+def tool_find_map_text(chart: dict) -> str:
+    """Карта тем же текстом, что печатает CLI: namespace по каждому корню и темы."""
+    parts = chart.get('roots') or [{'tag': '', 'namespaces': chart.get('namespaces', [])}]
+    multi = len(parts) > 1
+
+    lines = []
+
+    for part in parts:
+        title = '📦 NAMESPACE (функций / из них модулей с CLI)'
+        lines.append(f'{title} — [{part["tag"]}]' if multi else title)
+        for space, total, cli in part['namespaces']:
+            lines.append(f'  {space:<22} {total:>3} / {cli}')
+        if multi:
+            lines.append('')
+
+    if not multi:
+        lines.append('')  # пустая строка перед темами — раньше её носил префикс '\n'
+
+    lines.append('📄 ТЕМЫ')
+    for name, about in chart['topics']:
+        lines.append(f'  {name:<22} {about[:96]}')
+
+    return '\n'.join(lines)
 
 
 def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
@@ -576,49 +638,6 @@ def _kinship(want: str, token: str, stem_token: str = '') -> float:
             best = max(best, TOOL_FIND_FRAGMENT)
 
     return best
-
-
-def _found_print(found: list[dict]) -> None:
-    """Печать выдачи одним ранжированным списком.
-
-    Функции и темы намеренно не разведены по разделам: раздел ломает порядок, и
-    тема, покрывшая запрос на 95%, оказывается под функциями с 33%.
-    """
-    print()
-    for item in found:
-        if item['kind'] == 'func':
-            head = f"🔧 {item['where']}:{item['name']}"
-            head += '  [CLI]' if item['cli'] else ''
-        else:
-            head = f"📄 {item['where']}"
-
-        head += f"  [{item['root']}]" if 'root' in item else ''
-
-        # В скобках — `weight`, тот самый ключ порядка: «67% третьей после 64%»
-        # агент читает как сломанную сортировку, а это лишь разные множители.
-        print(f"  {head}  (вес {item['weight']:.1f})")
-        if item.get('run'):
-            print(f"      запуск: {item['run']}")
-        if item['summary']:
-            print(f"      {item['summary']}")
-
-
-def _map_print(chart: dict) -> None:
-    """Печать карты: namespace со счётчиком (по каждому корню) и темы одной строкой."""
-    parts = chart.get('roots') or [{'tag': '', 'namespaces': chart.get('namespaces', [])}]
-    multi = len(parts) > 1
-
-    for part in parts:
-        title = '📦 NAMESPACE (функций / из них модулей с CLI)'
-        print(f'{title} — [{part["tag"]}]' if multi else title)
-        for space, total, cli in part['namespaces']:
-            print(f'  {space:<22} {total:>3} / {cli}')
-        if multi:
-            print()
-
-    print('📄 ТЕМЫ' if multi else '\n📄 ТЕМЫ')
-    for name, about in chart['topics']:
-        print(f'  {name:<22} {about[:96]}')
 
 
 if __name__ == '__main__':
