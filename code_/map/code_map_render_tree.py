@@ -483,10 +483,6 @@ CODE_MAP_RENDER_TREE_JS = '''
     }
     if (state.type === 'dir') { return ''; }
     var fns = it.fns, rows = [], cls = null;
-    if (state.tab !== 'flow') {
-      rows.push('<li><button type="button" class="pick' + (!state.fn ? ' on' : '') + '" data-fn="">' + ico('file') +
-        '<span>все функции</span></button></li>');
-    }
     fns.forEach(function (id) {
       var f = data.flows[id];
       if (f.cls && f.cls !== cls) { cls = f.cls; rows.push('<li class="grp">' + ico('class') + '<span>' + esc(cls) + '</span></li>'); }
@@ -501,8 +497,9 @@ CODE_MAP_RENDER_TREE_JS = '''
     if (tab === 'sequence') {
       return {item: state.sc === null ? null : data.seqs[state.sc], empty: 'через выбранное не проходит ни один сценарий'};
     }
+    // У файла всегда выбрана функция с логикой (кнопки «все функции» нет): по умолчанию — первая.
+    if (state.type === 'file' && (!state.fn || it.fns.indexOf(state.fn) < 0)) { state.fn = it.fns[0] || null; }
     if (state.type === 'file' && tab === 'flow') {
-      if (!state.fn || it.fns.indexOf(state.fn) < 0) { state.fn = it.fns[0] || null; }
       return {item: state.fn ? data.flows[state.fn] : null, empty: 'в файле нет функций с шагами'};
     }
     if (state.type === 'file' && tab === 'content' && state.fn && data.flows[state.fn]) {
