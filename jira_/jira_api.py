@@ -36,10 +36,13 @@ Jira Cloud REST v3: задача по ключу, поиск по JQL, комм�
 * `jira_api_key` — ключ из «TIER-1635», ветки `fix/TIER-1635-x`, ссылки.
 * `jira_api_request` — запрос с выбором прямого адреса или шлюза.
 * `jira_api_issue` / `jira_api_issue_text` — задача сырым JSON / читаемым текстом.
+* `jira_api_issue_qa` — QA задачи для упоминания при выкладке: автор последнего перевода
+  в «QA Verified», иначе репортёр (если не владелец токена).
 * `jira_api_issue_move` / `jira_api_issue_transitions` — перевод задачи в соседний
   статус по имени; имена, доступные прямо сейчас, — вторым вызовом.
 * `jira_api_search` — JQL, свежие сверху.
 * `jira_api_comment` — добавить комментарий (⚠ публикация от имени владельца токена).
+* `jira_api_prod_pushed` — «@QA I pushed to Prod»: командный обряд выкладки (⚠ публикация).
 * `jira_api_attach` — приложить файлы к задаче (⚠ тоже публикация).
 * `jira_api_comment_update` / `jira_api_attachments_media` — правка комментария с картинками задачи.
 * `jira_api_media_id` — media-uuid вложения для картинки в комментарии (только из 303 `Location`).
@@ -53,6 +56,8 @@ CLI:
     python -m jira_.jira_api comment TIER3-1637 'Текст'      # или '-' — текст из stdin
     python -m jira_.jira_api comment TIER3-1637 - --attach a.png b.png   # `!a.png!` в тексте — картинка
     python -m jira_.jira_api comment TIER3-1637 - --edit 256359 --attach c.png  # правка, старые картинки — по имени
+    python -m jira_.jira_api prod-pushed CAS-2193 CAS-2197   # «@QA I pushed to Prod» по всем задачам релиза
+    python -m jira_.jira_api prod-pushed CAS-2193 --dry      # кого упомянет и что опубликует, не публикуя
     python -m jira_.jira_api myself                          # проверка доступа
 
 `--root` — каталог проекта с `.env.local` (по умолчанию текущий).
@@ -71,6 +76,8 @@ from config.config import config_env
 
 ISSUE_FIELDS = ['summary', 'status', 'assignee', 'reporter', 'priority', 'issuetype',
                 'created', 'updated', 'description', 'comment', 'labels', 'parent']
+QA_VERIFIED_STATUS = 'QA Verified'
+PROD_PUSHED_TEXT = ' I pushed to Prod'  # командное тело после mention; сверено на CAS-2159, CAS-2193, CAS-2197, TIER3-1606
 _GATEWAY_CACHE: dict = {}
 
 
@@ -179,6 +186,31 @@ def jira_api_issue_text(issue: dict, base_url: str = '') -> str:
     return '\n'.join(lines)
 
 
+def jira_api_issue_qa(key: str, env: dict | None = None) -> dict | None:
+    """Кого упоминать при выкладке в Прод — `{accountId, displayName}` или None: автор
+    последнего перевода задачи в «QA Verified», иначе репортёр, если он не владелец токена.
+
+    История — `rest/api/3/issue/{key}/changelog`, листается сам; у части записей смены
+    статуса `author` отсутствует — такая запись пропускается, поиск идёт дальше
+    (ad-hoc разбор на этом падал KeyError'ом).
+    """
+    env = env or jira_api_env()
+    issue_key = jira_api_key(key, env['aliases'])
+    qa = _qa_from_changelog(issue_key, env)
+    if qa:
+        return qa
+    issue = jira_api_request('GET', f'rest/api/3/issue/{issue_key}',
+                             params={'fields': 'reporter'}, env=env) or {}
+    reporter = (issue.get('fields') or {}).get('reporter') or {}
+    if not reporter.get('accountId'):
+        return None
+    me = jira_api_request('GET', 'rest/api/3/myself', env=env) or {}
+    if reporter['accountId'] == me.get('accountId'):
+        return None  # репортёр — сам автор токена: упоминать некого
+    return {'accountId': reporter['accountId'],
+            'displayName': reporter.get('displayName') or reporter['accountId']}
+
+
 def jira_api_issue_transitions(key: str, env: dict | None = None) -> list:
     """Имена статусов, куда задача может перейти прямо сейчас (`…/transitions`, `to.name`)."""
     env = env or jira_api_env()
@@ -258,6 +290,34 @@ def jira_api_comment_update(key: str, comment_id: str, text: str, env: dict | No
     env = env or jira_api_env()
     return jira_api_request('PUT', f"rest/api/3/issue/{jira_api_key(key, env['aliases'])}/comment/{comment_id}",
                             body={'body': jira_api_text_adf(text, media)}, env=env)
+
+
+def jira_api_prod_pushed(key: str, mention: dict | str | None = None, env: dict | None = None,
+                         dry: bool = False) -> dict:
+    """Опубликовать в задаче «@QA I pushed to Prod» — так команда отмечает выкладку в Прод.
+
+    Тело комментария — ровно упоминание QA и текст ` I pushed to Prod`, без точки и без
+    других слов (так в CAS-2159, CAS-2193, CAS-2197, TIER3-1606). `mention` —
+    `{accountId, displayName}` или просто accountId (имя доуточнится `rest/api/3/user`);
+    без него QA ищется сам — `jira_api_issue_qa`. `dry` — собрать и вернуть, не публикуя.
+    Вернёт `{'key', 'qa', 'text', 'comment'}`, на `dry` комментарий — None.
+
+    ⚠ Публикация от имени владельца токена — звать только по прямой просьбе.
+
+    Raises:
+        RuntimeError: QA не найден и `mention` не дан — без упоминания не публикует.
+    """
+    env = env or jira_api_env()
+    issue_key = jira_api_key(key, env['aliases'])
+    if isinstance(mention, str):
+        mention = _user_get_by(mention, env)
+    qa = mention or jira_api_issue_qa(issue_key, env)
+    if not qa:
+        raise RuntimeError(f'{issue_key}: QA не найден — передай mention=<accountId> '
+                           f'(в CLI: --mention <accountId>)')
+    text = f"[~accountid:{qa['accountId']}|{qa.get('displayName') or qa['accountId']}]{PROD_PUSHED_TEXT}"
+    return {'key': issue_key, 'qa': qa, 'text': text,
+            'comment': None if dry else jira_api_comment(issue_key, text, env)}
 
 
 def jira_api_issue_create(project: str, summary: str, description: str = '',
@@ -512,6 +572,38 @@ def _jira_adf_walk(node) -> str:
     return inner
 
 
+def _qa_from_changelog(issue_key: str, env: dict) -> dict | None:
+    """Автор последнего перевода в `QA_VERIFIED_STATUS` по истории задачи; листает сам.
+
+    Идём по всем страницам и помним последнюю удачную находку: записи идут старые → новые,
+    без `author` записи пропускаем (бывают), искать дальше нельзя — «последний» перевод
+    мог оказаться и в следующей странице.
+    """
+    found, start = None, 0
+    while True:
+        page = jira_api_request('GET', f'rest/api/3/issue/{issue_key}/changelog',
+                                params={'startAt': start, 'maxResults': 100}, env=env) or {}
+        values = page.get('values') or []
+        for record in values:
+            for item in record.get('items', []):
+                author = item.get('author') or record.get('author')
+                if (item.get('field') == 'status' and item.get('toString') == QA_VERIFIED_STATUS
+                        and author and author.get('accountId')):
+                    found = {'accountId': author['accountId'],
+                             'displayName': author.get('displayName') or author['accountId']}
+        start += len(values)
+        if not values or page.get('isLast') is True or (page.get('total') and start >= page['total']):
+            break
+    return found
+
+
+def _user_get_by(account_id: str, env: dict) -> dict:
+    """`{accountId, displayName}` человека по accountId (`rest/api/3/user`)."""
+    user = jira_api_request('GET', 'rest/api/3/user', params={'accountId': account_id},
+                            env=env) or {}
+    return {'accountId': account_id, 'displayName': user.get('displayName') or account_id}
+
+
 def _jira_main():
     parser = argparse.ArgumentParser(description='Jira Cloud: задача, поиск, комментарий.')
     parser.add_argument('--root', default='.', help='каталог проекта с .env.local')
@@ -528,6 +620,12 @@ def _jira_main():
     p_comment.add_argument('--attach', nargs='+', default=[],
                            help='файлы: приложить к задаче; строка `!имя!` в тексте вставит картинку')
     p_comment.add_argument('--edit', default='', help='id комментария: заменить его текст, а не добавлять новый')
+    p_pushed = sub.add_parser('prod-pushed', help='комментарий «@QA I pushed to Prod» (публикация!)')
+    p_pushed.add_argument('key', nargs='+', help='ключи всех задач этого релиза')
+    p_pushed.add_argument('--mention', default='',
+                          help='accountId, кого упомянуть там, где QA не нашёлся сам')
+    p_pushed.add_argument('--dry', action='store_true',
+                          help='показать, кого упомянет и что опубликует, не публикуя')
     sub.add_parser('myself', help='проверка доступа')
     args = parser.parse_args()
 
@@ -552,6 +650,28 @@ def _jira_main():
                     else jira_api_comment(key, text, env, media))
             print(f"комментарий {made['id']}: {env['url']}/browse/{key}"
                   f"?focusedCommentId={made['id']}")
+        elif args.cmd == 'prod-pushed':
+            # сначала разбор всех ключей: без упоминания не публикуется, у одного ключа
+            # без QA — не опубликован ни один, иначе повтор с --mention задвоит комменты
+            planned, missing, fallback = [], [], None
+            for k in args.key:
+                qa = jira_api_issue_qa(k, env)
+                if not qa and args.mention:
+                    fallback = fallback or _user_get_by(args.mention, env)
+                    qa = fallback
+                if qa:
+                    planned.append((k, qa))
+                    print(f"{jira_api_key(k, env['aliases'])} · «@{qa['displayName']}{PROD_PUSHED_TEXT}»")
+                else:
+                    missing.append(jira_api_key(k, env['aliases']))
+            if missing:
+                sys.exit('jira: ' + ', '.join(missing) + ' — QA не найден, не опубликовано ничего; '
+                                                        'перезапусти с --mention <accountId>')
+            if not args.dry:
+                for k, qa in planned:
+                    made = jira_api_prod_pushed(k, mention=qa, env=env)
+                    print(f"{made['key']} · комментарий {made['comment']['id']}: "
+                          f"{env['url']}/browse/{made['key']}")
         elif args.cmd == 'myself':
             me = jira_api_request('GET', 'rest/api/3/myself', env=env)
             print(f"{me['displayName']} · {me['emailAddress']} · {me['accountId']}")
