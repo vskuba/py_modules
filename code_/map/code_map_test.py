@@ -1,0 +1,139 @@
+"""Код → схема: разбор на трёх языках, сценарии, передача данных, находки, отрисовка.
+
+Код примеров — маленькая «интеграция» с тем же устройством, что у Nuvei: депозит пишет токен
+в `extra`, опрос статуса его читает, уведомление выбрасывает результат проверки подписи.
+"""
+import pytest
+
+pytest.importorskip('tree_sitter_language_pack')
+
+from code_.map.code_map import code_map  # noqa: E402
+from code_.map.code_map_check import code_map_check  # noqa: E402
+from code_.map.code_map_model import code_map_model  # noqa: E402
+from code_.map.code_map_parse import code_map_parse  # noqa: E402
+from code_.map.code_map_render import code_map_render_data, code_map_render_flow  # noqa: E402
+
+PHP = '''<?php
+class ApiManager {
+    private const PAY_URL = '/api/v1/pay.do';
+    private const STATUS_URL = '/api/v1/status.do';
+    public function sendDeposit($payment) {
+        $extra = $payment->getExtra();
+        $extra['session_token'] = $this->token();
+        $this->em->flush();
+        return $this->client->sendRequest('pay', self::PAY_URL, []);
+    }
+    public function sendStatus($payment) {
+        $token = $payment->getExtra()['session_token'] ?? null;
+        return $this->client->sendRequest('status', self::STATUS_URL, [$token]);
+    }
+    private function token() {
+        throw new InvalidArgumentException('no token');
+    }
+}
+class DepositProcessor {
+    public function process($data) { return $this->apiManager->sendDeposit($data); }
+}
+class StatusProvider {
+    public function status($payment) { return $this->apiManager->sendStatus($payment); }
+}
+class Signature {
+    public function validateNotification(array $n): bool { return $n['sum'] === 'x'; }
+}
+class NotificationProcessor {
+    public function handle($notification) {
+        $this->signature->validateNotification($notification);
+        if (!empty($notification['cres'])) { return $notification['cres']; }
+        return $this->find($notification['PPP_ID']);
+    }
+}
+'''
+
+PY = '''
+import requests
+
+def deposit_send(payment):
+    payment.extra['session_token'] = 't'
+    return requests.post('https://psp.example/pay', json={})
+
+def status_check(payment):
+    return requests.get('https://psp.example/status', params={'t': payment.extra.get('session_token')})
+'''
+
+JS = '''
+async function pay(body) {
+  const res = await fetch('/api/pay', {method: 'POST'});
+  if (!body.ok) { throw new Error('bad'); }
+  return res;
+}
+'''
+
+
+@pytest.fixture
+def php(tmp_path):
+    (tmp_path / 'Api.php').write_text(PHP)
+    return tmp_path
+
+
+def _model(path):
+    return code_map_model(code_map_parse([str(path)]))
+
+
+def test_parse_php_resolves_class_constants_and_marks_dropped_call(php):
+    facts = code_map_parse([str(php)])
+    assert facts['consts']['ApiManager::PAY_URL'] == '/api/v1/pay.do'
+    handle = next(func for func in facts['funcs'] if func['name'] == 'handle')
+    call = next(event for event in handle['events'] if event.get('name') == 'validateNotification')
+    assert call['used'] is False
+
+
+def test_entries_are_public_functions_nobody_calls(php):
+    labels = {scenario['label'] for scenario in _model(php)['scenarios']}
+    assert {'DepositProcessor.process', 'StatusProvider.status', 'NotificationProcessor.handle'} <= labels
+    assert 'ApiManager.sendDeposit' not in labels           # его зовёт процессор — он не вход
+
+
+def test_calls_unfold_into_actions_with_endpoints(php):
+    deposit = next(s for s in _model(php)['scenarios'] if s['label'] == 'DepositProcessor.process')
+    kinds = [(step['kind'], step['label']) for step in deposit['steps'] if step['kind'] != 'key']
+    assert ('throw', 'InvalidArgumentException') in kinds and ('db', 'flush') in kinds
+    assert ('external', 'pay.do') in kinds
+
+
+def test_key_written_by_one_scenario_and_read_by_another_is_shared(php):
+    keys = _model(php)['keys']
+    assert set(keys) == {'session_token'}
+    assert {ref['scenario'] for ref in keys['session_token']['read']} == {'StatusProvider::status'}
+
+
+def test_findings_drop_is_crit_and_input_read_without_check_is_minor(php):
+    findings = code_map_check(_model(php))
+    kinds = [(item['kind'], item['level']) for item in findings]
+    assert kinds[0] == ('drop', 'crit')
+    unsafe = [item['text'] for item in findings if item['kind'] == 'unsafe']
+    assert any('PPP_ID' in text for text in unsafe)
+    assert not any('cres' in text for text in unsafe)         # проверен `!empty` — дальше спокойно
+
+
+def test_python_and_javascript_parse_into_same_model(tmp_path):
+    (tmp_path / 'pay.py').write_text(PY)
+    (tmp_path / 'pay.js').write_text(JS)
+    model = _model(tmp_path)
+    steps = {(step['kind'], step['label']) for scenario in model['scenarios'] for step in scenario['steps']}
+    assert ('external', 'pay') in steps and ('external', 'requests.post') not in steps
+    assert ('throw', 'Error') in steps
+    assert 'session_token' in model['keys']
+
+
+def test_render_data_and_flow_are_mermaid(php):
+    model = _model(php)
+    assert code_map_render_data(model).startswith('flowchart LR') and 'session_token' in code_map_render_data(model)
+    handle = next(s for s in model['scenarios'] if s['label'] == 'NotificationProcessor.handle')
+    flow = code_map_render_flow(handle, code_map_check(model), model['keys'])
+    assert flow.startswith('sequenceDiagram') and 'rect rgba(198,40,40' in flow
+
+
+def test_code_map_writes_page_and_model(php, tmp_path):
+    result = code_map([str(php)], str(tmp_path / 'out'))
+    assert (tmp_path / 'out' / 'index.html').read_text().count('class="mermaid"') >= 3
+    assert result['scenarios'] >= 3 and result['langs'] == ['php']
