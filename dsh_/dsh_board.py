@@ -45,8 +45,8 @@ import time
 from dsh_.dsh_api import DSH_API_ADDR_DEFAULT, DSH_API_HOME_DEFAULT, DshApiError, \
     DshApiUnavailable, DshApiUnreachable, dsh_api_call, dsh_api_get, dsh_api_poll, dsh_api_post
 from dsh_.dsh_mode import dsh_mode_inside
-from dsh_.dsh_saving import dsh_saving_owner_mark, dsh_saving_sent
-from dsh_.dsh_wait import dsh_wait_done, dsh_wait_expect
+from dsh_.dsh_saving import dsh_saving_owner_mark, dsh_saving_owner_of, dsh_saving_sent
+from dsh_.dsh_wait import dsh_wait_dead_rounds, dsh_wait_done, dsh_wait_expect, dsh_wait_owner_of
 from dsh_.dsh_worktree import DshWorktreeError, dsh_worktree_dirty, dsh_worktree_drop, dsh_worktree_merged, \
     dsh_worktree_new
 from dsh_.dsh_session import dsh_session_archive, dsh_session_cancel, dsh_session_cursor, \
@@ -104,6 +104,11 @@ DSH_BOARD_REVIVE_RECENT = 1800
 DSH_BOARD_REVIVE_STAMP = 'dsh-board.revive-stamp.json'
 DSH_BOARD_REVIVED = 'dsh-board.revived.json'
 DSH_BOARD_WAITING = 'dsh-board.waiting.json'
+# На сколько кусковать ожидание ответа в `ask --wait`: между кусками проверяем, не мёртв ли
+# круг (`dsh_wait_dead_rounds`). Реже — проспишь обрыв с проглоченным промптом продолжения
+# (02.12: ждали 7 ч), чаще — гоняешь `state`/`working` без нужды: срок мёртвости
+# (`DSH_WAIT_DEAD_REVIVE`) и так меряется от минуты обрыва.
+DSH_BOARD_DEAD_CHECK = 60.0
 DSH_BOARD_WORKTREE_MARK = '/.claude/worktrees/dsh-'
 # Технический workspace карточек-копий: одна папка каталога хоста (с ней же —
 # `dsh-worktrees` в панели), под которой живут ВСЕ worktree-карточки. Иначе каждая
@@ -156,6 +161,22 @@ class DshBoardPending(DshBoardError):
     `DshBoardError`, чтобы старые `except DshBoardError` не промахнулись, но CLI и
     `dsh_board_fanout` отличают его и ошибкой не называют.
     """
+
+
+class DshBoardDead(DshBoardError):
+    """Круг оборван перезапуском хоста и не поднялся: ответа не будет, нужен `dsh-board revive`.
+
+    В отличие от `DshBoardPending` (круг жив, просто долог) — исход, а не пауза: карточка
+    не на моторе доски, не в очереди, цели не имеет, а последний `turn/end` — `interrupted`,
+    revive его уже брал или опоздал (`dsh_wait_dead_rounds` — те же замеры, что у
+    `dsh-board working` и `revive --dry`). Ждать дальше — вешать оркестратора: 02.12 на
+    такой карточке `ask --wait` провисел 7 ч с плашкой «ещё работает». CLI отдаёт его
+    отдельным кодом 4 и строкой с 💀; в `fanout` это строка результата с той же подсказкой.
+    """
+
+    def __init__(self, message: str, session: str = ''):
+        super().__init__(message)
+        self.session = session          # карточка — по ней CLI дописывает состояние копии
 
 
 def dsh_board_state(session: str = '', *, base: str = DSH_API_ADDR_DEFAULT) -> dict:
@@ -474,6 +495,8 @@ def dsh_board_ask(session: str, text: str, wait: bool = False,
 
     Raises:
         DshBoardPending: круг не кончился за `timeout` — он жив, это не ошибка.
+        DshBoardDead: круг оборван перезапуском хоста и не поднялся — ответа не будет,
+            нужен `dsh-board revive`.
 
     ⚠ Два одинаковых текста в одну карточку неразличимы: ни боксом, ни журналом.
     """
@@ -640,6 +663,11 @@ def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH
     (`DSH_BOARD_REVIVED`), второй вызов его не тронет. Карточку, которую сейчас ждёт
     `dsh_board_ask` (`_waiting`), пропускаем — он продолжит её сам, иначе ушло бы два промпта.
 
+    Возобновлённый круг ответит **той же** сессии, что ждала прежний: метку `dsh_wait` мог
+    снять оборванный `ask --wait` или забор ответа — без перевзвода (`dsh_wait_expect`,
+    заводила — из метки, а без неё из реестра заводов) ждун сессии прошёл бы мимо
+    возобновлённой карточки со словами «ждать было нечего» (02.12).
+
     Args:
         dry: только показать, ничего не отправлять.
         recent: только карточки, обновлявшиеся за столько секунд: давний обрыв могли
@@ -653,7 +681,7 @@ def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH
     archived = set(state.get('archived') or [])
     edge = (time.time() - recent) * 1000 if recent else 0
     waited = dsh_board_waited()
-    revived = _json_read(_home_path(DSH_BOARD_REVIVED)) or {}
+    revived = dsh_board_revived()
     rows = []
     for item in dsh_session_list(base=base):
         session = item.get('sessionId') or ''
@@ -671,6 +699,8 @@ def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH
             dsh_session_prompt(session, DSH_BOARD_RESUME_TEXT, base=base)
             revived[key] = ends[-1].get('seq')
             _json_write(_home_path(DSH_BOARD_REVIVED), revived)
+            owner = dsh_wait_owner_of(session) or dsh_saving_owner_of(session)
+            dsh_wait_expect(key, owner)   # без заводилы — мимо: чей будильник, того и карточка
         rows.append({'session': key, 'title': dsh_session_title(item)})
     return rows
 
@@ -1082,6 +1112,16 @@ def dsh_board_waited() -> set:
     return {key for key, pid in rows.items() if _pid_alive(pid)}
 
 
+def dsh_board_revived() -> dict:
+    """Какой обрыв в карточке revive уже брал: карточка → номер (`seq`) его `turn/end`.
+
+    Сверяют с хвостом журнала: номер совпал — этот обрыв уже поднимали (промпт продолжения
+    ушёл), и второй раз его не трогают — ни `revive`, ни проверка мёртвости круга
+    (`dsh_wait_dead_rounds`).
+    """
+    return _json_read(_home_path(DSH_BOARD_REVIVED)) or {}
+
+
 def dsh_board_goal_session(goal_id: str, *, base: str = DSH_API_ADDR_DEFAULT) -> str:
     """Карточка, у которой живёт цель доски: от её имени цель и правят."""
     for goal in dsh_board_state(base=base).get('goals', []):
@@ -1177,16 +1217,34 @@ def _box_answer(session: str, goal_id: str, mark: int, asked: str, deadline: flo
 
     ⚠ `mark` — засечка журнала ДО клада; `goal_id` пустой — задача шла прямым
     промптом, и снимать на доске нечего.
+    ⚠ Ждём кусками по `DSH_BOARD_DEAD_CHECK`: хост мог перезапуститься посреди круга, а
+    промпт продолжения — не дойти до мёртвой карточки. Кусок истёк, а круг по всем
+    замерам `working`/`revive --dry` не поднят (`dsh_wait_dead_rounds`) — дальше висеть
+    бессмысленно: это `DshBoardDead`, а не `DshBoardPending` (02.12: 7 ч «ещё работает»
+    на мёртвом круге, промпт продолжения которого хост проглотил).
 
     Raises:
         DshBoardPending: круг ещё идёт, когда вышел срок ожидания (не ошибка).
+        DshBoardDead: круг оборван и не поднят — ответа не будет (нужен `dsh-board revive`).
         DshBoardError: круг обрывался слишком много раз.
     """
     started = time.time()
     # Пока ждём — карточка помечена: обрыв продолжаем здесь, `revive --auto` её не трогает.
     with _waiting(session):
         for resumed in range(DSH_BOARD_RESUME_TRIES + 1):
-            reply = dsh_session_turn_reply(session, mark, asked, max(0.0, deadline - time.time()), base=base)
+            reply = None
+            while reply is None:
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                reply = dsh_session_turn_reply(session, mark, asked,
+                                               min(left, DSH_BOARD_DEAD_CHECK), base=base)
+                if reply is None and dsh_wait_dead_rounds([session], {_key(session): started},
+                                                          base=base):
+                    with contextlib.suppress(OSError):
+                        dsh_wait_done(session)     # ответа нет ни у нас, ни у ждуна
+                    raise DshBoardDead(f'{_key(session)} — круг оборвался, ответа не будет: '
+                                       f'dsh-board revive', session=_key(session))
             if reply is None:
                 raise DshBoardPending(f'субагент в {session} ещё работает (ждали {int(time.time() - started)} с) — '
                                       f'это не ошибка, круги идут часами; ответ придёт сам: '

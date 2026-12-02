@@ -23,7 +23,8 @@
 dsh-board wait --out-dir <каталог>      # фоном (run_in_background): разбудит по ответам
 ```
 
-⚠ Обрыв (`turn/end interrupted`) — не ответ: его продолжит `revive --auto`, ждун ждёт дальше.
+⚠ Обрыв (`turn/end interrupted`) — не ответ: его продолжит `revive --auto`, ждун ждёт дальше —
+но не вечно: если за `DSH_WAIT_DEAD_REVIVE` после обрыва круг не начался, карточка мертва (ниже).
 ⚠ Ждёт по «входящим» на кэше списка карточек (60 с) — задержка до минуты, зато без тяжёлых
 вызовов в цикле: они однажды уже уложили хост.
 ⚠ «Входящие» — это реестр `robots`; карточка, в реестр не попавшая, ответа там не покажет и
@@ -37,6 +38,13 @@ dsh-board wait --out-dir <каталог>      # фоном (run_in_background):
 журнале его ещё нет. Такие метки ждун и застава снимают сами (`dsh_wait_prune`), иначе одна
 архивная карточка вешала всё ожидание на `DSH_WAIT_MAX_AGE` — 12 ч вместо ответа
 (грабель 27–28.11, карточка `d98f4f43`).
+⚠⚠ Обрыв, который никто не поднял, — тоже тупик: хост жив, карточка не на моторе, цели
+и очереди нет, а после `turn/end interrupted` за `DSH_WAIT_DEAD_REVIVE` круг не начался
+(`dsh_wait_dead_rounds` — по тем же замерам, что `dsh-board working` и `revive --dry`).
+Такую карточку ждун и `ask --wait` объявляют мёртвой строкой «💀 … dsh-board revive»
+(код выхода 4), а не висят на ней до `DSH_WAIT_MAX_AGE` (грабель 02.12: ждали 7 ч
+мёртвого круга, а после ручного `revive` ждун сказал «ждать было нечего» — возобновлённый
+круг обязан перевзводить метку, и `dsh_board_resume` это делает).
 ⚠ Ответ карточки считается ответом на **нашу** метку, только если круг кончился позже неё:
 у карточки мог лежать непрочитанным ответ прошлого круга, и ждун, забрав его по новой
 метке, ещё и снял бы её — новый круг остался бы без watchdog'а, а сессия слышала бы
@@ -60,6 +68,11 @@ DSH_WAIT_MAX_AGE = 12 * 3600
 # Карточка спит, цели на доске и контента в очереди заходов нет — сколько даём встать
 # кругу по прямой очереди промптов (`ask` репликой, `revive`): дольше — метку считать мёртвой.
 DSH_WAIT_DEAD_GRACE = 600.0
+# Сколько даём подняться кругу, оборванному перезапуском хоста: `revive --auto` зовётся раз
+# в `DSH_BOARD_REVIVE_EVERY` (60 с) и поднимает свежий обрыв с первого витка, прямой промпт
+# ждущего `ask --wait` — сразу; плюс кэш списка карточек (60 с) и старт мотора. Три цикла
+# автопродолжения с запасом — если круг за это время не начался, его больше не поднимет никто.
+DSH_WAIT_DEAD_REVIVE = 180.0
 # Расхождение часов метки (`time.time`) и журнала хоста: ответ чуть раньше метки — не повод
 # зацикливать ждун на пропущенном ответе.
 DSH_WAIT_CLOCK_SKEW = 2.0
@@ -288,6 +301,81 @@ def dsh_wait_unreachable(sessions: list, marked_at: dict = None, *,
     return dead
 
 
+def dsh_wait_dead_rounds(sessions: list, marked_at: dict = None, *,
+                         base: str = DSH_API_ADDR_DEFAULT) -> list:
+    """Карточки с оборванным и не поднятым кругом: ответа на эту задачу не будет.
+
+    Собрано из тех же двух замеров, на которые смотрит человек, — третьего источника
+    истины нет: `dsh-board working` (карточки нет на моторах доски — живой круг всегда
+    там) и `dsh-board revive --dry` (круг кончился `turn/end interrupted`, и этот обрыв
+    revive ещё не брал). Плюс карточка сама не идёт, цели на доске не имеет и контента
+    в очередь следующего захода не ставила — ровно так же мёртвость определяется у
+    метки (`dsh_wait_unreachable`).
+
+    Срок ожидания круга меряется от более поздней из двух минут — обрыва и метки
+    (`marked_at`): revive обязан поднять круг за `DSH_WAIT_DEAD_REVIVE` независимо от
+    того, опоздал ли кэш списка, — но и свежеположенной задаче на карточке с давним
+    обрывом в хвосте надо дать те же 180 с, иначе проглоченным казалось её собственное
+    начало. Карточку, которой revive **этот** обрыв уже ставил промпт, а круг так и не
+    начался, не называем: второй промпт в неё бесполезен, это разбирают глазами по
+    `working`.
+
+    Args:
+        marked_at: {карточка: минута метки «ждём ответ»} — см. выше; без неё срок меряется
+            только от минуты обрыва.
+
+    Returns:
+        `[{session, title}]` — карточки, на которых ждать нечего; звать их надо,
+        когда ждать есть чего: дорогой проверкой (`state`, `working`) занимаются только
+        кандидаты с оборванным хвостом журнала.
+    """
+    from dsh_.dsh_board import (dsh_board_revived, dsh_board_state,  # ленивый: цикл импорта
+                                dsh_board_working)
+    from dsh_.dsh_session import dsh_session_history, dsh_session_list, dsh_session_title
+
+    keys = sorted({_key(session) for session in sessions or [] if session})
+    if not keys:
+        return []
+    try:
+        items = {_key(item.get('sessionId') or ''): item for item in dsh_session_list(base=base)}
+    except (DshApiError, OSError):
+        return []
+    now, idle = time.time(), []
+    for key in keys:
+        item = items.get(key)
+        if item is None or item.get('running') or _queue_waiting(item):
+            continue                     # круг идёт или стоит в очереди — живой
+        at = (marked_at or {}).get(key) or 0
+        # Пре-гейт без журнала: `updatedAt` — минута последней правки карточки, а конец
+        # круга правит её всегда; свежая запись значит, что подняться кругу ещё рано.
+        if now - max((item.get('updatedAt') or 0) / 1000, at) <= DSH_WAIT_DEAD_REVIVE:
+            continue
+        try:
+            events = dsh_session_history(key, 2, base=base)
+        except (DshApiError, OSError):
+            continue
+        ends = [event for event in events or [] if event.get('type') == 'turn/end']
+        end = _turn_end_at(events)
+        if not ends or not _interrupted(events) or not max(end, at) \
+                or now - max(end, at) <= DSH_WAIT_DEAD_REVIVE:
+            continue                     # хвост не обрыв, или кругу подняться ещё рано
+        idle.append((key, item, ends[-1].get('seq')))
+    if not idle:
+        return []
+    try:
+        state = dsh_board_state(base=base)
+        busy = {_key(row.get('session') or '') for row in dsh_board_working(base=base)}
+        revived = dsh_board_revived()
+    except (DshApiError, OSError):
+        return []                        # хост молчит — лучше смолчать, чем соврать
+    archived = {_key(session) for session in state.get('archived') or []}
+    queued = {_key(goal.get('session') or '') for goal in state.get('goals') or []
+              if goal.get('status') in ('active', 'paused', 'blocked')}
+    return [{'session': key, 'title': dsh_session_title(item)} for key, item, seq in idle
+            if key not in archived and key not in busy and key not in queued
+            and revived.get(key) != seq]
+
+
 def dsh_wait_prune(owner: str, *, base: str = DSH_API_ADDR_DEFAULT) -> list:
     """Снять метки сессии, ответа которых уже не будет; вернуть их ключи.
 
@@ -332,7 +420,9 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
 
     Returns:
         `[{session, title, out, brief}]` — забранные ответы; пусто — ждать было нечего
-        или вышел срок (тогда метки остаются).
+        или вышел срок (тогда метки остаются). Карточка с не поднятым после обрыва кругом
+        приходит рядом `{'session', 'title', 'dead': True}` — ответа по ней не будет,
+        метка снята, круг поднимает `dsh-board revive`.
     """
     from dsh_.dsh_board import dsh_board_box_clear, dsh_board_brief, dsh_board_inbox_take  # ленивый: цикл импорта
     from dsh_.dsh_session import dsh_session_answer_last
@@ -396,6 +486,23 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
                 dsh_wait_done(key)
             if dead:
                 want = [key for key in want if key not in dead]
+            # Обрыв, который revive не поднял, — не повод висеть до `DSH_WAIT_MAX_AGE`:
+            # такую карточку ждун отдаёт отдельной строкой (`dead`), а не снимает молча —
+            # круг поднимает человек (`dsh-board revive`), ему и видеть (02.12, 7 ч тишины).
+            try:
+                died = dsh_wait_dead_rounds([key for key in want if key not in dead],
+                                            marked_at, base=base)
+            except DSH_WAIT_TRANSIENT as error:
+                died, _ = [], _host_silent(error)
+            for row in died:
+                dsh_wait_done(row['session'])
+                taken.append({'session': row['session'], 'title': row['title'], 'brief': '',
+                              'out': '', 'dead': True})
+            if died:
+                gone = {row['session'] for row in died}
+                want = [key for key in want if key not in gone]
+                if first:
+                    break
             if not named:
                 # Метки безымянного ждуна живут в файле: их мог снять чужой забор ответа
                 # (`answer`, `inbox --take`) или добавить новую — перечитываем каждый

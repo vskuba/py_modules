@@ -465,3 +465,93 @@ def test_waiter_retries_a_failed_take(home, monkeypatch):
     taken = dsh_wait.dsh_wait_run('orch-flaky2', str(home / 'out'), timeout=60)
 
     assert [row['session'] for row in taken] == [card]
+
+
+# ── мёртвый круг: обрыв, который revive не поднял ──
+
+def _cut_card(monkeypatch, card, cut_at, *, running=False, queue=False, goals=None,
+              busy=None, revived=None):
+    """Карточка-тишина: круг оборвался в момент `cut_at`, и поднять его некому.
+
+    Те же замеры, что видит человек: `running` и очередь следующего захода пустые,
+    на моторах доски (`dsh_board_working`) карточки нет, целей (`goals`) она не имеет,
+    в хвосте журнала — `turn/end interrupted` (revive ещё этот обрыв не брал).
+    """
+    # `turns` > 0, как у живой карточки: иначе `dsh_wait_unreachable` хоронит метку раньше,
+    # чем до неё доходит проверка мёртвого круга, — а в 02.12 круги у карточки были.
+    item = {'sessionId': card, 'running': running, 'updatedAt': cut_at * 1000,
+            'projections': {'values': {'sessionStats': {'turns': 3}}}}
+    if queue:
+        item['projections']['values']['inbox'] = {'next-turn': 'задача'}
+    monkeypatch.setattr(dsh_session, 'dsh_session_list', lambda **kw: [item])
+    events = [{'type': 'turn/end', 'seq': 42, 'time': cut_at * 1000,
+               'data': {'reason': {'kind': 'interrupted'}}}]
+    monkeypatch.setattr(dsh_session, 'dsh_session_history', lambda s, span=2, **kw: events)
+    monkeypatch.setattr(dsh_board, 'dsh_board_state',
+                        lambda session='', **kw: {'goals': goals or [], 'archived': []})
+    monkeypatch.setattr(dsh_board, 'dsh_board_working', lambda **kw: busy or [])
+    monkeypatch.setattr(dsh_board, 'dsh_board_revived', lambda: revived or {})
+
+
+def test_dead_round_reported_when_revive_missed_it(home, monkeypatch):
+    """Обрыв час назад, карточка ни на чём — круг мёртв, так и надо сказать ждуну."""
+    card = 'continuous-dead00001'
+    _cut_card(monkeypatch, card, time.time() - 3600)
+
+    rows = dsh_wait.dsh_wait_dead_rounds([card])
+
+    assert [row['session'] for row in rows] == [card]
+
+
+def test_dead_round_gets_grace_to_be_revived(home, monkeypatch):
+    """Свежий обрыв — не мёртвый: `revive --auto` ещё не опоздал (окно `DSH_WAIT_DEAD_REVIVE`)."""
+    card = 'continuous-dead00002'
+    _cut_card(monkeypatch, card, time.time() - dsh_wait.DSH_WAIT_DEAD_REVIVE + 30)
+
+    assert dsh_wait.dsh_wait_dead_rounds([card]) == []
+
+
+def test_fresh_task_on_cut_card_gets_grace_too(home, monkeypatch):
+    """Свежеположенной задаче на карточке с давним обрывом — те же 180 с от метки:
+    кэш списка мог ещё не показать начавшийся круг, а обрыв в хвосте — старый."""
+    card = 'continuous-dead00003'
+    _cut_card(monkeypatch, card, time.time() - 86400)
+
+    assert dsh_wait.dsh_wait_dead_rounds([card], {card: time.time()}) == []
+    assert [r['session'] for r in dsh_wait.dsh_wait_dead_rounds(
+        [card], {card: time.time() - 86400})] == [card]
+
+
+def test_dead_round_alive_by_any_known_signal(home, monkeypatch):
+    """Любой живой признак не зовёт карточку в мёртвые: круг, очередь, мотор, цель,
+    и обрыв, который revive уже брал."""
+    card = 'continuous-dead00004'
+    cut = time.time() - 3600
+    _cut_card(monkeypatch, card, cut, running=True)
+    assert dsh_wait.dsh_wait_dead_rounds([card]) == []
+    _cut_card(monkeypatch, card, cut, queue=True)
+    assert dsh_wait.dsh_wait_dead_rounds([card]) == []
+    _cut_card(monkeypatch, card, cut, busy=[{'session': card}])
+    assert dsh_wait.dsh_wait_dead_rounds([card]) == []
+    _cut_card(monkeypatch, card, cut, goals=[{'session': card, 'status': 'active'}])
+    assert dsh_wait.dsh_wait_dead_rounds([card]) == []
+    _cut_card(monkeypatch, card, cut, revived={card: 42})      # промпт продолжения уже уходил
+    assert dsh_wait.dsh_wait_dead_rounds([card]) == []
+
+
+def test_wait_run_reports_dead_round_and_exits(home, monkeypatch):
+    """02.12: метка висела 7 ч на мёртвом круге с плашкой «ещё работает». Ждун обязан
+    отдать карточку строкой `dead`, снять метку и выйти, а не дотягивать до `--timeout`."""
+    card = 'continuous-dead00005'
+    (home / dsh_wait.DSH_WAIT_FILE).write_text(json.dumps(
+        {card: {'owner': 'orch-dead', 'at': time.time() - 7200}}))
+    _cut_card(monkeypatch, card, time.time() - 3600)
+    monkeypatch.setattr(dsh_wait, 'DSH_WAIT_POLL', 0.05)
+
+    started = time.time()
+    taken = dsh_wait.dsh_wait_run('orch-dead', str(home / 'out'), timeout=60)
+
+    assert [row['session'] for row in taken] == [card]
+    assert taken[0]['dead'] is True
+    assert time.time() - started < 10
+    assert dsh_wait.dsh_wait_pending('orch-dead') == []      # метка снята: будильник не звонит

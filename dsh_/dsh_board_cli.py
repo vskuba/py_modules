@@ -25,7 +25,7 @@ import time
 
 from dsh_.dsh_api import DSH_API_ADDR_DEFAULT, DshApiError
 from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_GC_DAYS, dsh_board_gc_auto, \
-    dsh_board_revive_auto, DSH_BOARD_WAIT_TIMEOUT, DshBoardError, DshBoardPending, \
+    dsh_board_revive_auto, DSH_BOARD_WAIT_TIMEOUT, DshBoardDead, DshBoardError, DshBoardPending, \
     dsh_board_ask, dsh_board_archive, dsh_board_brief, dsh_board_cancel, dsh_board_inbox, \
     dsh_board_inbox_count, dsh_board_inbox_take, \
     dsh_board_resume, dsh_board_turns, dsh_board_workspace_drop, \
@@ -44,8 +44,12 @@ from dsh_.dsh_session import dsh_session_answer_last, dsh_session_asking, \
     dsh_session_dialog, dsh_session_find
 from dsh_.dsh_motor_badge import dsh_motor_badge, dsh_motor_badge_ask
 from dsh_.dsh_working_log import dsh_working_log_link, dsh_working_log_write
-from dsh_.dsh_worktree import dsh_worktree_diff, dsh_worktree_drop, dsh_worktree_land, \
+from dsh_.dsh_worktree import dsh_worktree_diff, dsh_worktree_dirt, dsh_worktree_drop, dsh_worktree_land, \
     dsh_worktree_new, DshWorktreeError
+
+# Код выхода «круг оборван и не поднят»: не ошибка (1) и не «ещё работает» (0) —
+# карточке нужен человек с `dsh-board revive`.
+DSH_BOARD_EXIT_DEAD = 4
 
 
 def dsh_board_cli_main(argv: list = None, prog: str = 'dsh-board') -> int:
@@ -57,6 +61,11 @@ def dsh_board_cli_main(argv: list = None, prog: str = 'dsh-board') -> int:
         return 2
     try:
         return _run(args)
+    except DshBoardDead as dead:
+        # Круг оборван и revive его не поднял: не «ещё работает» — ответа не будет,
+        # карточку поднимает человек. Код отдельный, чтобы оркестратор не спутал с паузой.
+        print(f'{prog}: 💀 {dead}' + _dead_note(dead.session))
+        return DSH_BOARD_EXIT_DEAD
     except DshBoardPending as pending:
         # Срок нашего ожидания вышел, субагент работает: не ошибка (код 0, не stderr).
         print(f'{prog}: ⏳ {pending}')
@@ -138,9 +147,9 @@ def _run(args) -> int:
         rows = dsh_wait_run(owner, args.out_dir, args.timeout, sessions=cards or None,
                             first=bool(cards) and not args.all,
                             slot='-'.join(cards), base=base)
-        return _print(args, rows, lambda v: '\n\n'.join(
-            f"🤖 {r['title'] or 'карточка'} — {r['session']}\n{r['brief']}\n(полный ответ: {r['out']})"
-            for r in v) or 'ждать было нечего')
+        code = _print(args, rows, lambda v: '\n\n'.join(_wait_line(r) for r in v)
+                      or 'ждать было нечего')
+        return DSH_BOARD_EXIT_DEAD if any(r.get('dead') for r in rows) else code
 
     if command == 'collect':
         rows = dsh_fanout_log_collect(args.out_dir, args.timeout, base=base)
@@ -605,6 +614,29 @@ def _saving_text(rows: list) -> str:
 def _short(text: str, limit: int) -> str:
     text = ' '.join(str(text).split())
     return text if len(text) <= limit else text[:limit - 1] + '…'
+
+
+def _dead_note(session: str) -> str:
+    """Для worktree-карточки — состояние копии репозитория: обрыв мог оставить в ней
+    незакоммиченную работу, и человеку решывать — поднимать круг или выбрасывать копию."""
+    path = dsh_board_worktree_row(session).get('path') or ''
+    if not path:
+        return ''
+    try:
+        changed = len(dsh_worktree_dirt(path))
+    except (DshWorktreeError, OSError):
+        return f'\nв копии {path} — состояние непонятно, посмотри сам'
+    if changed:
+        return f'\nв копии {path}: незакоммиченных файлов: {changed} — круг мог недоработать их'
+    return f'\nкопия {path} чиста — круг оборвался до правок'
+
+
+def _wait_line(row: dict) -> str:
+    """Строка ждуна: собранный ответ или мёртвая карточка — с подсказкой, что делать дальше."""
+    if row.get('dead'):
+        return (f"💀 {row['title'] or 'карточка'} — {row['session']} — круг оборвался, "
+                f"ответа не будет: dsh-board revive" + _dead_note(row['session']))
+    return f"🤖 {row['title'] or 'карточка'} — {row['session']}\n{row['brief']}\n(полный ответ: {row['out']})"
 
 
 def _fanout_text(rows: list) -> str:

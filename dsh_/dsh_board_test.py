@@ -605,3 +605,118 @@ def test_fit_motors_uses_host_slots():
     fit = _fit_motors({'capacity': 6, 'queued': 0, 'waiting': [], 'working': rows})
     assert [row['motor'] for row in fit['working']] == [1, 5]
     assert fit['queued'] == 1 and fit['waiting'][0]['session'] == 'c'
+
+
+# ── мёртвый круг: обрыв, который не поднял revive ──
+
+def _cut_board(sandbox, monkeypatch, card='card-1', seq=42, cut_ago=300):
+    """Робот-карточка с оборванным хвостом журнала — набор замеров для `revive`/мёртвости."""
+    import time
+    monkeypatch.setattr(dsh_session, 'dsh_api_call',
+                        lambda route, body, **_kw: sandbox.calls.append((route, body)) or {})
+    monkeypatch.setattr(dsh_board, 'dsh_api_get', lambda route, **kw: {
+        'workspaces': [], 'robots': [card], 'archived': [],
+        'models': [MODEL], 'sessionModel': MODEL})
+    monkeypatch.setattr(dsh_board, 'dsh_session_list', lambda **kw: [
+        {'sessionId': card, 'running': False, 'updatedAt': (time.time() - cut_ago) * 1000}])
+    monkeypatch.setattr(dsh_board, 'dsh_session_history', lambda s, span=2, **kw: [
+        {'type': 'turn/end', 'seq': seq, 'time': (time.time() - cut_ago) * 1000,
+         'data': {'reason': {'kind': 'interrupted'}}}])
+
+
+def test_ask_wait_names_dead_round_instead_of_pending(sandbox, monkeypatch):
+    """02.12: хост перезапустился посреди круга, промпт продолжения не дошёл — вместо
+    «ещё работает» до бесконечности `ask --wait` обязан назвать круг мёртвым."""
+    events = _box(monkeypatch, sandbox, {})
+    monkeypatch.setattr(dsh_board, 'dsh_session_turn_reply', lambda *a, **kw: None)
+    monkeypatch.setattr(dsh_board, 'dsh_wait_dead_rounds',
+                        lambda sessions, marked_at=None, **kw: [{'session': 'card-1', 'title': 'card-1'}])
+
+    with pytest.raises(dsh_board.DshBoardDead) as got:
+        dsh_board.dsh_board_ask('card-1', 'мёртвая задача', wait=True, timeout=5)
+
+    assert got.value.session == 'card-1' and 'dsh-board revive' in str(got.value)
+    # Круг не поднят — цель оставляем на доске, как при pending: решать человеку.
+    assert [e for e in events if e[0] == 'tool' and e[2] == 'continuous_add']
+    assert not [e for e in events if e[0] == 'tool' and e[2] == 'continuous_drop']
+
+
+def test_ask_wait_still_pending_when_round_is_alive(sandbox, monkeypatch):
+    """Круг жив (мёртвости нет) — прежний исход: pending, это не ошибка."""
+    events = _box(monkeypatch, sandbox, {})
+    monkeypatch.setattr(dsh_board, 'dsh_wait_dead_rounds', lambda *a, **kw: [])
+
+    with pytest.raises(dsh_board.DshBoardPending, match='не ошибка'):
+        dsh_board.dsh_board_ask('card-1', 'долгая работа', wait=True, timeout=0.05)
+
+    assert [e for e in events if e[0] == 'tool' and e[2] == 'continuous_add']
+
+
+def test_resume_rearms_wait_marks_of_revived_round(sandbox, monkeypatch):
+    """02.12: после revive ждун сессии сказал «ждать было нечего» — возобновлённый круг
+    обязан вернуть карточку заводиле: перевзвод метки при продолжении."""
+    from dsh_ import dsh_saving, dsh_wait
+    _cut_board(sandbox, monkeypatch)
+    dsh_saving.dsh_saving_owner_mark('card-1', owner='orch-7')
+
+    rows = dsh_board.dsh_board_resume(base='http://h')
+
+    assert [row['session'] for row in rows] == ['card-1']
+    assert dsh_wait.dsh_wait_pending('orch-7') == ['card-1']
+    prompts = [c for c in sandbox.calls if c[0] == 'session/prompt']
+    assert prompts and prompts[0][1]['request']['content'][0]['text'] == dsh_board.DSH_BOARD_RESUME_TEXT
+
+
+def test_resume_keeps_owner_of_still_waited_card(sandbox, monkeypatch):
+    """Метка ещё на месте — хозяина не переписываем: ждун тот же, что и был."""
+    from dsh_ import dsh_saving, dsh_wait
+    _cut_board(sandbox, monkeypatch)
+    dsh_saving.dsh_saving_owner_mark('card-1', owner='orch-7')
+    dsh_wait.dsh_wait_expect('card-1', owner='orch-8')
+
+    dsh_board.dsh_board_resume(base='http://h')
+
+    assert dsh_wait.dsh_wait_pending('orch-8') == ['card-1']
+    assert dsh_wait.dsh_wait_pending('orch-7') == []
+
+
+def test_resume_dry_touches_nothing(sandbox, monkeypatch):
+    """`--dry` — только посмотреть: ни промпта, ни меток."""
+    from dsh_ import dsh_saving, dsh_wait
+    _cut_board(sandbox, monkeypatch)
+    dsh_saving.dsh_saving_owner_mark('card-1', owner='orch-7')
+
+    rows = dsh_board.dsh_board_resume(dry=True, base='http://h')
+
+    assert [row['session'] for row in rows] == ['card-1']
+    assert not sandbox.calls
+    assert dsh_wait.dsh_wait_pending('orch-7') == []
+
+
+def test_cli_wait_reports_dead_card_with_exit_4(sandbox, monkeypatch, capsys):
+    """CLI `wait`: мёртвая карточка — строка 💀 с путем копии и выход 4; ответы — как были."""
+    monkeypatch.setattr(dsh_board_cli, 'dsh_wait_run', lambda *a, **kw: [
+        {'session': 'card-8', 'title': 'обзор', 'out': '', 'brief': '', 'dead': True}])
+    _dsh_json(sandbox.meta, {'card-8': _tree()})
+    monkeypatch.setattr(dsh_board_cli, 'dsh_worktree_dirt', lambda path: ['x.py'])
+
+    rc = dsh_board_cli_main(['wait', '--out-dir', str(sandbox.tmp / 'out'), '--session', 'o1'])
+
+    assert rc == 4
+    out = capsys.readouterr().out
+    assert '💀 обзор — card-8' in out and 'dsh-board revive' in out
+    assert '/repo/.claude/worktrees/dsh-pravka' in out       # состояние копии — приговором вслед
+
+
+def test_cli_ask_dead_round_exits_4(sandbox, monkeypatch, capsys):
+    """`ask --wait` на мёртвом круге: 💀 в stdout (оркестратор читает stdout), код 4."""
+    _box(monkeypatch, sandbox, {})
+    monkeypatch.setattr(dsh_board, 'dsh_session_turn_reply', lambda *a, **kw: None)
+    monkeypatch.setattr(dsh_board, 'dsh_wait_dead_rounds',
+                        lambda *a, **kw: [{'session': 'card-1', 'title': 'card-1'}])
+
+    rc = dsh_board_cli_main(['ask', 'card-1', 'задача', '--wait', '--timeout', '5'])
+
+    assert rc == 4
+    out = capsys.readouterr().out
+    assert '💀' in out and 'dsh-board revive' in out
