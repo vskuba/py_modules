@@ -29,6 +29,14 @@ CODE_MAP_RENDER_COND = 60
 CODE_MAP_RENDER_KEYS = 6
 # Сколько шагов в полосе функции на схеме файла.
 CODE_MAP_RENDER_LANE = 18
+# Шагов в блок-схеме функции, методов в классе, функций файла в графе вызовов.
+CODE_MAP_RENDER_FLOW = 60
+CODE_MAP_RENDER_MEMBERS = 14
+# Больше классов — на диаграмме только связанные, остальные заметкой.
+CODE_MAP_RENDER_CLASSES = 8
+# Длина условия в ромбе блок-схемы: длиннее — ромб раздувается на пол-листа.
+CODE_MAP_RENDER_DIAMOND = 40
+CODE_MAP_RENDER_GRAPH = 30
 # Шагов в одном ряду полосы: длиннее — продолжение рядом ниже (схема не уезжает вбок).
 CODE_MAP_RENDER_ROW = 6
 CODE_MAP_RENDER_MERMAID ='https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js'
@@ -90,8 +98,13 @@ def code_map_render_overview(model: dict, findings: list) -> str:
     return '\n'.join(lines) + '\n' + _CLASSES
 
 
-def code_map_render_flow(scenario: dict, findings: list, shared: dict) -> str:
-    """Лента одного сценария: вход, данные, чужая система; условия — `opt`, находки — красным."""
+def code_map_render_flow(scenario: dict, findings: list, shared: dict, root: str = '', meta: list = None) -> str:
+    """Лента одного сценария: вход, данные, чужая система; условия — `opt`, находки — красным.
+
+    Args:
+        meta: список, куда по порядку сообщений ленты кладётся расшифровка каждого
+            (страница вешает её на подписи стрелок: n-я подпись — n-я запись).
+    """
     marked = {(item['file'], item['line']): item for item in findings}
     lines = ['sequenceDiagram', f'  participant S as ▶\u00a0{_clean(scenario["label"], 40)}',
              '  participant D as Данные и хранилище', '  participant X as Чужая система']
@@ -113,6 +126,11 @@ def code_map_render_flow(scenario: dict, findings: list, shared: dict) -> str:
             lines.append('  ' + '  ' * len(opened) + f'opt {cond}')
             opened.append(cond)
         pad = '  ' + '  ' * len(opened)
+        if meta is not None:
+            meta.append(_meta(step['label'], step['kind'] if step['kind'] != 'key' else step.get('op', 'read'),
+                              _rel(step['file'], root), step['line'],
+                              [f"в функции {step['via'].split('::')[-1]}()"]
+                              + [f'при условии: {_clean(cond, 120)}' for cond in step['conds']]))
         finding = marked.get((step['file'], step['line']))
         if finding and finding['level'] in ('crit', 'warn'):
             color = '198,40,40' if finding['level'] == 'crit' else '178,106,0'
@@ -128,7 +146,7 @@ def code_map_render_flow(scenario: dict, findings: list, shared: dict) -> str:
     return '\n'.join(lines) + '\n'
 
 
-def code_map_render_file(model: dict, path: str, root: str = '') -> str:
+def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = None) -> str:
     """Логика одного файла: каждая функция — полоса своих шагов по порядку исполнения.
 
     Полоса: что читает → кого зовёт → куда ходит → что пишет → что бросает. Перекрёстных стрелок
@@ -138,10 +156,12 @@ def code_map_render_file(model: dict, path: str, root: str = '') -> str:
 
     Args:
         path: файл относительно `root` (как в дереве).
+        meta: словарь, куда кладётся расшифровка вершин {id вершины: запись `_meta`}.
 
     Returns:
         Mermaid `flowchart TB`; пусто — функций в файле нет.
     """
+    meta = {} if meta is None else meta
     funcs = [func for func in model.get('funcs') or [] if _rel(func['file'], root) == path]
     if not funcs:
         return ''
@@ -150,17 +170,19 @@ def code_map_render_file(model: dict, path: str, root: str = '') -> str:
     idle = [func['name'] for func in funcs if not func['acts']]
     ids, lines, styles, previous = _Ids(), [_COMPACT, 'flowchart TB'], [], ''
     for func in busy:
-        steps = _code_map_render_file_steps(func, by_id, path, root)[:CODE_MAP_RENDER_LANE]
+        steps = _code_map_render_steps(func, by_id, path, root)[:CODE_MAP_RENDER_LANE]
         rows = [steps[start:start + CODE_MAP_RENDER_ROW] for start in range(0, len(steps), CODE_MAP_RENDER_ROW)] or [[]]
         for number, row in enumerate(rows):
             lane = ids.get('lane', f'{func["id"]}#{number}')
             title = f'{"▶" if func["entry"] else "ƒ"}\u00a0{_clean(func["name"])}()' if not number else '…'
+            meta[lane] = _code_map_render_func_meta(func, by_id, root)
             lines += [f'  subgraph {lane}["{title}"]', '    direction LR']
             chain = []
-            for text, kind, cond in row:
+            for step in row:
                 node = ids.get('s', f'{func["id"]}#{number}#{len(chain)}')
-                lines.append(f'    {node}{_code_map_render_shape(text, kind)}')
-                if cond:
+                lines.append(f'    {node}{_code_map_render_shape(step["text"], step["kind"])}')
+                meta[node] = _code_map_render_step_meta(step, func, path)
+                if step['cond']:
                     styles.append(f'  style {node} stroke-dasharray:5 3')
                 chain.append(node)
             if len(chain) > 1:
@@ -175,12 +197,13 @@ def code_map_render_file(model: dict, path: str, root: str = '') -> str:
     if idle:
         names = ', '.join(f'{name}()' for name in idle[:8]) + (f' +{len(idle) - 8}' if len(idle) > 8 else '')
         lines.append(f'  idle["без действий: {_clean(names, 160)}"]:::other')
+        meta['idle'] = _meta('функции без действий', 'function', path, 0, [f'{name}()' for name in idle])
         if previous:
             lines.append(f'  {previous} ~~~ idle')
     return '\n'.join(lines + styles) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 
-def code_map_render_dir(model: dict, prefix: str, findings: list, root: str = '') -> str:
+def code_map_render_dir(model: dict, prefix: str, findings: list, root: str = '', meta: dict = None) -> str:
     """Логика папки: файлы со связями, вызовы между ними и выходы наружу.
 
     Файлы без единой связи (их зовёт каркас: билдеры, фабрики) сворачиваются в одну вершину на
@@ -192,6 +215,7 @@ def code_map_render_dir(model: dict, prefix: str, findings: list, root: str = ''
     Returns:
         Mermaid `flowchart LR`; пусто — в папке нет функций.
     """
+    meta = {} if meta is None else meta
     funcs = model.get('funcs') or []
     inside = lambda rel: rel.startswith(prefix + '/') if prefix else True   # noqa: E731
     files = OrderedDict()
@@ -217,6 +241,7 @@ def code_map_render_dir(model: dict, prefix: str, findings: list, root: str = ''
                     node, shape, inner = target
                     edges[(ids.get('file', rel), node, shape)] += 1
                     linked.update({rel, inner} - {''})
+                    _code_map_render_dir_meta(meta, node, act, by_id, rel, root)
     groups = OrderedDict()
     for rel in files:
         inner = rel[len(prefix) + 1:] if prefix else rel
@@ -227,19 +252,168 @@ def code_map_render_dir(model: dict, prefix: str, findings: list, root: str = ''
         quiet = [rel for rel in members if rel not in linked]
         if group:
             lines += [f'  subgraph {ids.get("g", group)}["{_clean(group)}"]', '    direction TB']
+            meta[ids.get('g', group)] = _meta(group, 'dir', '', 0, [f'файлов: {len(members)}'])
         for rel in shown:
             entry = any(func['entry'] for func in files[rel])
+            meta[ids.get('file', rel)] = _code_map_render_file_meta(rel, files[rel])
             level = worst.get(rel) or ('entry' if entry else '')
             lines.append(f'    {ids.get("file", rel)}["{"▶\u00a0" if entry else ""}▤\u00a0{_clean(Path(rel).name)}"]'
                          + (f':::{level}' if level else ''))
         if quiet:
             names = ', '.join(Path(rel).stem for rel in quiet[:4]) + (f' +{len(quiet) - 4}' if len(quiet) > 4 else '')
             lines.append(f'    {ids.get("quiet", group)}["{len(quiet)} без связей в папке: {_clean(names, 120)}"]:::other')
+            meta[ids.get('quiet', group)] = _meta('файлы без связей в папке', 'file', '', 0,
+                                                  ['их зовёт каркас или код вне папки:'] + quiet)
         if group:
             lines.append('  end')
     for (source, target, shape), count in edges.items():
         label = f'-- "×{count}" -->' if count > 1 else '-->'
         lines.append(f'  {source} {label} {target}{shape}')
+    return '\n'.join(lines) + '\n' + _CLASSES + _LOGIC_CLASSES
+
+
+def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dict = None) -> str:
+    """Блок-схема одной функции: шаги по порядку, условия — ромбы с ветками «да» / «нет».
+
+    Строится по условиям шагов (`conds`): условие появилось — ромб и ветка «да», кончилось —
+    ветка «нет» из ромба идёт к следующему шагу после блока. Исключение обрывает ветку.
+
+    Returns:
+        Mermaid `flowchart TB`; пусто — у функции нет шагов.
+    """
+    meta = {} if meta is None else meta
+    path = _rel(func['file'], root)
+    steps = _code_map_render_steps(func, by_id, path, root, helpers=True)[:CODE_MAP_RENDER_FLOW]
+    ids, lines = _Ids(), [_COMPACT, 'flowchart TB']
+    lines.append(f'  st(["{"▶" if func["entry"] else "ƒ"} {_clean(func["name"])}()"]):::entry')
+    meta['st'] = _code_map_render_func_meta(func, by_id, root)
+    stack, tails = [], [('st', '')]
+    for index, step in enumerate(steps):
+        conds = [_clean(cond, CODE_MAP_RENDER_DIAMOND) for cond in step['conds']]
+        common = 0
+        while common < min(len(stack), len(conds)) and stack[common][0] == conds[common]:
+            common += 1
+        while len(stack) > common:
+            tails.append((stack.pop()[1], 'нет'))
+        for cond in conds[common:]:
+            decision = ids.get('d', f'{index}|{cond}')
+            lines.append(f'  {decision}{{"{cond}?"}}:::cond')
+            full = step['conds'][len(stack)] if len(stack) < len(step['conds']) else cond
+            meta[decision] = _meta(_clean(full, 300), 'cond', path, step['line'], ['да — шаги ниже по ветке', 'нет — к шагу после блока'])
+            lines += _code_map_render_edges(tails, decision)
+            tails = [(decision, 'да')]
+            stack.append((cond, decision))
+        node = ids.get('s', str(index))
+        lines.append(f'  {node}{_code_map_render_shape(step["text"], step["kind"])}')
+        meta[node] = _code_map_render_step_meta(step, func, path)
+        lines += _code_map_render_edges(tails, node)
+        tails = [] if step['kind'] == 'throw' else [(node, '')]
+    while stack:
+        tails.append((stack.pop()[1], 'нет'))
+    lines.append('  en(["конец"]):::fn')
+    meta['en'] = _meta('конец функции', 'fn', path, func['line'], ['возврат вызывающему'])
+    lines += _code_map_render_edges(tails, 'en')
+    return '\n'.join(lines) + '\n' + _CLASSES + _LOGIC_CLASSES + _FLOW_CLASSES
+
+
+def code_map_render_classes(funcs: list, by_id: dict, root: str = '', meta: dict = None) -> str:
+    """Диаграмма классов выбранного: классы с методами (+ публичный, − закрытый) и кто кого зовёт.
+
+    Функции без класса (модуль Python, JS) — псевдокласс с именем файла и пометкой «модуль».
+
+    Returns:
+        Mermaid `classDiagram`; пусто — функций нет.
+    """
+    meta = {} if meta is None else meta
+    if not funcs:
+        return ''
+    ids, groups = _Ids(), OrderedDict()
+    for func in funcs:
+        groups.setdefault((_rel(func['file'], root), func['cls']), []).append(func)
+    # Много классов — только связанные (кто-то зовёт или его зовут): несвязанные встают в один ряд
+    # и уводят лист вбок (02.12: 30 классов Nuvei — три видны, остальные за краем). Они — заметкой.
+    quiet = []
+    if len(groups) > CODE_MAP_RENDER_CLASSES:
+        linked = _code_map_render_linked(groups, by_id, root)
+        quiet = [key for key in groups if key not in linked]
+        groups = OrderedDict((key, members) for key, members in groups.items() if key in linked)
+    lines = ['classDiagram']
+    if quiet:
+        names = ', '.join(cls or Path(rel).stem for rel, cls in quiet[:6]) + (f' +{len(quiet) - 6}' if len(quiet) > 6 else '')
+        lines.append(f'  note "ещё {len(quiet)} без связей: {_clean(names, 140)}"')
+    calls = Counter()
+    for (rel, cls), members in groups.items():
+        node = ids.get('C', f'{rel}|{cls}')
+        name = cls or Path(rel).stem
+        lines.append(f'  class {node}["{_clean(name, 60)}"] {{')
+        if not cls:
+            lines.append('    <<модуль>>')
+        for func in members[:CODE_MAP_RENDER_MEMBERS]:
+            mark = '+' if func['public'] else '-'
+            lines.append(f'    {mark}{_code_map_render_member(func["name"])}()')
+        if len(members) > CODE_MAP_RENDER_MEMBERS:
+            lines.append(f'    +ещё_{len(members) - CODE_MAP_RENDER_MEMBERS}()')
+        lines.append('  }')
+        meta[node] = _meta(name, 'class', rel, members[0]['line'],
+                           [f'методов: {len(members)}'] + [f'{"▶ " if func["entry"] else ""}{func["name"]}()'
+                                                          for func in members[:12]], file=rel)
+        for func in members:
+            for act in func['acts']:
+                target = by_id.get(act.get('target') or '')
+                if act['kind'] == 'call' and target is not None:
+                    key = (_rel(target['file'], root), target['cls'])
+                    if key != (rel, cls):
+                        calls[(node, key)] += 1
+    for (source, key), count in calls.items():
+        target = ids.get('C', f'{key[0]}|{key[1]}')
+        if key not in groups:
+            lines.append(f'  class {target}["{_clean(key[1] or Path(key[0]).stem, 60)}"]')
+            meta[target] = _meta(key[1] or Path(key[0]).stem, 'class', key[0], 0, ['вне выбранного'], file=key[0])
+        lines.append(f'  {source} ..> {target} : зовёт{f" ×{count}" if count > 1 else ""}')
+    return '\n'.join(lines) + '\n'
+
+
+def code_map_render_calls(funcs: list, by_id: dict, root: str = '', meta: dict = None) -> str:
+    """Граф вызовов выбранного: функции группами по файлам и кто кого зовёт (×N).
+
+    Функции без единого вызова в выбранном не рисуются; вызов наружу — серым пунктиром.
+
+    Returns:
+        Mermaid `flowchart LR`; пусто — вызовов нет.
+    """
+    meta = {} if meta is None else meta
+    mine = {func['id'] for func in funcs}
+    edges = Counter()
+    for func in funcs:
+        for act in func['acts']:
+            if act['kind'] == 'call' and act.get('target') in by_id and act['target'] != func['id']:
+                edges[(func['id'], act['target'])] += 1
+    if not edges:
+        return ''
+    linked = {source for source, _ in edges} | {target for _, target in edges}
+    ids, files = _Ids(), OrderedDict()
+    for func in funcs:
+        if func['id'] in linked:
+            files.setdefault(_rel(func['file'], root), []).append(func)
+    lines = [_COMPACT, 'flowchart LR']
+    for rel, members in files.items():
+        group = ids.get('g', rel)
+        lines += [f'  subgraph {group}["▤ {_clean(Path(rel).name)}"]', '    direction TB']
+        meta[group] = _code_map_render_file_meta(rel, members)
+        for func in members[:CODE_MAP_RENDER_GRAPH]:
+            node = ids.get('f', func['id'])
+            lines.append(f'    {node}("{"▶" if func["entry"] else "ƒ"} {_clean(func["name"])}()")'
+                         f':::{"entry" if func["entry"] else "fn"}')
+            meta[node] = _code_map_render_func_meta(func, by_id, root)
+        lines.append('  end')
+    for (source, target), count in edges.items():
+        if target not in mine:
+            other = by_id[target]
+            who = f'{other["cls"]}.{other["name"]}' if other['cls'] else other['name']
+            lines.append(f'  {ids.get("o", target)}("↗ {_clean(who)}()"):::other')
+            meta[ids.get('o', target)] = _code_map_render_func_meta(other, by_id, root)
+        label = f'-- "×{count}" -->' if count > 1 else '-->'
+        lines.append(f'  {ids.get("f", source)} {label} {ids.get("f" if target in mine else "o", target)}')
     return '\n'.join(lines) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 
@@ -254,18 +428,13 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
     """
     shared = model.get('keys') or {}
     blocks = [('Передача данных между сценариями', 'Слева — кто пишет, в центре — данные, справа — кто читает.',
-               code_map_render_data(model), ''),
+               code_map_render_data(model)),
               ('Сценарии и чужие системы', 'Каждый вход и то, с чем он говорит. Цвет — худшая находка.',
-               code_map_render_overview(model, findings), '')]
-    for index, scenario in enumerate(model['scenarios']):
-        where = f'{_rel(scenario["file"], root)}:{scenario["line"]}'
-        blocks.append((scenario['label'], where, code_map_render_flow(scenario, findings, shared),
-                       f' id="sc-{index}" data-sc="{index}"'))
+               code_map_render_overview(model, findings))]
     sections = ''.join(
-        f'<section{attrs}><h2>{code_map_render_tree_icon("entry") if attrs else ""}{html.escape(head)}</h2>'
-        f'<p class="sub">{code_map_render_tree_icon("file") if attrs else ""}{html.escape(sub)}</p>'
+        f'<section><h2>{html.escape(head)}</h2><p class="sub">{html.escape(sub)}</p>'
         f'<div class="dia"><pre class="mermaid">{html.escape(text)}</pre></div></section>'
-        for head, sub, text, attrs in blocks if text)
+        for head, sub, text in blocks if text)
     rows = ''.join(
         f'<tr><td><span class="pill {item["level"]}">{_LEVEL[item["level"]]}</span></td>'
         f'<td>{html.escape(item["text"])}</td>'
@@ -275,20 +444,15 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
     tree, data = '', ''
     if facts:
         index = code_map_render_tree_index(model, findings, facts.get('funcs') or [], facts.get('paths') or [], root)
-        index['mermaid'] = CODE_MAP_RENDER_MERMAID
-        for path, card in index['files'].items():
-            card['logic'] = code_map_render_file(model, path, root)
-        for prefix, card in index['dirs'].items():
-            card['logic'] = code_map_render_dir(model, prefix, findings, root)
+        _code_map_render_views(index, model, findings, root)
         tree = code_map_render_tree_html(index, Path(root).name if root else 'код') + code_map_render_tree_legend()
         data = ('<script type="application/json" id="code-map-data">'
                 + json.dumps(index, ensure_ascii=False).replace('</', '<\\/') + '</script>')
-    tabs = ''.join(f'<button type="button" role="tab" id="tab-btn-{key}" aria-controls="tab-{key}" '
+    tabs = ''.join(f'<button type="button" role="tab" data-tab="{key}" '
                    f'aria-selected="{"true" if not number else "false"}">{html.escape(label)}</button>'
                    for number, (key, label) in enumerate(CODE_MAP_RENDER_TABS))
-    body = _BODY.format(tabs=tabs, tabs_js=_TABS_JS,
-                        rows=rows or '<tr><td colspan="4">находок нет</td></tr>', sections=sections, tree=tree,
-                        data=data)
+    body = _BODY.format(tabs=tabs, rows=rows or '<tr><td colspan="4">находок нет</td></tr>', sections=sections,
+                        tree=tree, data=data)
     style = '<style>' + _STYLE + CODE_MAP_RENDER_TREE_CSS + '</style>'
     script = f'<script>{CODE_MAP_RENDER_TREE_JS}</script>' if facts else ''
     if fragment:
@@ -300,45 +464,178 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
             f'</body></html>\n')
 
 
-def _code_map_render_file_steps(func, by_id, path, root) -> list:
-    """Шаги полосы функции: (подпись, вид, под условием ли); соседние ключи одного рода — одним шагом.
+def _code_map_render_views(index: dict, model: dict, findings: list, root: str) -> None:
+    """Схемы всех видов для дерева: на файл и папку — содержимое, классы, граф вызовов; на функцию —
+    блок-схема; на сценарий — последовательность. Каждая — {'text', 'meta'} для клика по вершине."""
+    funcs = model.get('funcs') or []
+    by_id = {func['id']: func for func in funcs}
+    shared = model.get('keys') or {}
+    index['mermaid'] = CODE_MAP_RENDER_MERMAID
+    index['flows'] = {}
+    for func in funcs:
+        if func['acts'] or func['entry']:
+            meta = {}
+            text = code_map_render_flowchart(func, by_id, root, meta)
+            who = f'{func["cls"]}.{func["name"]}' if func['cls'] else func['name']
+            index['flows'][func['id']] = {'text': text, 'meta': meta, 'label': f'{who}()', 'entry': func['entry'],
+                                          'file': _rel(func['file'], root)}
+    index['seqs'] = []
+    for scenario in model['scenarios']:
+        meta = []
+        text = code_map_render_flow(scenario, findings, shared, root, meta)
+        index['seqs'].append({'text': text, 'meta': meta, 'label': scenario['label'],
+                              'file': _rel(scenario['file'], root), 'line': scenario['line']})
 
-    Вид — ключ `CODE_MAP_RENDER_TREE_SHAPES`: он же задаёт форму вершины и строку легенды.
+    def views(own, content):
+        content_meta, classes_meta, calls_meta = {}, {}, {}
+        return {'content': {'text': content(content_meta), 'meta': content_meta},
+                'classes': {'text': code_map_render_classes(own, by_id, root, classes_meta), 'meta': classes_meta},
+                'calls': {'text': code_map_render_calls(own, by_id, root, calls_meta), 'meta': calls_meta}}
+
+    for path, card in index['files'].items():
+        own = [func for func in funcs if _rel(func['file'], root) == path]
+        card['views'] = views(own, lambda meta, path=path: code_map_render_file(model, path, root, meta))
+        card['fns'] = _code_map_render_fns(own, index['flows'])
+    for prefix, card in index['dirs'].items():
+        own = [func for func in funcs if not prefix or _rel(func['file'], root).startswith(prefix + '/')]
+        card['views'] = views(own, lambda meta, prefix=prefix: code_map_render_dir(model, prefix, findings, root, meta))
+        card['fns'] = _code_map_render_fns(own, index['flows'])
+
+
+def _code_map_render_fns(own: list, flows: dict) -> list:
+    """Функции для переключателя блок-схемы: входы первыми, потом с действиями — по порядку в коде."""
+    ranked = sorted((func for func in own if func['id'] in flows), key=lambda func: (not func['entry'], func['line']))
+    return [func['id'] for func in ranked]
+
+
+def _meta(title, kind, where='', line=0, details=None, fn='', file='') -> dict:
+    """Расшифровка вершины для страницы: заголовок, вид, место в коде, подробности, переходы.
+
+    Args:
+        where: файл, где элемент лежит (строка `line` в нём); `file` — файл, который открыть кнопкой;
+            `fn` — функция, чью блок-схему показать кнопкой.
+    """
+    item = {'t': str(title), 'k': kind, 'f': where, 'l': line, 'd': [str(row) for row in (details or [])]}
+    if fn:
+        item['fn'] = fn
+    if file:
+        item['file'] = file
+    return item
+
+
+def _code_map_render_func_meta(func, by_id, root) -> dict:
+    """Расшифровка функции: что она делает — её действия коротко, вход ли она, где лежит."""
+    rows = ['вход: её зовёт каркас (контроллер, очередь, CLI)'] if func['entry'] else []
+    for act in func['acts'][:12]:
+        kind = act['kind']
+        if kind == 'call' and act.get('target') in by_id:
+            target = by_id[act['target']]
+            rows.append(f'зовёт {target["cls"] + "." if target["cls"] else ""}{target["name"]}()')
+        elif kind == 'key':
+            rows.append(f'{"пишет" if act["op"] == "write" else "читает"} {act["family"]}.{act["label"]}')
+        elif kind in _KIND_WORDS:
+            rows.append(f'{_KIND_WORDS[kind]}: {act["label"]}')
+    if len(func['acts']) > 12:
+        rows.append(f'… ещё действий: {len(func["acts"]) - 12}')
+    who = f'{func["cls"]}.{func["name"]}' if func['cls'] else func['name']
+    return _meta(f'{who}()', 'entry' if func['entry'] else 'function', _rel(func['file'], root), func['line'],
+                 rows or ['действий нет'], fn=func['id'], file=_rel(func['file'], root))
+
+
+def _code_map_render_step_meta(step, func, path) -> dict:
+    rows = [f'в функции {func["name"]}()'] + [f'при условии: {_clean(cond, 120)}' for cond in step['conds']]
+    return _meta(step['text'], step['kind'], path, step['line'], rows, fn=step.get('target') or '')
+
+
+def _code_map_render_file_meta(rel, members) -> dict:
+    entries = [func['name'] + '()' for func in members if func['entry']]
+    acts = sum(len(func['acts']) for func in members)
+    rows = [f'функций: {len(members)}, действий: {acts}'] + [f'вход: {name}' for name in entries]
+    return _meta(Path(rel).name, 'file', rel, 0, rows, file=rel)
+
+
+def _code_map_render_dir_meta(meta, node, act, by_id, rel, root) -> None:
+    """Расшифровка цели стрелки на схеме папки: чужой файл, адрес, хранилище — кто туда ходит."""
+    if node in meta:
+        meta[node]['d'] = sorted(set(meta[node]['d'] + [f'из {Path(rel).name}']))
+        return
+    if act['kind'] == 'call':
+        other = _rel(by_id[act['target']]['file'], root)
+        meta[node] = _meta(Path(other).name, 'other', other, 0, [f'из {Path(rel).name}'], file=other)
+    else:
+        meta[node] = _meta(act['label'] if act['kind'] == 'external' else _KIND_WORDS[act['kind']], act['kind'],
+                           '', 0, [f'из {Path(rel).name}'])
+
+
+def _code_map_render_linked(groups, by_id, root) -> set:
+    """Классы (файл, класс), у которых есть вызов к другому классу или от другого класса."""
+    linked = set()
+    for key, members in groups.items():
+        for func in members:
+            for act in func['acts']:
+                target = by_id.get(act.get('target') or '')
+                if act['kind'] == 'call' and target is not None:
+                    other = (_rel(target['file'], root), target['cls'])
+                    if other != key:
+                        linked.update({key, other})
+    return linked
+
+
+def _code_map_render_edges(tails, target) -> list:
+    return [f'  {source} -->|{label}| {target}' if label else f'  {source} --> {target}' for source, label in tails]
+
+
+def _code_map_render_member(name: str) -> str:
+    """Имя метода для `classDiagram`: только буквы, цифры и `_` (иначе разбор ломается)."""
+    return re.sub(r'\W', '_', name) or '_'
+
+
+def _code_map_render_steps(func, by_id, path, root, helpers: bool = False) -> list:
+    """Шаги функции: {'text', 'kind', 'cond', 'conds', 'line', 'target'}; соседние ключи одного рода — одним.
+
+    Вид (`kind`) — ключ `CODE_MAP_RENDER_TREE_SHAPES`: он задаёт форму вершины и строку легенды.
+    `helpers` — оставлять ли вызовы своих функций без действий (в блок-схеме нужны, в полосе шум).
     """
     steps = []
     for act in func['acts']:
-        kind, cond = act['kind'], bool(act['cond'])
+        kind = act['kind']
+        conds = act.get('conds') or ([act['cond']] if act.get('cond') else [])
+        step = {'cond': bool(conds), 'conds': conds, 'line': act['line'], 'target': ''}
         if kind == 'call':
             target = by_id.get(act['target'])
             if target is None:
                 continue
+            step['target'] = target['id']
             if _rel(target['file'], root) == path:
-                if not target['acts']:
+                if not target['acts'] and not helpers:
                     continue                           # свой помощник без действий — шум полосы
-                steps.append((f'→ {_clean(target["name"])}()', 'entry' if target['entry'] else 'fn', cond))
+                steps.append(dict(step, text=f'→ {_clean(target["name"])}()', kind='entry' if target['entry'] else 'fn'))
             else:
                 who = f'{target["cls"]}.{target["name"]}' if target['cls'] else target['name']
-                steps.append((f'↗ {_clean(who)}()', 'other', cond))
+                steps.append(dict(step, text=f'↗ {_clean(who)}()', kind='other'))
         elif kind == 'external':
-            steps.append((_clean(act['label']), 'ext', cond))
+            steps.append(dict(step, text=_clean(act['label']), kind='ext'))
         elif kind in ('db', 'queue'):
-            steps.append(('запись в хранилище' if kind == 'db' else 'в очередь', kind, cond))
+            steps.append(dict(step, text='запись в хранилище' if kind == 'db' else 'в очередь', kind=kind))
         elif kind == 'throw':
-            steps.append((f'✖ {_clean(act["label"])}', 'throw', cond))
+            steps.append(dict(step, text=f'✖ {_clean(act["label"])}', kind='throw'))
         elif kind == 'drop':
-            steps.append((f'⚠ результат {_clean(act["label"])}() выброшен', 'drop', cond))
+            steps.append(dict(step, text=f'⚠ результат {_clean(act["label"])}() выброшен', kind='drop'))
         elif kind == 'table':
-            steps.append((f'таблица: {act["label"]} записей', 'table', cond))
+            steps.append(dict(step, text=f'таблица: {act["label"]} записей', kind='table'))
         elif kind == 'key':
             op = 'write' if act['op'] == 'write' else 'read'
             head = f'{"пишет" if op == "write" else "читает"} {act["family"] or "данные"}'
-            if steps and steps[-1][1] == op and steps[-1][0].startswith(head + ':'):
-                names = steps[-1][0][len(head) + 2:]
+            last = steps[-1] if steps else None
+            if last and last['kind'] == op and last['text'].startswith(head + ':') and last['conds'] == conds:
+                names = last['text'][len(head) + 2:]
                 if act['label'] not in names.split(', '):
-                    steps[-1] = (f'{head}: {names}, {_clean(act["label"])}', op, steps[-1][2] or cond)
+                    last['text'] = f'{head}: {names}, {_clean(act["label"])}'
                 continue
-            steps.append((f'{head}: {_clean(act["label"])}', op, cond))
-    return [(_code_map_render_keys(text), kind, cond) for text, kind, cond in steps]
+            steps.append(dict(step, text=f'{head}: {_clean(act["label"])}', kind=op))
+    for step in steps:
+        step['text'] = _code_map_render_keys(step['text'])
+    return steps
 
 
 def _code_map_render_shape(text: str, kind: str) -> str:
@@ -419,6 +716,9 @@ def _rel(path: str, root: str) -> str:
 
 
 _LEVEL = {'crit': 'дефект', 'warn': 'риск', 'minor': 'мелочь'}
+_KIND_WORDS = {'external': 'чужая система', 'db': 'запись в хранилище', 'queue': 'очередь', 'throw': 'исключение',
+               'drop': 'результат проверки выброшен', 'table': 'таблица, записей'}
+_FLOW_CLASSES = '  classDef cond fill:#fff8e1,stroke:#9a6700,color:#3d2a00\n'
 _STYLE = '''
 :root { --bg:#f6f7f9; --panel:#fff; --fg:#17202b; --muted:#5a6573; --line:#dde2e8; --accent:#1f5fbf;
   --hover:#eef2f7; --sel:#dce7f8; --crit:#c62828; --crit-bg:#fdecec; --warn:#b26a00; --warn-bg:#fff4e0;
@@ -458,28 +758,14 @@ td .ico, .sub .ico { margin-right:5px; vertical-align:-3px; }
 .tabs [role=tab][aria-selected=true] { color:var(--fg); border-bottom-color:var(--accent); }
 '''
 _BODY = '''<div class="layout">{tree}<main>
-<nav class="tabs" role="tablist" aria-label="Разделы">{tabs}</nav>
-<div class="tab-panel" id="tab-content" role="tabpanel" aria-labelledby="tab-btn-content">
-<section id="file-card" hidden></section>
+<nav class="tabs" role="tablist" aria-label="Виды схем">{tabs}</nav>
+<section id="main-view" class="main-view" role="tabpanel" aria-live="polite"></section>
+<section id="explain" class="explain"></section>
 <section><h2>Находки</h2><div class="dia"><table><thead><tr><th>Уровень</th><th>Что</th><th>Сценарий</th>
 <th>Где</th></tr></thead><tbody>{rows}</tbody></table></div></section>
 {sections}
-</div>
-</main></div>{data}<script>{tabs_js}</script>'''
-# Вкладки над содержимым: (id, подпись). Новая вкладка — строка здесь и панель `tab-<id>` в `_BODY`.
-CODE_MAP_RENDER_TABS = (('content', 'Содержимое'),)
-_TABS_JS = '''
-(function () {
-  var tabs = document.querySelectorAll('.tabs [role=tab]');
-  tabs.forEach(function (tab) {
-    tab.addEventListener('click', function () {
-      tabs.forEach(function (other) {
-        var on = other === tab;
-        other.setAttribute('aria-selected', on ? 'true' : 'false');
-        var panel = document.getElementById(other.getAttribute('aria-controls'));
-        if (panel) { panel.hidden = !on; }
-      });
-    });
-  });
-})();
-'''
+</main></div>{data}'''
+# Вкладки — виды схем для главного блока: (id, подпись). Схему вида строит `_code_map_render_views`.
+CODE_MAP_RENDER_TABS = (('content', 'Содержимое'), ('flow', 'Блок-схема'), ('sequence', 'Последовательность'),
+                        ('classes', 'Классы'), ('calls', 'Граф вызовов'))
+

@@ -82,7 +82,7 @@ def _code_map_model_digest(func, resolve, entries) -> dict:
     for event in func['events']:
         kind = event['kind']
         cond = event['conds'][-1] if event['conds'] else ''
-        here = {'line': event['line'], 'cond': cond}
+        here = {'line': event['line'], 'cond': cond, 'conds': list(event['conds'])}
         if kind == 'call':
             callee = resolve.callee(func, event)
             if callee is not None:
@@ -105,7 +105,7 @@ def _code_map_model_digest(func, resolve, entries) -> dict:
         elif kind == 'ret' and event.get('items'):
             acts.append(dict(here, kind='table', label=str(event['items'])))
     return {'id': func['id'], 'name': func['name'], 'cls': func['cls'], 'file': func['file'], 'line': func['line'],
-            'entry': func['id'] in entries, 'acts': acts}
+            'entry': func['id'] in entries, 'public': func['public'], 'acts': acts}
 
 
 class _Resolver:

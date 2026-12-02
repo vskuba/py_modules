@@ -134,9 +134,28 @@ def test_render_data_and_flow_are_mermaid(php):
 
 
 def test_code_map_writes_page_and_model(php, tmp_path):
+    import json
+    import re
     result = code_map([str(php)], str(tmp_path / 'out'))
-    assert (tmp_path / 'out' / 'index.html').read_text().count('class="mermaid"') >= 3
+    page = (tmp_path / 'out' / 'index.html').read_text()
+    assert page.count('class="mermaid"') == 2 and 'data-tab="flow"' in page and 'data-tab="classes"' in page
+    data = json.loads(re.search(r'id="code-map-data">(.*?)</script>', page, re.S).group(1).replace('<\\/', '</'))
+    root = data['dirs']['']
+    assert {'content', 'classes', 'calls'} <= set(root['views']) and root['views']['classes']['text'].startswith('classDiagram')
+    assert data['flows'] and all(flow['text'].count('flowchart TB') == 1 for flow in data['flows'].values())
+    assert len(data['seqs']) == result['scenarios'] and all(isinstance(seq['meta'], list) for seq in data['seqs'])
     assert result['scenarios'] >= 3 and result['langs'] == ['php']
+
+
+def test_flowchart_has_decisions_with_yes_no_branches(php):
+    from code_.map.code_map_render import code_map_render_flowchart
+    model = _model(php)
+    by_id = {func['id']: func for func in model['funcs']}
+    handle = next(func for func in model['funcs'] if func['name'] == 'handle')
+    meta = {}
+    text = code_map_render_flowchart(handle, by_id, str(php), meta)
+    assert '-->|да|' in text and '-->|нет|' in text and 'en(["конец"])' in text
+    assert any(item['k'] == 'cond' for item in meta.values()) and meta['st']['fn'] == handle['id']
 
 
 def test_tree_lists_all_files_and_cards_know_actions_and_scenarios(php, tmp_path):

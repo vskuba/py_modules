@@ -273,16 +273,32 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .dot { width:8px; height:8px; border-radius:50%; flex:none; }
 .dot.inline { display:none; }
 .dot.crit { background:var(--crit); } .dot.warn { background:var(--warn); } .dot.minor { background:var(--minor); }
-#file-card { border-color:var(--accent); }
-#file-card h2 { font-family:ui-monospace, monospace; font-size:16px; word-break:break-all; }
-#file-card .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:14px; margin-top:10px; }
-#file-card h3 { margin:0 0 6px; font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
-#file-card ul { margin:0; padding-left:18px; } #file-card li { margin:2px 0; overflow-wrap:anywhere; }
-#file-card .grid > div { min-width:0; }
+#main-view { border-color:var(--accent); min-height:240px; }
+#main-view h2, #explain h2 { font-size:17px; } #main-view h2 { font-family:ui-monospace, monospace; word-break:break-all; }
+#main-view .logic:empty { display:none; }
+.chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+.chip { all:unset; cursor:pointer; display:inline-flex; align-items:center; gap:5px; padding:4px 10px; font-size:12.5px;
+  border:1px solid var(--line); border-radius:999px; color:var(--fg); }
+.chip:hover, .chip:focus-visible { background:var(--hover); outline:none; } .chip.on { background:var(--sel); border-color:var(--accent); }
+.chip .ico { width:13px; height:13px; }
+.clickable { cursor:pointer; } g.clickable:hover > rect, g.clickable:hover > polygon, g.clickable:hover > path { filter:brightness(.94); }
+.picked { filter:drop-shadow(0 0 3px var(--accent)) drop-shadow(0 0 1px var(--accent)); }
+text.clickable:hover { text-decoration:underline; }
+#explain .ex-head { display:flex; align-items:center; gap:8px; margin-top:8px; font-size:15px; }
+#explain .ex-head .ico { width:18px; height:18px; } #explain .where { margin:6px 0; }
+#explain ul { margin:8px 0 0; padding-left:18px; } #explain .grid ul { padding-left:0; list-style:none; }
+#explain .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:14px; margin-top:10px; }
+#explain .grid > div { min-width:0; } #explain li { margin:3px 0; overflow-wrap:anywhere; }
+#explain h3 { margin:0 0 6px; font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+#explain .ico, #main-view h2 .ico { margin-right:5px; vertical-align:-3px; }
+.acts-row { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.act { all:unset; cursor:pointer; display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border-radius:6px;
+  border:1px solid var(--accent); color:var(--accent); font-size:13px; font-weight:600; }
+.act:hover, .act:focus-visible { background:var(--sel); outline:none; }
+#explain .ln { word-break:break-all; }
 .ln { font-family:ui-monospace, monospace; font-size:12px; color:var(--accent); text-decoration:none; }
 .ln:hover { text-decoration:underline; }
 .kind { font:600 11px ui-monospace, monospace; color:var(--muted); }
-section.dim { opacity:.35; } section.hit { box-shadow:0 0 0 2px var(--accent); }
 .close { float:right; cursor:pointer; background:none; border:1px solid var(--line); color:var(--fg);
   border-radius:4px; padding:2px 8px; }
 
@@ -315,10 +331,6 @@ section.dim { opacity:.35; } section.hit { box-shadow:0 0 0 2px var(--accent); }
 .ico-external, .ico-db, .ico-queue { color:#2e7d32; } .ico-read, .ico-write, .ico-table, .ico-key { color:var(--accent); }
 .ico-throw { color:var(--warn); } .ico-drop { color:var(--crit); }
 .with-ico { display:inline-flex; align-items:center; gap:6px; vertical-align:middle; }
-#file-card h2 .ico, section > h2 .ico { width:18px; height:18px; margin-right:6px; vertical-align:-3px; }
-#file-card li { list-style:none; } #file-card ul { padding-left:0; }
-#file-card li .ico { margin-right:5px; vertical-align:-3px; }
-#file-card .ln { word-break:break-all; }
 .legend .acts, .legend .dot { margin-left:0; } .legend .acts { width:44px; text-align:center; flex:none; }
 .legend .dot { margin:0 18px; }
 .s-entry { fill:#e8f0fc; stroke:#1f5fbf; stroke-width:2; } .s-fn { fill:#f6f7f9; stroke:#5a6573; }
@@ -333,18 +345,33 @@ CODE_MAP_RENDER_TREE_JS = '''
 (function () {
   var el = document.getElementById('code-map-data');
   if (!el) { return; }
-  var data = JSON.parse(el.textContent), card = document.getElementById('file-card'), seq = 0;
-  var KIND = {external: 'чужая система', db: 'запись', queue: 'очередь', 'throw': 'исключение',
-              drop: 'проверка выброшена', key: 'ключ'};
+  var data = JSON.parse(el.textContent), view = document.getElementById('main-view');
+  var explain = document.getElementById('explain'), seq = 0;
+  var state = {type: 'dir', key: '', tab: 'content', fn: null, sc: null};
+  var KIND = {external: 'чужая система', ext: 'чужая система', db: 'хранилище', queue: 'очередь', 'throw': 'исключение',
+    drop: 'проверка выброшена', table: 'таблица', read: 'чтение данных', write: 'запись данных', key: 'ключ',
+    fn: 'своя функция', entry: 'функция-вход', other: 'функция другого файла', 'function': 'функция',
+    'class': 'класс', file: 'файл', dir: 'папка', cond: 'условие'};
+  var ICON = {external: 'external', ext: 'external', db: 'db', queue: 'queue', 'throw': 'throw', drop: 'drop',
+    table: 'table', read: 'read', write: 'write', key: 'key', fn: 'function', entry: 'entry', other: 'function',
+    'function': 'function', 'class': 'class', file: 'file', dir: 'folder', cond: 'drop'};
+  var TAB = {
+    content: 'Что делает выбранное: у файла — каждая функция полосой шагов, у папки — файлы, вызовы и выходы наружу.',
+    flow: 'Блок-схема функции: шаги по порядку, условия — ромбы с ветками «да» и «нет». Функцию выберите ниже.',
+    sequence: 'Последовательность: как сценарий, проходящий через выбранное, обменивается сообщениями. Сценарий — ниже.',
+    classes: 'Классы выбранного: методы (+ публичный, − закрытый) и кто кого зовёт.',
+    calls: 'Граф вызовов: функции выбранного по файлам и кто кого вызывает.'};
   var LEVEL = {crit: 'дефект', warn: 'риск', minor: 'мелочь'};
   function esc(text) { var d = document.createElement('div'); d.textContent = String(text); return d.innerHTML; }
+  function ico(name) { return data.icons[name] || ''; }
   function link(path, line) {
+    if (!path || !line) { return ''; }
     var file = data.root ? data.root + '/' + path : path;
     return '<a class="ln" target="_blank" rel="noopener" title="открыть в IDE" href="' + data.ide + '?file=' +
       encodeURIComponent(file) + '&line=' + line + '">:' + line + '</a>';
   }
   function list(rows, fn) { return rows.length ? '<ul>' + rows.map(fn).join('') + '</ul>' : '<p class="sub">нет</p>'; }
-  // Mermaid: в артефакте его даёт страница, в отдельном файле — наш скрипт; нет — грузим сами.
+  function info() { return state.type === 'dir' ? data.dirs[state.key] : data.files[state.key]; }
   function mermaidReady() {
     return new Promise(function (ok, fail) {
       if (window.mermaid && window.mermaid.render) { ok(window.mermaid); return; }
@@ -355,85 +382,138 @@ CODE_MAP_RENDER_TREE_JS = '''
       document.head.appendChild(s);
     });
   }
-  function draw(box, text) {
-    if (!text) { box.innerHTML = '<p class="sub">логики нет — в файле нет функций</p>'; return; }
+  function draw(box, item) {
     box.textContent = 'рисую схему…';
-    mermaidReady().then(function (m) { return m.render('code-map-logic-' + (++seq), text); })
+    mermaidReady().then(function (m) { return m.render('code-map-view-' + (++seq), item.text); })
       .then(function (out) {
         box.innerHTML = out.svg;
-        // Mermaid ставит width=100%: схема ужимается под карточку и текст мельчает. Натуральная
-        // ширина из viewBox — схема в свою величину, шире карточки — прокрутка.
+        // Mermaid ставит width=100%: ширина по viewBox — схема в свою величину, шире блока — прокрутка.
         var svg = box.querySelector('svg'), vb = svg && svg.viewBox && svg.viewBox.baseVal;
         if (vb && vb.width) { svg.setAttribute('width', vb.width); svg.style.width = vb.width + 'px'; }
+        if (svg) { clickable(svg, item.meta); }
       })
-      .catch(function (e) { box.innerHTML = '<p class="sub">схему не нарисовать: ' + esc(e && e.message || e) + '</p><pre class="mono">' + esc(text) + '</pre>'; });
+      .catch(function (e) { box.innerHTML = '<p class="sub">схему не нарисовать: ' + esc(e && e.message || e) +
+        '</p><pre class="mono">' + esc(item.text) + '</pre>'; });
   }
-  function mark(button, scenarios) {
-    document.querySelectorAll('.tree .sel').forEach(function (n) { n.classList.remove('sel'); });
-    button.classList.add('sel');
-    document.querySelectorAll('section[data-sc]').forEach(function (s) {
-      var on = scenarios.indexOf(Number(s.dataset.sc)) >= 0;
-      s.classList.toggle('hit', on); s.classList.toggle('dim', !on);
+  // Клик по вершине: id вершины Mermaid содержит наш id («flowchart-s3-12», «classId-C0-1») — по нему
+  // берём расшифровку; у последовательности подписи стрелок идут по порядку записей.
+  function clickable(svg, meta) {
+    if (Array.isArray(meta)) {
+      svg.querySelectorAll('.messageText').forEach(function (text, i) {
+        if (!meta[i]) { return; }
+        text.classList.add('clickable');
+        text.addEventListener('click', function () { pick(text); explainItem(meta[i]); });
+      });
+      return;
+    }
+    svg.querySelectorAll('g.node, g.cluster, g[id^=classId]').forEach(function (g) {
+      var key = (g.id || '').split('-').filter(function (part) { return meta[part]; })[0];
+      if (!key) { return; }
+      g.classList.add('clickable');
+      g.addEventListener('click', function (e) { e.stopPropagation(); pick(g); explainItem(meta[key]); });
     });
   }
-  function reset() {
-    card.hidden = true;
-    document.querySelectorAll('.tree .sel').forEach(function (n) { n.classList.remove('sel'); });
-    document.querySelectorAll('section[data-sc]').forEach(function (s) { s.classList.remove('dim', 'hit'); });
+  function pick(node) {
+    view.querySelectorAll('.picked').forEach(function (n) { n.classList.remove('picked'); });
+    node.classList.add('picked');
   }
-  function ico(name) { return data.icons[name] || ''; }
-  var KIND_ICO = {external: 'external', db: 'db', queue: 'queue', 'throw': 'throw', drop: 'drop', table: 'table'};
-  function scenarios(rows) {
-    return list(rows, function (i) {
-      return '<li>' + ico('entry') + '<a class="ln" href="#sc-' + i + '">' + esc(data.scenarios[i]) + '</a></li>'; });
+  function chips(ids, current, label, attr) {
+    return '<div class="chips" role="group">' + ids.map(function (id) {
+      return '<button type="button" class="chip' + (String(id) === String(current) ? ' on' : '') + '" ' + attr +
+        '="' + esc(id) + '">' + label(id) + '</button>'; }).join('') + '</div>';
+  }
+  function current() {
+    var it = info(), tab = state.tab;
+    if (tab === 'flow') {
+      var fns = it.fns.slice();
+      if (state.fn && data.flows[state.fn] && fns.indexOf(state.fn) < 0) { fns.unshift(state.fn); }
+      if (!state.fn || fns.indexOf(state.fn) < 0) { state.fn = fns[0] || null; }
+      return {item: state.fn ? data.flows[state.fn] : null, empty: 'у выбранного нет функций с шагами',
+        chips: fns.length ? chips(fns, state.fn, function (id) {
+          var f = data.flows[id]; return ico(f.entry ? 'entry' : 'function') + esc(f.label); }, 'data-fn') : ''};
+    }
+    if (tab === 'sequence') {
+      var scs = it.scenarios.slice();
+      if (state.sc === null || scs.indexOf(state.sc) < 0) { state.sc = scs.length ? scs[0] : null; }
+      return {item: state.sc === null ? null : data.seqs[state.sc], empty: 'через выбранное не проходит ни один сценарий',
+        chips: scs.length ? chips(scs, state.sc, function (i) { return ico('entry') + esc(data.seqs[i].label); }, 'data-sc') : ''};
+    }
+    return {item: it.views[tab], empty: tab === 'calls' ? 'вызовов между функциями нет' : 'схемы этого вида нет', chips: ''};
+  }
+  function render() {
+    var it = info();
+    if (!it) { return; }
+    var c = current(), name = state.key || (data.rootName || 'весь код');
+    view.innerHTML = '<h2>' + ico(state.type === 'dir' ? 'folder-open' : 'file') + esc(name + (state.type === 'dir' ? '/' : '')) +
+      '</h2><p class="sub">' + TAB[state.tab] + '</p>' + c.chips + '<div class="logic"></div>';
+    view.querySelectorAll('[data-fn]').forEach(function (b) {
+      b.addEventListener('click', function () { state.fn = b.dataset.fn; render(); }); });
+    view.querySelectorAll('[data-sc]').forEach(function (b) {
+      b.addEventListener('click', function () { state.sc = Number(b.dataset.sc); render(); }); });
+    var box = view.querySelector('.logic');
+    if (c.item && c.item.text) { draw(box, c.item); } else { box.innerHTML = '<p class="sub">' + esc(c.empty) + '</p>'; }
+    summary();
   }
   function finding(f, path) {
-    return '<li><span class="dot ' + f.level + ' inline"></span><span class="pill ' + f.level + '">' + LEVEL[f.level] +
-      '</span> ' + esc(f.text) + ' ' + (path ? '' : ico('file') + esc(f.file)) + link(path || f.file, f.line) + '</li>';
+    return '<li><span class="pill ' + f.level + '">' + LEVEL[f.level] + '</span> ' + esc(f.text) + ' ' +
+      (path ? '' : ico('file') + esc(f.file)) + link(path || f.file, f.line) + '</li>';
   }
-  function open(icon, head, sub, text, grid) {
-    card.innerHTML = '<button type="button" class="close">закрыть</button><h2>' + ico(icon) + esc(head) + '</h2>' +
-      '<p class="sub">' + sub + '</p><div class="logic"></div><div class="grid">' + grid + '</div>';
-    card.hidden = false;
-    card.querySelector('.close').addEventListener('click', reset);
-    draw(card.querySelector('.logic'), text);
-    card.scrollIntoView({behavior: 'smooth', block: 'start'});
-  }
-  function showFile(path, button) {
-    var info = data.files[path];
-    if (!info) { return; }
-    mark(button, info.scenarios);
-    open('file', path, 'Логика файла: каждая функция (ƒ, ▶ — вход) полосой своих шагов. Формы — в легенде справа.', info.logic,
-      '<div><h3>Сценарии через файл</h3>' + scenarios(info.scenarios) + '</div>' +
-      '<div><h3>Действия</h3>' + list(info.steps, function (s) {
-        var name = s.kind === 'key' ? (s.op === 'write' ? 'write' : 'read') : (KIND_ICO[s.kind] || 'function');
-        return '<li>' + ico(name) + '<span class="kind">' + esc(KIND[s.kind] || s.kind) + (s.op ? ' · ' + (s.op === 'write' ?
-          'пишет' : 'читает') : '') + '</span> ' + esc(s.label) + ' ' + link(path, s.line) +
-          ' <span class="sub">' + esc(s.via) + '</span></li>'; }) + '</div>' +
-      '<div><h3>Находки</h3>' + list(info.findings, function (f) { return finding(f, path); }) + '</div>' +
-      '<div><h3>Функции</h3>' + list(info.funcs, function (f) {
+  function summary() {
+    var it = info(), file = state.type === 'file';
+    explain.innerHTML = '<h2>Расшифровка</h2><p class="sub">Нажмите на элемент схемы — здесь появится, что это и где ' +
+      'оно в коде. Пока — сводка по выбранному.</p><div class="grid">' +
+      '<div><h3>Сценарии</h3>' + list(it.scenarios, function (i) {
+        return '<li>' + ico('entry') + '<a class="ln" href="#" data-goto-sc="' + i + '">' + esc(data.scenarios[i]) + '</a></li>'; }) + '</div>' +
+      (file ? '<div><h3>Функции</h3>' + list(it.funcs, function (f) {
         return '<li>' + (f.cls ? ico('class') + esc(f.cls) + ' · ' : '') + ico(f.entry ? 'entry' : 'function') +
-          esc(f.name) + '() ' + link(path, f.line) + '</li>'; }) + '</div>');
-  }
-  function showDir(prefix, button) {
-    var info = data.dirs[prefix];
-    if (!info) { return; }
-    mark(button, info.scenarios);
-    open('folder-open', (prefix || 'весь код') + '/', 'Логика папки: файлы (▤, ▶ — есть вход), вызовы между ними и выходы наружу.',
-      info.logic,
-      '<div><h3>Сценарии</h3>' + scenarios(info.scenarios) + '</div>' +
-      '<div><h3>Файлы</h3>' + list(info.files, function (f) {
+          esc(f.name) + '() ' + link(state.key, f.line) + '</li>'; }) + '</div>'
+        : '<div><h3>Файлы</h3>' + list(it.files, function (f) {
         return '<li>' + ico('file') + '<a class="ln" href="#" data-open="' + esc(f.path) + '">' + esc(f.path) + '</a>' +
-          (f.acts ? ' <span class="sub">' + f.acts + '</span>' : '') + '</li>'; }) + '</div>' +
-      '<div><h3>Находки</h3>' + list(info.findings, function (f) { return finding(f, ''); }) + '</div>');
-    card.querySelectorAll('[data-open]').forEach(function (a) {
-      a.addEventListener('click', function (e) {
-        e.preventDefault();
-        var b = document.querySelector('.tree [data-file="' + a.dataset.open.replace(/"/g, '') + '"]');
-        if (b) { showFile(a.dataset.open, b); }
-      });
-    });
+          (f.acts ? ' <span class="sub">' + f.acts + '</span>' : '') + '</li>'; }) + '</div>') +
+      '<div><h3>Находки</h3>' + list(it.findings, function (f) { return finding(f, file ? state.key : ''); }) + '</div></div>';
+    wire(explain);
   }
+  function explainItem(m) {
+    var actions = '';
+    if (m.fn && data.flows[m.fn]) { actions += '<button type="button" class="act" data-goto-fn="' + esc(m.fn) + '">' + ico('function') + 'Блок-схема функции</button>'; }
+    if (m.file && data.files[m.file] && !(state.type === 'file' && state.key === m.file)) {
+      actions += '<button type="button" class="act" data-open="' + esc(m.file) + '">' + ico('file') + 'Открыть файл</button>'; }
+    explain.innerHTML = '<h2>Расшифровка</h2><div class="ex-head">' + ico(ICON[m.k] || 'function') + '<b>' + esc(m.t) +
+      '</b><span class="kind">' + esc(KIND[m.k] || m.k) + '</span></div>' +
+      (m.f ? '<p class="where">' + ico('file') + esc(m.f) + link(m.f, m.l) + '</p>' : '') +
+      list(m.d || [], function (row) { return '<li>' + esc(row) + '</li>'; }) +
+      (actions ? '<div class="acts-row">' + actions + '</div>' : '') +
+      '<p class="sub"><a class="ln" href="#" data-summary>← сводка по выбранному</a></p>';
+    wire(explain);
+  }
+  function wire(root) {
+    root.querySelectorAll('[data-open]').forEach(function (a) {
+      a.addEventListener('click', function (e) { e.preventDefault(); select('file', a.dataset.open); }); });
+    root.querySelectorAll('[data-goto-fn]').forEach(function (a) {
+      a.addEventListener('click', function () { state.fn = a.dataset.gotoFn; tab('flow'); }); });
+    root.querySelectorAll('[data-goto-sc]').forEach(function (a) {
+      a.addEventListener('click', function (e) { e.preventDefault(); state.sc = Number(a.dataset.gotoSc); tab('sequence'); }); });
+    root.querySelectorAll('[data-summary]').forEach(function (a) {
+      a.addEventListener('click', function (e) { e.preventDefault(); summary(); }); });
+  }
+  function select(type, key) {
+    if (!(type === 'dir' ? data.dirs[key] : data.files[key])) { return; }
+    state.type = type; state.key = key; state.sc = null;
+    document.querySelectorAll('.tree .sel').forEach(function (n) { n.classList.remove('sel'); });
+    var button = document.querySelector(type === 'dir' ? '.tree [data-dir-path="' + key.replace(/"/g, '') + '"]'
+      : '.tree .file[data-file="' + key.replace(/"/g, '') + '"]');
+    if (button) { button.classList.add('sel'); }
+    render();
+    view.scrollIntoView({behavior: 'smooth', block: 'start'});
+  }
+  function tab(name) {
+    state.tab = name;
+    document.querySelectorAll('.tabs [role=tab]').forEach(function (b) {
+      b.setAttribute('aria-selected', b.dataset.tab === name ? 'true' : 'false'); });
+    render();
+  }
+  document.querySelectorAll('.tabs [role=tab]').forEach(function (b) {
+    b.addEventListener('click', function () { tab(b.dataset.tab); }); });
   document.querySelector('.tree').addEventListener('click', function (e) {
     var toggle = e.target.closest('[data-toggle]');
     if (toggle) {
@@ -442,19 +522,31 @@ CODE_MAP_RENDER_TREE_JS = '''
       return;
     }
     var dir = e.target.closest('[data-dir-path]');
-    if (dir) { showDir(dir.dataset.dirPath, dir); return; }
+    if (dir) { select('dir', dir.dataset.dirPath); return; }
+    var member = e.target.closest('.member');
+    if (member) {
+      var f = data.files[member.dataset.file], line = Number(member.dataset.line);
+      var hit = Object.keys(data.flows).filter(function (id) { return data.flows[id].file === member.dataset.file; })
+        .filter(function (id) { return (f.funcs.filter(function (x) { return x.line === line; })[0] || {}).name === id.split('::').pop(); })[0];
+      select('file', member.dataset.file);
+      if (hit) { state.fn = hit; tab('flow'); }
+      return;
+    }
     var file = e.target.closest('[data-file]');
-    if (file) { showFile(file.dataset.file, file); }
+    if (file) { select('file', file.dataset.file); }
   });
-  var tab = document.querySelector('.legend-tab'), legend = document.getElementById('legend');
+  var tabBtn = document.querySelector('.legend-tab'), legend = document.getElementById('legend');
   function legendOpen(on) {
     if (!legend) { return; }
     if (on) { legend.hidden = false; requestAnimationFrame(function () { legend.classList.add('open'); }); }
     else { legend.classList.remove('open'); setTimeout(function () { legend.hidden = true; }, 230); }
-    tab.setAttribute('aria-expanded', on ? 'true' : 'false');
+    tabBtn.setAttribute('aria-expanded', on ? 'true' : 'false');
   }
-  if (tab) { tab.addEventListener('click', function () { legendOpen(!legend.classList.contains('open')); }); }
+  if (tabBtn) { tabBtn.addEventListener('click', function () { legendOpen(!legend.classList.contains('open')); }); }
   if (legend) { legend.querySelector('.legend-close').addEventListener('click', function () { legendOpen(false); }); }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { legendOpen(false); } });
+  var root = document.querySelector('.tree [data-dir-path=""]');
+  if (root) { root.classList.add('sel'); data.rootName = root.textContent.trim().replace(/[/]$/, ''); }
+  render();
 })();
 '''
