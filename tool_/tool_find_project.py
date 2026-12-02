@@ -160,7 +160,7 @@ class ToolFindProject(ABC):
     def _log(self, query: str, hits: list[dict]) -> None:
         """Запись поиска в журнал статистики (`tool_usage`): запрос и верхние находки-модули."""
         from tool_.tool_usage import TOOL_USAGE_HITS, tool_usage_key, tool_usage_log
-        keys = [key for key in (tool_usage_key(hit) for hit in hits) if key][:TOOL_USAGE_HITS]
+        keys = list(dict.fromkeys(key for key in (tool_usage_key(hit) for hit in hits) if key))[:TOOL_USAGE_HITS]
         tool_usage_log('find', os.path.basename(self.entry().split()[0]), query=query,
                        hits=keys, n=len(hits))
 

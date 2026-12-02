@@ -106,15 +106,27 @@ def tool_usage_probe(inventory: list, search, limit: int = TOOL_USAGE_PROBE_LIMI
         `{module: ранг (с 1) | 0}` — 0: в верхних `limit` его нет. Инструмент без описания
         получает 0: искать его нечем, и это тоже дефект.
     """
-    ranks = {}
-    for tool in inventory:
-        summary = str(tool.get('summary') or '').strip()
-        rank = 0
-        if summary:
-            keys = [tool_usage_key(hit) for hit in search(summary, limit)][:limit]
-            rank = keys.index(tool['module']) + 1 if tool['module'] in keys else 0
-        ranks[tool['module']] = rank
+    ranks, was = {}, os.environ.get('TOOL_USAGE_OFF')
+    os.environ['TOOL_USAGE_OFF'] = '1'  # запросы пробы — не поиски людей: в журнал не идут
+    try:
+        for tool in inventory:
+            summary = str(tool.get('summary') or '').strip()
+            rank = 0
+            if summary:
+                keys = _tool_usage_unique(tool_usage_key(hit) for hit in search(summary, limit))[:limit]
+                rank = keys.index(tool['module']) + 1 if tool['module'] in keys else 0
+            ranks[tool['module']] = rank
+    finally:
+        if was is None:
+            os.environ.pop('TOOL_USAGE_OFF', None)
+        else:
+            os.environ['TOOL_USAGE_OFF'] = was
     return ranks
+
+
+def _tool_usage_unique(keys) -> list:
+    """Ключи без повторов и пустых, порядок первых вхождений: у модуля бывает несколько функций-находок."""
+    return list(dict.fromkeys(key for key in keys if key))
 
 
 def tool_usage_stats(events: list, inventory: list | None = None, probe: dict | None = None,

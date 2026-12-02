@@ -95,3 +95,15 @@ def test_find_project_search_writes_find_event(tmp_path, monkeypatch):
 def test_log_is_silent_under_pytest_without_explicit_path(monkeypatch):
     monkeypatch.delenv('TOOL_USAGE_FILE', raising=False)
     assert tool_usage_log('run', 'cai', name='x') is False
+
+
+def test_probe_leaves_no_journal_and_restores_switch(tmp_path, monkeypatch):
+    monkeypatch.setenv('TOOL_USAGE_FILE', str(tmp_path / 'u.jsonl'))
+    monkeypatch.delenv('TOOL_USAGE_OFF', raising=False)
+    tool_usage_probe(INV[:1], lambda q, n: [tool_usage_log('find', 'cai', query=q)] and [])
+    assert not (tmp_path / 'u.jsonl').exists() and 'TOOL_USAGE_OFF' not in os.environ
+
+
+def test_probe_dedupes_repeated_module_hits():
+    hits = [{'module': 'b_.b_y'}, {'module': 'b_.b_y'}, {'module': 'a_.a_x'}]
+    assert tool_usage_probe(INV[:1], lambda q, n: hits, limit=2) == {'a_.a_x': 2}
