@@ -171,3 +171,42 @@ def test_tree_lists_all_files_and_cards_know_actions_and_scenarios(php, tmp_path
     assert card['worst'] == 'crit' and len(card['scenarios']) >= 3
     tree = code_map_render_tree_html(index, 'proj')
     assert 'data-file="lib/Quiet.php"' in tree and 'quiet' in tree and 'data-dir' in tree
+
+
+def test_describe_keeps_only_steps_grounded_in_function_lines():
+    from code_.map.code_map_describe import code_map_describe_check
+    answer = '''Вот: {"summary": "Собирает данные для запроса", "input": "", "output": "данные запроса",
+      "steps": [{"do": "берёт сумму платежа", "kind": "read", "if": "", "lines": [11, 12]},
+                {"do": "выдуманный шаг", "kind": "send", "if": "", "lines": [99]},
+                {"do": "странный вид", "kind": "dance", "if": "", "lines": [11]},
+                {"do": "сообщает об ошибке", "kind": "error", "if": "суммы нет", "lines": [13]}]}'''
+    plain = code_map_describe_check(answer, 10, 14)
+    assert [step['do'] for step in plain['steps']] == ['берёт сумму платежа', 'сообщает об ошибке']
+    assert plain['input'] == 'ничего' and plain['steps'][1]['if'] == 'суммы нет'
+    assert code_map_describe_check('не json', 1, 5) == {}
+
+
+def test_describe_uses_cache_and_plain_steps_drive_the_flowchart(php, tmp_path):
+    from code_.map.code_map_describe import code_map_describe
+    from code_.map.code_map_render import code_map_render_flowchart
+    facts = code_map_parse([str(php)])
+    handle = next(func for func in facts['funcs'] if func['name'] == 'handle')
+    calls = []
+
+    def fake(source, system):
+        calls.append(source)
+        first = handle['line'] + 1
+        return ('{"summary": "Принимает уведомление провайдера", "input": "уведомление", "output": "ответ",'
+                f' "steps": [{{"do": "проверяет подпись", "kind": "check", "if": "", "lines": [{first}]}},'
+                f' {{"do": "ищет платёж", "kind": "read", "if": "есть подтверждение", "lines": [{first + 1}]}}]}}')
+
+    cache = tmp_path / 'describe.json'
+    first = code_map_describe([handle], call=fake, cache_path=cache, contexts={handle['id']: 'вход каркаса'})
+    again = code_map_describe([handle], call=fake, cache_path=cache, contexts={handle['id']: 'вход каркаса'})
+    assert len(calls) == 1 and first == again and 'вход каркаса' in calls[0]
+    model = _model(php)
+    by_id = {func['id']: func for func in model['funcs']}
+    meta = {}
+    text = code_map_render_flowchart(by_id[handle['id']], by_id, str(php), meta, first[handle['id']])
+    assert 'проверяет подпись' in text and 'есть подтверждение?' in text and 'validateNotification' not in text
+    assert meta['st']['t'] == 'Принимает уведомление провайдера' and meta['st']['in'] == 'уведомление'

@@ -20,13 +20,14 @@ import sys
 from pathlib import Path
 
 from code_.map.code_map_check import code_map_check
+from code_.map.code_map_describe import code_map_describe, code_map_describe_group
 from code_.map.code_map_model import code_map_model
 from code_.map.code_map_parse import code_map_parse
 from code_.map.code_map_render import (code_map_render_data, code_map_render_overview,
                                        code_map_render_page)
 
 
-def code_map(paths: list, out: str, title: str = '', png: bool = False) -> dict:
+def code_map(paths: list, out: str, title: str = '', png: bool = False, describe: bool = False) -> dict:
     """
     Построить схему кода и положить её в каталог.
 
@@ -35,6 +36,8 @@ def code_map(paths: list, out: str, title: str = '', png: bool = False) -> dict:
         out: каталог результата (создаётся).
         title: заголовок страницы; пусто — имя первого пути.
         png: снять кадр страницы (`web_shot`, Mermaid с CDN) в `index.png`.
+        describe: суть функций, файлов и папок простыми словами локальной моделью (`code_map_describe`,
+            с кешем); без неё схемы строятся по фактам разбора.
 
     Returns:
         {'page', 'model', 'scenarios', 'findings': [...], 'png'?}
@@ -43,6 +46,8 @@ def code_map(paths: list, out: str, title: str = '', png: bool = False) -> dict:
     model = code_map_model(facts)
     findings = code_map_check(model)
     root = os.path.commonpath([str(Path(path).resolve()) for path in paths])
+    if describe:
+        model['plain'] = code_map_plain(model, facts, root)
     target = Path(out)
     target.mkdir(parents=True, exist_ok=True)
     name = title or Path(paths[0]).resolve().name
@@ -64,18 +69,108 @@ def code_map(paths: list, out: str, title: str = '', png: bool = False) -> dict:
     return result
 
 
+def code_map_plain(model: dict, facts: dict, root: str) -> dict:
+    """Суть простыми словами: функции (с их местом в системе), затем файлы, папки и весь код.
+
+    Returns:
+        {'funcs': {id: описание}, 'files': {путь: суть}, 'dirs': {папка: суть}} — пути относительно `root`.
+    """
+    funcs = model.get('funcs') or []
+    contexts = code_map_plain_contexts(model, root)
+    busy = [func for func in facts['funcs'] if func['id'] in contexts]
+    plain = code_map_describe(busy, contexts=contexts)
+    by_id = {func['id']: func for func in funcs}
+    for fid, item in plain.items():
+        code_map_plain_align(item, by_id[fid])
+    files, dirs = {}, {}
+    for func in funcs:
+        if func['id'] in plain:
+            files.setdefault(_rel(func['file'], root), {})[f"{func['name']}()"] = plain[func['id']]['summary']
+    file_sums = {path: code_map_describe_group(parts, f'файл {Path(path).name}') for path, parts in files.items()}
+    for path, text in file_sums.items():
+        parts = Path(path).parts[:-1]
+        for depth in range(len(parts) + 1):
+            dirs.setdefault('/'.join(parts[:depth]), {})[path] = text
+    name = Path(root).name
+    dir_sums = {prefix: code_map_describe_group(parts, f'папка {prefix or name} (часть программы {name})')
+                for prefix, parts in dirs.items()}
+    return {'funcs': plain, 'files': file_sums, 'dirs': dir_sums}
+
+
+def code_map_plain_align(plain: dict, func: dict) -> dict:
+    """Сверить виды шагов модели с фактами разбора на тех же строках — модель путает вид.
+
+    «Сохраняет в базу» без записи в хранилище на этих строках — это запись данных; «обращается к
+    внешней системе» без похода наружу — передача работы (02.12: «собирает поля запроса» помечен
+    моделью как сохранение). Факты главнее: вид правится, текст шага — нет.
+    """
+    for step in plain.get('steps') or []:
+        kinds = {act['kind'] for act in func['acts'] if act['line'] in step['lines']}
+        if step['kind'] == 'save' and not kinds & {'db', 'queue'}:
+            step['kind'] = 'write'
+        elif step['kind'] == 'send' and 'external' not in kinds:
+            step['kind'] = 'call'
+        elif step['kind'] in ('call', 'write', 'read') and 'external' in kinds:
+            step['kind'] = 'send'
+        elif step['kind'] != 'save' and 'db' in kinds and 'external' not in kinds:
+            step['kind'] = 'save'
+    return plain
+
+
+def code_map_plain_contexts(model: dict, root: str) -> dict:
+    """Место каждой функции с действиями в системе — для модели: без цели суть не понять."""
+    funcs = model.get('funcs') or []
+    by_id = {func['id']: func for func in funcs}
+    callers = {}
+    for func in funcs:
+        for act in func['acts']:
+            if act['kind'] == 'call' and act.get('target') in by_id:
+                callers.setdefault(act['target'], set()).add(_who(func))
+    scenarios = {}
+    for scenario in model['scenarios']:
+        for fid in {step['via'] for step in scenario['steps']} | {scenario['id']}:
+            scenarios.setdefault(fid, []).append(scenario['label'])
+    out = {}
+    for func in funcs:
+        if not func['acts']:
+            continue
+        rel = _rel(func['file'], root)
+        calls = sorted({_who(by_id[act['target']]) for act in func['acts']
+                        if act['kind'] == 'call' and act.get('target') in by_id})
+        rows = [f'Программа: {Path(root).name}. Файл: {rel}.' + (f' Класс: {func["cls"]}.' if func['cls'] else ''),
+                'Её вызывает: ' + (', '.join(sorted(callers.get(func['id'], ())))
+                                   or ('внешний каркас (это точка входа)' if func['entry'] else 'неизвестно')),
+                'Она вызывает: ' + (', '.join(calls) or 'ничего из этой программы')]
+        if scenarios.get(func['id']):
+            rows.append('Участвует в сценариях: ' + ', '.join(sorted(set(scenarios[func['id']]))))
+        out[func['id']] = '\n'.join(rows)
+    return out
+
+
+def _who(func: dict) -> str:
+    return f"{func['cls']}.{func['name']}()" if func['cls'] else f"{func['name']}()"
+
+
+def _rel(path: str, root: str) -> str:
+    try:
+        return str(Path(path).resolve().relative_to(Path(root).resolve()))
+    except ValueError:
+        return path
+
+
 def _main() -> int:
     parser = argparse.ArgumentParser(description='код → схема сущностей и действий (Mermaid + находки)')
     parser.add_argument('paths', nargs='+', help='файлы или каталоги с кодом')
     parser.add_argument('--out', required=True, help='каталог результата')
     parser.add_argument('--title', default='')
     parser.add_argument('--png', action='store_true', help='снять кадр страницы в index.png')
+    parser.add_argument('--no-describe', action='store_true', help='без сути простыми словами (локальная модель)')
     args = parser.parse_args()
     missing = [path for path in args.paths if not Path(path).exists()]
     if missing:
         print(f'ошибка: нет такого пути: {", ".join(missing)}', file=sys.stderr)
         return 2
-    result = code_map(args.paths, args.out, args.title, args.png)
+    result = code_map(args.paths, args.out, args.title, args.png, not args.no_describe)
     print(f"файлов {result['files']} ({', '.join(result['langs']) or '—'}), сценариев {result['scenarios']}, "
           f"находок {len(result['findings'])}")
     for item in result['findings'][:15]:

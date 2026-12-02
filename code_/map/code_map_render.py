@@ -29,6 +29,11 @@ CODE_MAP_RENDER_COND = 60
 CODE_MAP_RENDER_KEYS = 6
 # Сколько шагов в полосе функции на схеме файла.
 CODE_MAP_RENDER_LANE = 18
+# Глубина раскрытия «передать работу» в общей логике папки.
+CODE_MAP_RENDER_UNFOLD = 1
+# Шагов в колонке пути и колонок на схеме папки (≤7 в поле зрения, ≤25–30 на лист).
+CODE_MAP_RENDER_COLUMN = 7
+CODE_MAP_RENDER_COLUMNS = 8
 # Шагов в блок-схеме функции, методов в классе, функций файла в графе вызовов.
 CODE_MAP_RENDER_FLOW = 60
 CODE_MAP_RENDER_MEMBERS = 14
@@ -172,14 +177,16 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
     idle = [func['name'] for func in funcs if not func['acts']]
     ids, lines, styles, previous = _Ids(), [_COMPACT, 'flowchart TB'], [], ''
     for func in busy:
-        steps = _code_map_render_steps(func, by_id, path, root)[:CODE_MAP_RENDER_LANE]
+        plain = (model.get('plain') or {}).get('funcs', {}).get(func['id'])
+        steps = (_code_map_render_plain_steps(plain) if plain
+                 else _code_map_render_steps(func, by_id, path, root))[:CODE_MAP_RENDER_LANE]
         # Одна функция (средняя колонка блока, она узкая) — шаги сверху вниз одним столбцом.
         rows = ([steps] if only else
                 [steps[start:start + CODE_MAP_RENDER_ROW] for start in range(0, len(steps), CODE_MAP_RENDER_ROW)]) or [[]]
         for number, row in enumerate(rows):
             lane = ids.get('lane', f'{func["id"]}#{number}')
             title = f'{"▶" if func["entry"] else "ƒ"}\u00a0{_clean(func["name"])}()' if not number else '…'
-            meta[lane] = _code_map_render_func_meta(func, by_id, root)
+            meta[lane] = _code_map_render_func_meta(func, by_id, root, plain)
             lines += [f'  subgraph {lane}["{title}"]', f'    direction {"TB" if only else "LR"}']
             chain = []
             for step in row:
@@ -222,6 +229,10 @@ def code_map_render_dir_logic(model: dict, prefix: str, root: str = '', meta: di
     inside = lambda path: (not prefix or _rel(path, root).startswith(prefix + '/'))   # noqa: E731
     shared = model.get('keys') or {}
     by_id = {func['id']: func for func in model.get('funcs') or []}
+    described = (model.get('plain') or {}).get('funcs') or {}
+    if described:
+        sequences = _code_map_render_dir_plain(model, described, by_id, inside, root)
+        return _code_map_render_dir_columns(sequences, meta) if sequences else ''
     sequences, reached = [], set()
     for scenario in model['scenarios']:
         steps = [step for step in scenario['steps'] if inside(step['file'])]
@@ -239,6 +250,54 @@ def code_map_render_dir_logic(model: dict, prefix: str, root: str = '', meta: di
             sequences.append((f'{func["cls"] + "." if func["cls"] else ""}{func["name"]}() — зовёт каркас', row))
     if not sequences:
         return ''
+    return _code_map_render_dir_merge(sequences, meta)
+
+
+def _code_map_render_dir_columns(sequences: list, meta: dict) -> str:
+    """Логика папки «силуэтом» (DRAKON): путь — колонка сверху вниз, до 7 шагов, колонки рядом.
+
+    Слить всё в один граф нельзя: у корня Nuvei вышло больше сотни вершин и петли — нечитаемо
+    (правило: ≤7 шагов в поле зрения, ≤25–30 на лист, линии не пересекаются). Колонка — суть пути
+    заголовком и его шаги словами; лишние колонки — заметкой.
+    """
+    ids, lines, styles, previous = _Ids(), [_COMPACT, 'flowchart LR'], [], ''
+    shown = sequences[:CODE_MAP_RENDER_COLUMNS]
+    for index, (label, row) in enumerate(shown):
+        lane = ids.get('p', str(index))
+        lines += [f'  subgraph {lane}["▶\u00a0{_clean(label, 60)}"]', '    direction TB']
+        meta[lane] = _meta(label, 'entry', '', 0, [step['text'] for step in row])
+        chain = []
+        for number, step in enumerate(row[:CODE_MAP_RENDER_COLUMN]):
+            node = ids.get('s', f'{index}|{number}')
+            lines.append(f'    {node}{_code_map_render_shape(step["text"], step["kind"])}')
+            where, _, line = step['where'].rpartition(':')
+            meta[node] = _meta(step['text'], step['kind'], where, int(line) if line.isdigit() else 0,
+                               [f'если {cond}' for cond in step['conds']] + [f'в пути: {label}'])
+            if step.get('plain'):
+                meta[node]['model'] = True
+            if step['cond']:
+                styles.append(f'  style {node} stroke-dasharray:5 3')
+            chain.append(node)
+        if len(row) > CODE_MAP_RENDER_COLUMN:
+            node = ids.get('more', str(index))
+            lines.append(f'    {node}["… ещё шагов: {len(row) - CODE_MAP_RENDER_COLUMN}"]:::other')
+            meta[node] = _meta('ещё шаги', 'fn', '', 0, [step['text'] for step in row[CODE_MAP_RENDER_COLUMN:]])
+            chain.append(node)
+        if len(chain) > 1:
+            lines.append('    ' + ' --> '.join(chain))
+        lines.append('  end')
+        if previous:
+            lines.append(f'  {previous} ~~~ {lane}')
+        previous = lane
+    if len(sequences) > len(shown):
+        rest = [label for label, _ in sequences[len(shown):]]
+        lines.append(f'  rest["ещё путей: {len(rest)}"]:::other')
+        meta['rest'] = _meta('ещё пути', 'entry', '', 0, rest)
+    return '\n'.join(lines + styles) + '\n' + _CLASSES + _LOGIC_CLASSES
+
+
+def _code_map_render_dir_merge(sequences: list, meta: dict) -> str:
+    """Свести последовательности шагов в одну схему: одинаковый шаг — одна вершина, ×N на стрелках."""
     ids, edges, nodes = _Ids(), Counter(), OrderedDict()
     for label, row in sequences:
         previous = 'st'
@@ -260,9 +319,13 @@ def code_map_render_dir_logic(model: dict, prefix: str, root: str = '', meta: di
     for node, item in nodes.items():
         step = item['step']
         lines.append(f'  {node}{_code_map_render_shape(step["text"], step["kind"])}')
-        meta[node] = _meta(step['text'], step['kind'], '', 0,
-                           ['где в коде:'] + list(OrderedDict.fromkeys(item['where']))[:10]
-                           + ['в путях:'] + list(OrderedDict.fromkeys(item['from']))[:8])
+        first = item['where'][0].split(' — ')[0]
+        where, _, line = first.rpartition(':')
+        meta[node] = _meta(step['text'], step['kind'], where, int(line) if line.isdigit() else 0,
+                           ['встречается в путях:'] + list(OrderedDict.fromkeys(item['from']))[:8]
+                           + ([f'мест в коде: {len(set(item["where"]))}'] if len(set(item['where'])) > 1 else []))
+        if step.get('plain'):
+            meta[node]['model'] = True
     lines.append('  en(["конец"]):::fn')
     meta['en'] = _meta('конец', 'fn', '', 0, ['исход возвращается вызывающему (каркасу)'])
     for (source, target), count in edges.items():
@@ -270,7 +333,7 @@ def code_map_render_dir_logic(model: dict, prefix: str, root: str = '', meta: di
     return '\n'.join(lines) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 
-def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dict = None) -> str:
+def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dict = None, plain: dict = None) -> str:
     """Блок-схема одной функции: шаги по порядку, условия — ромбы с ветками «да» / «нет».
 
     Строится по условиям шагов (`conds`): условие появилось — ромб и ветка «да», кончилось —
@@ -281,12 +344,25 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
     """
     meta = {} if meta is None else meta
     path = _rel(func['file'], root)
-    steps = _code_map_render_steps(func, by_id, path, root, helpers=True)[:CODE_MAP_RENDER_FLOW]
+    # Есть суть простыми словами — блок-схема из неё: шаги и условия словами, без имён из кода.
+    steps = (_code_map_render_plain_steps(plain) if plain
+             else _code_map_render_steps(func, by_id, path, root, helpers=True))[:CODE_MAP_RENDER_FLOW]
     ids, lines = _Ids(), [_COMPACT, 'flowchart TB']
     lines.append(f'  st(["{"▶" if func["entry"] else "ƒ"} {_clean(func["name"])}()"]):::entry')
-    meta['st'] = _code_map_render_func_meta(func, by_id, root)
+    meta['st'] = _code_map_render_func_meta(func, by_id, root, plain)
     stack, tails = [], [('st', '')]
     for index, step in enumerate(steps):
+        # Проверка с условием — один ромб («идентификатор не найден?»), а не ромб и следом ещё
+        # ромб «проверяет наличие…» (так рисовалось 02.12).
+        if step['kind'] == 'cond' and step['conds']:
+            while stack:
+                tails.append((stack.pop()[1], 'нет'))
+            decision = ids.get('d', f'{index}|check')
+            lines.append(f'  {decision}{{"{_clean(step["conds"][0], CODE_MAP_RENDER_DIAMOND)}?"}}:::cond')
+            meta[decision] = _code_map_render_step_meta(step, func, path)
+            lines += _code_map_render_edges(tails, decision)
+            tails = [(decision, '')]
+            continue
         conds = [_clean(cond, CODE_MAP_RENDER_DIAMOND) for cond in step['conds']]
         common = 0
         while common < min(len(stack), len(conds)) and stack[common][0] == conds[common]:
@@ -297,7 +373,7 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
             decision = ids.get('d', f'{index}|{cond}')
             lines.append(f'  {decision}{{"{cond}?"}}:::cond')
             full = step['conds'][len(stack)] if len(stack) < len(step['conds']) else cond
-            meta[decision] = _meta(_clean(full, 300), 'cond', path, step['line'], ['да — шаги ниже по ветке', 'нет — к шагу после блока'])
+            meta[decision] = _meta(_clean(full, 300), 'cond', path, step['line'], ['да — идём по стрелке «да»', 'нет — пропускаем ветку'])
             lines += _code_map_render_edges(tails, decision)
             tails = [(decision, 'да')]
             stack.append((cond, decision))
@@ -462,23 +538,29 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
     funcs = model.get('funcs') or []
     by_id = {func['id']: func for func in funcs}
     shared = model.get('keys') or {}
+    plain = model.get('plain') or {}
+    described = plain.get('funcs') or {}
     index['mermaid'] = CODE_MAP_RENDER_MERMAID
     index['flows'] = {}
     for func in funcs:
         if func['acts'] or func['entry']:
             meta = {}
-            text = code_map_render_flowchart(func, by_id, root, meta)
+            text = code_map_render_flowchart(func, by_id, root, meta, described.get(func['id']))
             who = f'{func["cls"]}.{func["name"]}' if func['cls'] else func['name']
             lane_meta = {}
             lane = code_map_render_file(model, _rel(func['file'], root), root, lane_meta, only=func['id'])
             index['flows'][func['id']] = {'text': text, 'meta': meta, 'label': f'{who}()', 'entry': func['entry'],
                                           'name': func['name'], 'cls': func['cls'], 'file': _rel(func['file'], root),
                                           'line': func['line'], 'lane': {'text': lane, 'meta': lane_meta}}
+    # Имена сценариев для человека — суть входа словами, где она есть (имя метода — только без неё).
+    index['scenarios'] = [(described.get(scenario['id']) or {}).get('summary') or scenario['label']
+                          for scenario in model['scenarios']]
     index['seqs'] = []
     for scenario in model['scenarios']:
         meta = []
         text = code_map_render_flow(scenario, findings, shared, root, meta)
-        index['seqs'].append({'text': text, 'meta': meta, 'label': scenario['label'],
+        index['seqs'].append({'text': text, 'meta': meta,
+                              'label': (described.get(scenario['id']) or {}).get('summary') or scenario['label'],
                               'file': _rel(scenario['file'], root), 'line': scenario['line']})
 
     def views(own, content):
@@ -491,10 +573,12 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
         own = [func for func in funcs if _rel(func['file'], root) == path]
         card['views'] = views(own, lambda meta, path=path: code_map_render_file(model, path, root, meta))
         card['fns'] = _code_map_render_fns(own, index['flows'])
+        card['about'] = (plain.get('files') or {}).get(path, '')
     for prefix, card in index['dirs'].items():
         own = [func for func in funcs if not prefix or _rel(func['file'], root).startswith(prefix + '/')]
         card['views'] = views(own, lambda meta, prefix=prefix: code_map_render_dir_logic(model, prefix, root, meta))
         card['fns'] = _code_map_render_fns(own, index['flows'])
+        card['about'] = (plain.get('dirs') or {}).get(prefix, '')
 
 
 def _code_map_render_fns(own: list, flows: dict) -> list:
@@ -518,6 +602,40 @@ def _meta(title, kind, where='', line=0, details=None, fn='', file='') -> dict:
     return item
 
 
+def _code_map_render_dir_plain(model, described, by_id, inside, root) -> list:
+    """Пути папки из сути простыми словами: вход → его шаги; «передать работу» своей функции —
+    раскрывается её шагами (если она в папке и описана). Функции, до которых не доходит ни один
+    путь (их зовёт каркас), — свои пути."""
+    sequences, reached = [], set()
+
+    def unfold(fid, depth, stack):
+        func, plain = by_id.get(fid), described.get(fid)
+        reached.add(fid)
+        out = []
+        for step in _code_map_render_plain_steps(plain):
+            callee = ''
+            if step['kind'] == 'fn':
+                calls = [act['target'] for act in func['acts'] if act['kind'] == 'call'
+                         and act['line'] in step['lines'] and act.get('target') in described]
+                callee = next((target for target in calls if target not in stack
+                               and inside(by_id[target]['file'])), '')
+            if callee and depth < CODE_MAP_RENDER_UNFOLD and len(out) < CODE_MAP_RENDER_COLUMN:
+                out += unfold(callee, depth + 1, stack | {callee})
+                continue
+            out.append(dict(step, where=f'{_rel(func["file"], root)}:{step["line"]}', via=func['name']))
+        return out
+
+    entries = [func for func in model.get('funcs') or [] if func['entry'] and func['id'] in described and inside(func['file'])]
+    for func in entries:
+        sequences.append((described[func['id']]['summary'], unfold(func['id'], 0, {func['id']})))
+    called = {act['target'] for func in model.get('funcs') or [] for act in func['acts'] if act['kind'] == 'call'}
+    for fid, plain in described.items():
+        func = by_id.get(fid)
+        if func and fid not in reached and fid not in called and inside(func['file']):
+            sequences.append((plain['summary'], unfold(fid, 0, {fid})))
+    return [(label, row) for label, row in sequences if row]
+
+
 def _code_map_render_dir_step(step, shared, root):
     """Шаг сценария → шаг общей логики папки: действие с подписью и местом; ключ — только переданный."""
     kind, label = step['kind'], _clean(step['label'], 60)
@@ -538,8 +656,15 @@ def _code_map_render_dir_step(step, shared, root):
     return None
 
 
-def _code_map_render_func_meta(func, by_id, root) -> dict:
-    """Расшифровка функции: что она делает — её действия коротко, вход ли она, где лежит."""
+def _code_map_render_func_meta(func, by_id, root, plain: dict = None) -> dict:
+    """Расшифровка функции: суть простыми словами (вход, выход, шаги) или, без неё, действия по разбору."""
+    where = _rel(func['file'], root)
+    if plain:
+        item = _meta(plain['summary'], 'entry' if func['entry'] else 'function', where, func['line'],
+                     [step['do'] + (f' — если {step["if"]}' if step['if'] else '') for step in plain['steps']],
+                     fn=func['id'], file=where)
+        item.update({'in': plain['input'], 'out': plain['output'], 'model': True})
+        return item
     rows = ['вход: её зовёт каркас (контроллер, очередь, CLI)'] if func['entry'] else []
     for act in func['acts'][:12]:
         kind = act['kind']
@@ -553,13 +678,17 @@ def _code_map_render_func_meta(func, by_id, root) -> dict:
     if len(func['acts']) > 12:
         rows.append(f'… ещё действий: {len(func["acts"]) - 12}')
     who = f'{func["cls"]}.{func["name"]}' if func['cls'] else func['name']
-    return _meta(f'{who}()', 'entry' if func['entry'] else 'function', _rel(func['file'], root), func['line'],
-                 rows or ['действий нет'], fn=func['id'], file=_rel(func['file'], root))
+    return _meta(f'{who}()', 'entry' if func['entry'] else 'function', where, func['line'],
+                 rows or ['действий нет'], fn=func['id'], file=where)
 
 
 def _code_map_render_step_meta(step, func, path) -> dict:
-    rows = [f'в функции {func["name"]}()'] + [f'при условии: {_clean(cond, 120)}' for cond in step['conds']]
-    return _meta(step['text'], step['kind'], path, step['line'], rows, fn=step.get('target') or '')
+    """Расшифровка шага: что он делает и при каком условии — словами; место в коде — только ссылкой."""
+    rows = [f'если {_clean(cond, 160)}' for cond in step['conds']]
+    item = _meta(step['text'], step['kind'], path, step['line'], rows, fn=step.get('target') or '')
+    if step.get('plain'):
+        item['model'] = True
+    return item
 
 
 def _code_map_render_file_meta(rel, members) -> dict:
@@ -591,6 +720,17 @@ def _code_map_render_edges(tails, target) -> list:
 def _code_map_render_member(name: str) -> str:
     """Имя метода для `classDiagram`: только буквы, цифры и `_` (иначе разбор ломается)."""
     return re.sub(r'\W', '_', name) or '_'
+
+
+def _code_map_render_plain_steps(plain: dict) -> list:
+    """Шаги функции простыми словами (`code_map_describe`) в том же виде, что шаги разбора."""
+    steps = []
+    for step in plain.get('steps') or []:
+        kind = _PLAIN_KINDS.get(step['kind'], 'fn')
+        text = _clean(('✖ ' if kind == 'throw' else '↩ ' if kind == 'ret' else '') + step['do'], 70)
+        steps.append({'text': text, 'kind': kind, 'cond': bool(step['if']), 'conds': [step['if']] if step['if'] else [],
+                      'line': step['lines'][0], 'lines': step['lines'], 'target': '', 'plain': True})
+    return steps
 
 
 def _code_map_render_steps(func, by_id, path, root, helpers: bool = False) -> list:
@@ -703,6 +843,9 @@ def _rel(path: str, root: str) -> str:
 
 
 _LEVEL = {'crit': 'дефект', 'warn': 'риск', 'minor': 'мелочь'}
+# Вид шага простыми словами (`code_map_describe`) → вид вершины (`CODE_MAP_RENDER_TREE_SHAPES`).
+_PLAIN_KINDS = {'call': 'fn', 'send': 'ext', 'save': 'db', 'read': 'read', 'write': 'write', 'check': 'cond',
+                'error': 'throw', 'return': 'ret'}
 _KIND_WORDS = {'external': 'чужая система', 'db': 'запись в хранилище', 'queue': 'очередь', 'throw': 'исключение',
                'drop': 'результат проверки выброшен', 'table': 'таблица, записей'}
 _FLOW_CLASSES = '  classDef cond fill:#fff8e1,stroke:#9a6700,color:#3d2a00\n'

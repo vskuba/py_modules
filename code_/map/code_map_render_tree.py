@@ -35,6 +35,8 @@ CODE_MAP_RENDER_TREE_SHAPES = {
     'throw': ('>', ']', 'warn', '✖ исключение'),
     'drop': ('[', ']', 'crit', '⚠ результат проверки выброшен'),
     'table': ('[[', ']]', 'data', 'таблица-литерал (словарь, маппинг)'),
+    'cond': ('{', '}', 'cond', 'проверка или условие'),
+    'ret': ('(', ')', 'fn', '↩ отдаёт результат'),
 }
 # Иконки дерева и карточек — встроенный SVG (цвет — `currentColor`, тема сама).
 _SVG = '<svg class="ico ico-{name}" viewBox="0 0 16 16" aria-hidden="true">{body}</svg>'
@@ -66,6 +68,12 @@ CODE_MAP_RENDER_TREE_ICONS = {
              '<path d="M1.5 6h13M1.5 9.5h13M6 2.5v11" stroke="currentColor" stroke-width="1.1"/>',
     'key': '<circle cx="5" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.3"/>'
            '<path d="M8 8h6.5M12 8v2.5M14 8v2" stroke="currentColor" stroke-width="1.3"/>',
+    'input': '<path d="M1.5 8h8m-3-3 3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.4"/>'
+             '<path d="M10.5 2.5h4v11h-4" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+    'output': '<path d="M6.5 8h8m-3-3 3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.4"/>'
+              '<path d="M5.5 2.5h-4v11h4" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+    'idea': '<path d="M8 1.8a4.2 4.2 0 0 0-2.4 7.6V11h4.8V9.4A4.2 4.2 0 0 0 8 1.8z" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+            '<path d="M6 13h4M6.5 14.6h3" stroke="currentColor" stroke-width="1.3"/>',
 }
 
 
@@ -236,6 +244,8 @@ _LEGEND_SHAPES = {
     'throw': '<path d="M3 4h38v14H3l6-7z" class="s-warn"/>',
     'drop': '<rect x="3" y="4" width="38" height="14" class="s-crit"/>',
     'table': '<rect x="3" y="4" width="38" height="14" class="s-data"/><path d="M7 4v14M37 4v14" class="s-data"/>',
+    'cond': '<path d="M22 2l19 9-19 9-19-9z" class="s-cond"/>',
+    'ret': '<rect x="3" y="4" width="38" height="14" rx="3" class="s-fn"/>',
 }
 
 
@@ -298,6 +308,10 @@ CODE_MAP_RENDER_TREE_CSS = '''
 text.clickable:hover { text-decoration:underline; }
 #explain .ex-head { display:flex; align-items:center; gap:8px; margin-top:8px; font-size:15px; }
 #explain .ex-head .ico { width:18px; height:18px; } #explain .where { margin:6px 0; }
+.io { display:flex; gap:6px; align-items:flex-start; margin:6px 0; font-size:13px; } .io .ico { margin-top:2px; flex:none; }
+.model { display:flex; gap:6px; align-items:center; font-size:11.5px; color:var(--muted); margin-top:10px; }
+.about { display:flex; gap:8px; align-items:flex-start; margin:6px 0 0; font-size:15px; max-width:90ch; }
+.about .ico { width:18px; height:18px; margin-top:2px; flex:none; }
 #explain ul { margin:8px 0 0; padding-left:18px; } #explain .grid ul { padding-left:0; list-style:none; }
 #explain .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:14px; margin-top:10px; }
 #explain .grid > div { min-width:0; } #explain li { margin:3px 0; overflow-wrap:anywhere; }
@@ -342,6 +356,7 @@ text.clickable:hover { text-decoration:underline; }
 .legend .glyph { width:44px; text-align:center; flex:none; font-size:15px; }
 .ico-external, .ico-db, .ico-queue { color:#2e7d32; } .ico-read, .ico-write, .ico-table, .ico-key { color:var(--accent); }
 .ico-throw { color:var(--warn); } .ico-drop { color:var(--crit); }
+.ico-input { color:#1a7f37; } .ico-output { color:#8250df; } .ico-idea { color:#b26a00; }
 .with-ico { display:inline-flex; align-items:center; gap:6px; vertical-align:middle; }
 .legend .acts, .legend .dot { margin-left:0; } .legend .acts { width:44px; text-align:center; flex:none; }
 .legend .dot { margin:0 18px; }
@@ -349,6 +364,7 @@ text.clickable:hover { text-decoration:underline; }
 .s-other { fill:#f1f1f1; stroke:#9aa0a6; stroke-dasharray:4 3; } .s-ext { fill:#eef7ee; stroke:#2e7d32; }
 .s-data { fill:#e8f0fc; stroke:#1f5fbf; } .s-warn { fill:#fff4e0; stroke:#b26a00; stroke-width:1.6; }
 .s-crit { fill:#fdecec; stroke:#c62828; stroke-width:1.6; }
+.s-cond { fill:#fff8e1; stroke:#9a6700; }
 @media (prefers-reduced-motion: reduce) { .legend { transition:none; } }
 @media (max-width: 760px) { .layout { grid-template-columns:1fr; } .tree { position:static; max-height:40vh; } }
 '''
@@ -360,21 +376,21 @@ CODE_MAP_RENDER_TREE_JS = '''
   var data = JSON.parse(el.textContent), view = document.getElementById('main-view');
   var explain = null, seq = 0;
   var state = {type: 'dir', key: '', tab: 'content', fn: null, sc: null};
-  var KIND = {external: 'чужая система', ext: 'чужая система', db: 'хранилище', queue: 'очередь', 'throw': 'исключение',
+  var KIND = {ret: 'отдаёт результат', external: 'чужая система', ext: 'чужая система', db: 'хранилище', queue: 'очередь', 'throw': 'исключение',
     drop: 'проверка выброшена', table: 'таблица', read: 'чтение данных', write: 'запись данных', key: 'ключ',
     fn: 'своя функция', entry: 'функция-вход', other: 'функция другого файла', 'function': 'функция',
     'class': 'класс', file: 'файл', dir: 'папка', cond: 'условие'};
-  var ICON = {external: 'external', ext: 'external', db: 'db', queue: 'queue', 'throw': 'throw', drop: 'drop',
+  var ICON = {ret: 'output', external: 'external', ext: 'external', db: 'db', queue: 'queue', 'throw': 'throw', drop: 'drop',
     table: 'table', read: 'read', write: 'write', key: 'key', fn: 'function', entry: 'entry', other: 'function',
     'function': 'function', 'class': 'class', file: 'file', dir: 'folder', cond: 'drop'};
   var TAB = {
-    content: 'Слева — функции файла (или файлы папки), в центре — логика выбранного, справа — расшифровка элемента.',
+    content: 'Слева — функции файла, в центре — что делает выбранная функция, шаг за шагом, справа — расшифровка шага.',
     flow: 'Блок-схема функции: шаги по порядку, условия — ромбы с ветками «да» и «нет». Функция — в списке слева.',
     sequence: 'Как сценарий, проходящий через выбранное, обменивается сообщениями. Сценарий — в списке слева.',
     classes: 'Классы выбранного: методы (+ публичный, − закрытый) и кто кого зовёт.',
     calls: 'Граф вызовов: функции выбранного по файлам и кто кого вызывает.'};
   var TAB_DIR = {
-    content: 'Общая логика папки: шаги всех её файлов сведены в одну схему — одинаковые шаги слиты, ×N — сколько раз встречается. Справа — расшифровка шага.',
+    content: 'Что делает папка целиком: каждый путь через неё — колонка шагов сверху вниз. Справа — расшифровка шага.',
     classes: 'Классы папки: методы (+ публичный, − закрытый) и кто кого зовёт.',
     calls: 'Граф вызовов папки: функции по файлам и кто кого вызывает.'};
   var LEVEL = {crit: 'дефект', warn: 'риск', minor: 'мелочь'};
@@ -479,7 +495,8 @@ CODE_MAP_RENDER_TREE_JS = '''
     if (state.type === 'file' && state.fn && it.fns.indexOf(state.fn) < 0) { state.fn = null; }
     var name = state.key || (data.rootName || 'весь код'), mid = middle(it), left = leftList(it);
     view.innerHTML = '<h2>' + ico(state.type === 'dir' ? 'folder-open' : 'file') + esc(name + (state.type === 'dir' ? '/' : '')) +
-      '</h2><p class="sub">' + (state.type === 'dir' && TAB_DIR[state.tab] || TAB[state.tab]) + '</p>' +
+      '</h2>' + (it.about ? '<p class="about">' + ico('idea') + '<span>' + esc(it.about) + '</span></p>' : '') +
+      '<p class="sub">' + (state.type === 'dir' && TAB_DIR[state.tab] || TAB[state.tab]) + '</p>' +
       (left ? '<div class="mv-grid"><nav class="mv-left">' + left + '</nav>' : '<div class="mv-grid no-left">') +
       '<div class="mv-mid"><div class="logic"></div></div><aside class="mv-right" id="explain"></aside></div>';
     explain = view.querySelector('#explain');
@@ -524,8 +541,11 @@ CODE_MAP_RENDER_TREE_JS = '''
       actions += '<button type="button" class="act" data-open="' + esc(m.file) + '">' + ico('file') + 'Открыть файл</button>'; }
     explain.innerHTML = '<h3>Расшифровка</h3><div class="ex-head">' + ico(ICON[m.k] || 'function') + '<b>' + esc(m.t) +
       '</b></div><span class="kind">' + esc(KIND[m.k] || m.k) + '</span>' +
-      (m.f ? '<p class="where">' + ico('file') + esc(m.f) + link(m.f, m.l) + '</p>' : '') +
-      list(m.d || [], function (row) { return '<li>' + esc(row) + '</li>'; }) +
+      (m['in'] ? '<p class="io">' + ico('input') + '<span><b>получает:</b> ' + esc(m['in']) + '</span></p>' : '') +
+      (m.out ? '<p class="io">' + ico('output') + '<span><b>отдаёт:</b> ' + esc(m.out) + '</span></p>' : '') +
+      (m.d && m.d.length ? (m['in'] ? '<h3>Шаги</h3>' : '') + list(m.d, function (row) { return '<li>' + esc(row) + '</li>'; }) : '') +
+      (m.f && m.l ? '<p class="where sub">' + ico('file') + 'в коде ' + link(m.f, m.l) + '</p>' : '') +
+      (m.model ? '<p class="model">' + ico('idea') + 'описание написала модель по коду — проверено по строкам</p>' : '') +
       (actions ? '<div class="acts-row">' + actions + '</div>' : '') +
       (quiet ? '' : '<p class="sub"><a class="ln" href="#" data-summary>← к выбранному</a></p>');
     wire(explain);

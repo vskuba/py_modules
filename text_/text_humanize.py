@@ -145,11 +145,16 @@ def text_humanize_leaves(html_text: str) -> list:
 
 
 def text_humanize_gx10(text: str, system: str, bin_path: str = TEXT_HUMANIZE_BIN,
-                       timeout: float = TEXT_HUMANIZE_TIMEOUT) -> str:
-    """Один кусок через gx10: материал в stdin, правила — системным промптом."""
-    instruction = 'Rewrite this text following the rules. Output only the rewritten text.'
+                       timeout: float = TEXT_HUMANIZE_TIMEOUT,
+                       instruction: str = 'Rewrite this text following the rules. Output only the rewritten text.',
+                       tokens: int = 0) -> str:
+    """Один кусок через gx10: материал в stdin, правила — системным промптом.
+
+    `instruction` и `tokens` — для других заданий той же модели (описание кода `code_map_describe`:
+    своё задание и свой лимит ответа); по умолчанию — переписывание текста.
+    """
     try:
-        proc = subprocess.run([bin_path, '-s', system, '-t', str(TEXT_HUMANIZE_TOKENS),
+        proc = subprocess.run([bin_path, '-s', system, '-t', str(tokens or TEXT_HUMANIZE_TOKENS),
                                '--temp', TEXT_HUMANIZE_TEMP, '--timeout', str(int(timeout)),
                                instruction],
                               input=text, capture_output=True, text=True, timeout=timeout + 60)

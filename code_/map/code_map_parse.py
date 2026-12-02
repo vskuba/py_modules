@@ -211,6 +211,7 @@ class _Walker:
         public = not name.startswith('_') and not re.search(r'\b(private|protected)\b', text.split('(')[0])
         return {'id': f'{self.cls}::{name}' if self.cls else f'{Path(self.file).stem}:{name}',
                 'name': name, 'cls': self.cls, 'file': self.file, 'line': node.start_point[0] + 1,
+                'end': node.end_point[0] + 1,
                 'public': public, 'returns': self._text(ret).lstrip(':').strip() if ret else '',
                 'params': self._text(params) if params else '', 'events': []}
 
