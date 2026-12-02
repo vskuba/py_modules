@@ -1,0 +1,208 @@
+"""
+Статистика инструментов: что и как часто запускают, чем кончается поиск, и почему инструмента не видно.
+
+Два вопроса, на которые раньше было нечем ответить: какие инструменты зовут чаще всех и какие не
+зовут никогда; и — если не зовут — **почему**. Причин три, и лечатся они по-разному:
+
+* `unfindable` — поиск не отдаёт инструмент даже по его собственному описанию: дефект в описи или
+  докстринге, чинить код;
+* `shown_not_run` — поиск его показывал, но никто не запустил: описание вводит в заблуждение
+  либо инструмент не нужен;
+* `never_surfaced` — ни запусков, ни показов: просто редкая задача.
+
+Журнал — дописываемый JSONL `~/.cache/tool_usage/usage.jsonl` (0600; `TOOL_USAGE_FILE` меняет
+путь, `TOOL_USAGE_OFF=1` выключает). Пишутся только имена модулей, коды возврата, секунды и слова
+поискового запроса; **аргументы запусков не пишутся** — в них бывают ключи. Запись не бросает:
+журнал не должен ломать инструмент. Проект поиска вешает запись в `ToolFindProject.search`, запуск —
+обёртка проекта (`bin/cai`).
+
+    python -m tool_.tool_usage --days 30 --project cai          # сводка из журнала
+"""
+import argparse
+import json
+import os
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+TOOL_USAGE_FILE = Path.home() / '.cache' / 'tool_usage' / 'usage.jsonl'
+# Запуск в пределах этого окна после поиска считается его исходом: поиск «сработал».
+TOOL_USAGE_WINDOW_MIN = 10
+# Сколько первых находок поиска помнить: человек читает верх выдачи.
+TOOL_USAGE_HITS = 5
+# Сколько топ-находок смотреть в пробе: тот же потолок, что у выдачи поиска.
+TOOL_USAGE_PROBE_LIMIT = 8
+
+
+def tool_usage_key(hit: dict) -> str:
+    """Ключ инструмента из находки поиска: `package.module`; пусто — находка не про модуль."""
+    if hit.get('module'):
+        return str(hit['module'])
+    where = str(hit.get('where') or '')
+    if not where.endswith('.py'):
+        return ''
+    return where[:-3].replace('/', '.')
+
+
+def tool_usage_log(kind: str, project: str, path: str = '', **fields) -> bool:
+    """
+    Дописать событие в журнал; никогда не бросает.
+
+    Args:
+        kind: `find` (поиск: `query`, `hits`, `n`) или `run` (запуск: `name`, `rc`, `sec`).
+        project: чей журнал (`cai`); по нему статистика фильтрует.
+        path: файл журнала; пусто — `TOOL_USAGE_FILE` из окружения или умолчание.
+
+    Returns:
+        True — записано; False — выключено (`TOOL_USAGE_OFF`, либо идёт pytest без явного пути)
+        или записать не вышло.
+    """
+    if os.environ.get('TOOL_USAGE_OFF') == '1':
+        return False
+    if not path and 'PYTEST_CURRENT_TEST' in os.environ and not os.environ.get('TOOL_USAGE_FILE'):
+        return False  # тесты не пишут в настоящий журнал: явный `path` или TOOL_USAGE_FILE — можно
+    try:
+        target = Path(path or os.environ.get('TOOL_USAGE_FILE') or TOOL_USAGE_FILE)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps({'t': int(time.time()), 'kind': kind, 'project': project, **fields},
+                          ensure_ascii=False)
+        fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, 'a', encoding='utf-8') as out:
+            out.write(line + '\n')
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def tool_usage_load(path: str = '', days: int = 0, project: str = '') -> list:
+    """События журнала по порядку; битые строки пропускаются, `days`/`project` — фильтры."""
+    target = Path(path or os.environ.get('TOOL_USAGE_FILE') or TOOL_USAGE_FILE)
+    if not target.is_file():
+        return []
+    since = time.time() - days * 86400 if days else 0
+    events = []
+    for line in target.read_text(encoding='utf-8', errors='replace').splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (isinstance(event, dict) and event.get('t', 0) >= since
+                and (not project or event.get('project') == project)):
+            events.append(event)
+    return sorted(events, key=lambda e: e.get('t', 0))
+
+
+def tool_usage_probe(inventory: list, search, limit: int = TOOL_USAGE_PROBE_LIMIT) -> dict:
+    """
+    Находится ли каждый инструмент по собственному описанию: дефект поиска, а не редкость.
+
+    Args:
+        inventory: `[{'module': 'pkg.mod', 'summary': '…'}]` — что проект умеет.
+        search: `search(query, limit) -> [hit]` — поиск проекта (`ToolFindProject.search`).
+        limit: сколько верхних находок считается «нашёлся».
+
+    Returns:
+        `{module: ранг (с 1) | 0}` — 0: в верхних `limit` его нет. Инструмент без описания
+        получает 0: искать его нечем, и это тоже дефект.
+    """
+    ranks = {}
+    for tool in inventory:
+        summary = str(tool.get('summary') or '').strip()
+        rank = 0
+        if summary:
+            keys = [tool_usage_key(hit) for hit in search(summary, limit)][:limit]
+            rank = keys.index(tool['module']) + 1 if tool['module'] in keys else 0
+        ranks[tool['module']] = rank
+    return ranks
+
+
+def tool_usage_stats(events: list, inventory: list | None = None, probe: dict | None = None,
+                     window_min: int = TOOL_USAGE_WINDOW_MIN) -> dict:
+    """
+    Свести журнал: частоты запусков, исход поисков, диагноз каждому нетронутому инструменту.
+
+    Args:
+        events: события `tool_usage_load`.
+        inventory: `[{'module', 'summary'}]` — все инструменты проекта; без него «нетронутых» нет.
+        probe: результат `tool_usage_probe`; без него `unfindable` не определяется.
+
+    Returns:
+        `{'finds': {'total','zero','followed'}, 'runs': [(модуль, число)], 'failed': [(модуль, число)],
+        'shown': {модуль: число}, 'idle': {диагноз: [модули]}, 'misses': [запрос, …]}` —
+        `followed`: после поиска в окне запущен один из его верхних результатов; `misses` — запросы
+        без находок или без последующего запуска (материал для правки описаний).
+    """
+    runs, failed, shown = Counter(), Counter(), Counter()
+    finds = {'total': 0, 'zero': 0, 'followed': 0}
+    misses = []
+    runs_at = [(e['t'], e.get('name', '')) for e in events if e.get('kind') == 'run']
+    for event in events:
+        if event.get('kind') == 'run':
+            runs[event.get('name', '')] += 1
+            if event.get('rc', 0) != 0:
+                failed[event.get('name', '')] += 1
+        elif event.get('kind') == 'find':
+            hits = list(event.get('hits') or [])
+            finds['total'] += 1
+            shown.update(hits)
+            if not hits:
+                finds['zero'] += 1
+                misses.append(event.get('query', ''))
+            elif any(t >= event['t'] and t - event['t'] <= window_min * 60 and name in hits
+                     for t, name in runs_at):
+                finds['followed'] += 1
+            else:
+                misses.append(event.get('query', ''))
+    idle = {'unfindable': [], 'shown_not_run': [], 'never_surfaced': []}
+    for tool in inventory or []:
+        module = tool['module']
+        if runs[module]:
+            continue
+        if probe is not None and probe.get(module, 1) == 0:
+            idle['unfindable'].append(module)
+        elif shown[module]:
+            idle['shown_not_run'].append(module)
+        else:
+            idle['never_surfaced'].append(module)
+    return {'finds': finds, 'runs': runs.most_common(), 'failed': failed.most_common(),
+            'shown': dict(shown), 'idle': idle, 'misses': misses}
+
+
+def tool_usage_format(stats: dict, top: int = 10, total_tools: int = 0) -> str:
+    """Сводка словами: самые частые, нетронутые по причинам, исход поисков, запросы без исхода."""
+    finds, lines = stats['finds'], []
+    rate = f'{100 * finds["followed"] // finds["total"]}%' if finds['total'] else '—'
+    lines.append(f'Поиск: {finds["total"]} запросов, пустых {finds["zero"]}, закончились запуском '
+                 f'найденного {finds["followed"]} ({rate})')
+    lines.append(f'Запусков: {sum(n for _, n in stats["runs"])}, разных инструментов {len(stats["runs"])}'
+                 + (f' из {total_tools}' if total_tools else ''))
+    lines += ['', f'Чаще всего ({top}):'] + [f'  {n:>5}  {name}' for name, n in stats['runs'][:top]]
+    if stats['failed']:
+        lines += ['', 'Чаще всего падают (rc≠0):'] + [f'  {n:>5}  {name}' for name, n in stats['failed'][:top]]
+    notes = {'unfindable': 'не находятся даже по своему описанию — чинить опись/докстринг',
+             'shown_not_run': 'поиск показывал, никто не запустил — описание или ненужность',
+             'never_surfaced': 'ни запусков, ни показов — редкая задача'}
+    for key, text in notes.items():
+        names = stats['idle'][key]
+        if names:
+            lines += ['', f'{len(names)} {text}:'] + [f'  {name}' for name in names]
+    if stats['misses']:
+        lines += ['', 'Запросы без исхода (последние):'] + [f'  «{q}»' for q in stats['misses'][-10:]]
+    return '\n'.join(lines)
+
+
+def _main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog='tool_usage', description=__doc__.split('\n')[1])
+    ap.add_argument('--days', type=int, default=0, help='за сколько дней; 0 — за всё время')
+    ap.add_argument('--project', default='', help='чей журнал (cai)')
+    ap.add_argument('--file', default='')
+    ap.add_argument('--top', type=int, default=10)
+    a = ap.parse_args(argv)
+    events = tool_usage_load(a.file, a.days, a.project)
+    print(tool_usage_format(tool_usage_stats(events), a.top) if events else 'журнал пуст')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(_main())

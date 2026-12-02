@@ -32,6 +32,7 @@
 
 Подробности и пример подключения — `docs/tool_find.md`, раздел «Проектный поиск».
 """
+import os
 import sys
 
 from abc import ABC, abstractmethod
@@ -148,11 +149,20 @@ class ToolFindProject(ABC):
         mine, shared, failed = self._halves(query, self._cap(limit))
         self._ask = (query, failed)
 
+        self._log(query, mine + shared)
+
         if failed is not None:  # печать — дело вызывающего: `show()` скажет то же в выдаче
             print(f'⚠ общий поиск не позвался ({failed}) — ищу только по своим',
                   file=sys.stderr)
 
         return mine + shared
+
+    def _log(self, query: str, hits: list[dict]) -> None:
+        """Запись поиска в журнал статистики (`tool_usage`): запрос и верхние находки-модули."""
+        from tool_.tool_usage import TOOL_USAGE_HITS, tool_usage_key, tool_usage_log
+        keys = [key for key in (tool_usage_key(hit) for hit in hits) if key][:TOOL_USAGE_HITS]
+        tool_usage_log('find', os.path.basename(self.entry().split()[0]), query=query,
+                       hits=keys, n=len(hits))
 
     def show(self, hits: list[dict]) -> str:
         """Выдача найденного текстом — тем же форматом, что печатает CLI `tool_find`.
