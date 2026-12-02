@@ -375,6 +375,7 @@ def dsh_session_turn_reply(session: str, after: int, text: str, timeout: float =
     asked = ' '.join(str(text).split())
     mine = 0
     seen = -1
+    walked = False
     while True:
         # Журнал читается, только когда засечка сдвинулась: пока агент думает, виток
         # стоит одну лёгкую пробу, а не страницу из 40 сообщений.
@@ -383,11 +384,20 @@ def dsh_session_turn_reply(session: str, after: int, text: str, timeout: float =
             events = dsh_session_history(session, DSH_SESSION_REPLY_SPAN, cursor, base=base) \
                 if cursor != seen else []
             seen = cursor
+            # ⚠⚠ Окно — хвост из 40 сообщений; не дотянулось до засечки — свой промпт мог уйти
+            # раньше окна (длинный круг, сотни шагов). Идём назад страницами, один раз за вызов.
+            # 02.12 без этого `new --wait` двух задач по ~300 событий висели до таймаута:
+            # ожидание кусками (`DSH_BOARD_DEAD_CHECK`) зовёт нас заново, и промпт уже за окном.
+            if not mine and not walked and events and int(events[0].get('seq', 0) or 0) > after + 1:
+                walked = True
+                events = _walk_back(
+                    session, lambda rows: _prompt_seq(rows, after, asked) > 0
+                    or int(rows[0].get('seq', 0) or 0) <= after + 1,
+                    DSH_SESSION_PAIR_PAGES, DSH_SESSION_REPLY_SPAN, base)
         except (DshApiUnreachable, DshApiUnavailable):
             events = []                      # хост занят или поднимается — спросим следующим витком
         if mine == 0:
-            mine = next((event.get('seq', 0) for event in events
-                         if event.get('seq', 0) > after and _is_prompt(event, asked)), 0)
+            mine = _prompt_seq(events, after, asked)
         if mine:
             end = next((event for event in events
                         if event.get('type') == 'turn/end' and event.get('seq', 0) > mine), None)
@@ -500,6 +510,12 @@ def _dialog_row(event: dict):
     if not text:
         return None
     return {'role': role, 'time': event.get('time'), 'seq': event.get('seq'), 'text': text}
+
+
+def _prompt_seq(events: list, after: int, asked: str) -> int:
+    """Номер своего промпта новее засечки `after`; 0 — в этих событиях его нет."""
+    return next((event.get('seq', 0) for event in events
+                 if event.get('seq', 0) > after and _is_prompt(event, asked)), 0)
 
 
 def _is_prompt(event: dict, asked: str) -> bool:
