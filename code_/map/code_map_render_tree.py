@@ -275,8 +275,9 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .tree .twisty { color:var(--muted); width:12px; flex:none; text-align:center; }
 .tree .twisty:hover { color:var(--fg); }
 .tree-root { font-weight:600; }
-.logic { overflow-x:auto; margin-top:12px; padding:8px; border:1px solid var(--line); border-radius:6px; }
-.logic svg { max-width:none !important; height:auto; }
+.logic { overflow-x:hidden; margin-top:12px; padding:8px; border:1px solid var(--line); border-radius:6px; }
+.logic svg { display:block; margin:0 auto; }
+
 .tree .quiet { color:var(--muted); }
 .acts { margin-left:auto; font-size:11px; color:var(--muted); }
 .dot { width:8px; height:8px; border-radius:50%; flex:none; }
@@ -418,9 +419,10 @@ CODE_MAP_RENDER_TREE_JS = '''
     mermaidReady().then(function (m) { return m.render('code-map-view-' + (++seq), item.text); })
       .then(function (out) {
         box.innerHTML = out.svg;
-        // Mermaid ставит width=100%: ширина по viewBox — схема в свою величину, шире блока — прокрутка.
+        // Ширина — по колонке: узкая схема растягивается (не больше чем в 1,5 раза — иначе шрифт
+        // огромный), широкая ужимается. Вбок страница не листается никогда — только вниз.
         var svg = box.querySelector('svg'), vb = svg && svg.viewBox && svg.viewBox.baseVal;
-        if (vb && vb.width) { svg.setAttribute('width', vb.width); svg.style.width = vb.width + 'px'; }
+        if (vb && vb.width) { fit(svg, vb, box.clientWidth - 16); }
         if (svg) { clickable(svg, item.meta); }
       })
       .catch(function (e) { box.innerHTML = '<p class="sub">схему не нарисовать: ' + esc(e && e.message || e) +
@@ -443,6 +445,26 @@ CODE_MAP_RENDER_TREE_JS = '''
       g.classList.add('clickable');
       g.addEventListener('click', function (e) { e.stopPropagation(); pick(g); explainItem(meta[key]); });
     });
+  }
+  // Схема — во всю ширину колонки, но без раздутого шрифта: масштаб не больше 1,15, а недостающую
+  // ширину добирает сам лист (viewBox шире), и рамки функций/путей тянутся на всю его ширину.
+  // Шире колонки — ужимается. Вбок не листается никогда.
+  function fit(svg, vb, room) {
+    var scale = Math.min(1.15, room / vb.width), wide = room / scale;
+    if (wide > vb.width) {
+      var x = vb.x - (wide - vb.width) / 2;
+      svg.setAttribute('viewBox', [x, vb.y, wide, vb.height].join(' '));
+      svg.querySelectorAll('g.cluster > rect').forEach(function (rect) {
+        rect.setAttribute('x', x + 6); rect.setAttribute('width', wide - 12);
+      });
+      svg.querySelectorAll('g.cluster .cluster-label').forEach(function (label) {
+        var box = label.getBBox ? label.getBBox() : null;
+        if (box) { label.setAttribute('transform', 'translate(' + (x + wide / 2 - box.width / 2) + ', ' +
+          ((label.transform.baseVal[0] || {matrix: {f: box.y}}).matrix.f) + ')'); }
+      });
+    }
+    svg.setAttribute('width', room); svg.style.width = room + 'px'; svg.style.maxWidth = '100%';
+    svg.setAttribute('height', vb.height * scale); svg.style.height = 'auto';
   }
   function pick(node) {
     view.querySelectorAll('.picked').forEach(function (n) { n.classList.remove('picked'); });

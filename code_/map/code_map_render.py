@@ -42,8 +42,6 @@ CODE_MAP_RENDER_CLASSES = 8
 # Длина условия в ромбе блок-схемы: длиннее — ромб раздувается на пол-листа.
 CODE_MAP_RENDER_DIAMOND = 40
 CODE_MAP_RENDER_GRAPH = 30
-# Шагов в одном ряду полосы: длиннее — продолжение рядом ниже (схема не уезжает вбок).
-CODE_MAP_RENDER_ROW = 6
 CODE_MAP_RENDER_MERMAID ='https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js'
 _CLASSES = ('  classDef crit fill:#fdecec,stroke:#c62828,color:#5c0f0f,stroke-width:2px\n'
             '  classDef warn fill:#fff4e0,stroke:#b26a00,color:#4a2c00,stroke-width:2px\n'
@@ -52,7 +50,8 @@ _CLASSES = ('  classDef crit fill:#fdecec,stroke:#c62828,color:#5c0f0f,stroke-wi
 # Схемы файла и папки — компактнее общих: мельче шрифт и отступы, иначе в натуральную
 # величину полоса `ApiManager.php` уходит за край, а ужатая под карточку — нечитаема.
 _COMPACT = ('%%{init: {"themeVariables": {"fontSize": "13px"}, '
-            '"flowchart": {"nodeSpacing": 18, "rankSpacing": 26, "padding": 6, "subGraphTitleMargin": {"top": 2, "bottom": 2}}}}%%')
+            '"flowchart": {"nodeSpacing": 18, "rankSpacing": 26, "padding": 6, "wrappingWidth": 320, '
+            '"subGraphTitleMargin": {"top": 2, "bottom": 2}}}}%%')
 _LOGIC_CLASSES = ('  classDef other fill:#f1f1f1,stroke:#9aa0a6,color:#333,stroke-dasharray:4 3\n'
                   '  classDef entry fill:#e8f0fc,stroke:#1f5fbf,color:#0d2a55,stroke-width:2px\n'
                   '  classDef fn fill:#f6f7f9,stroke:#5a6573,color:#17202b\n')
@@ -181,13 +180,14 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
         steps = (_code_map_render_plain_steps(plain) if plain
                  else _code_map_render_steps(func, by_id, path, root))[:CODE_MAP_RENDER_LANE]
         # Одна функция (средняя колонка блока, она узкая) — шаги сверху вниз одним столбцом.
-        rows = ([steps] if only else
-                [steps[start:start + CODE_MAP_RENDER_ROW] for start in range(0, len(steps), CODE_MAP_RENDER_ROW)]) or [[]]
+        # Шаги функции — столбцом сверху вниз, функции — друг под другом: страница листается только
+        # по вертикали, вбок схема не уезжает (просьба 03.12).
+        rows = [steps]
         for number, row in enumerate(rows):
             lane = ids.get('lane', f'{func["id"]}#{number}')
             title = f'{"▶" if func["entry"] else "ƒ"}\u00a0{_clean(func["name"])}()' if not number else '…'
             meta[lane] = _code_map_render_func_meta(func, by_id, root, plain)
-            lines += [f'  subgraph {lane}["{title}"]', f'    direction {"TB" if only else "LR"}']
+            lines += [f'  subgraph {lane}["{title}"]', '    direction TB']
             chain = []
             for step in row:
                 node = ids.get('s', f'{func["id"]}#{number}#{len(chain)}')
@@ -200,9 +200,8 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
             if len(chain) > 1:
                 lines.append('    ' + ' --> '.join(chain))
             lines.append('  end')
-            # Длинная полоса — рядами по `CODE_MAP_RENDER_ROW` («…» — продолжение). ⚠ Ряды и полосы
-            # связаны только невидимо и только подграфами: стрелка узел→узел через границу
-            # подграфа отменяет его `direction LR`, и ряд встаёт столбиком.
+            # ⚠ Полосы связаны только невидимо и только подграфами: стрелка узел→узел через
+            # границу подграфа отменяет его `direction`.
             if previous:
                 lines.append(f'  {previous} ~~~ {lane}')
             previous = lane
@@ -261,7 +260,7 @@ def _code_map_render_dir_columns(sequences: list, meta: dict) -> str:
     (правило: ≤7 шагов в поле зрения, ≤25–30 на лист, линии не пересекаются). Колонка — суть пути
     заголовком и его шаги словами; лишние колонки — заметкой.
     """
-    ids, lines, styles, previous = _Ids(), [_COMPACT, 'flowchart LR'], [], ''
+    ids, lines, styles, previous = _Ids(), [_COMPACT, 'flowchart TB'], [], ''
     shown = sequences[:CODE_MAP_RENDER_COLUMNS]
     for index, (label, row) in enumerate(shown):
         lane = ids.get('p', str(index))
