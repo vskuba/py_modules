@@ -193,6 +193,7 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
                 node = ids.get('s', f'{func["id"]}#{number}#{len(chain)}')
                 lines.append(f'    {node}{_code_map_render_shape(step["text"], step["kind"])}')
                 meta[node] = _code_map_render_step_meta(step, func, path)
+                styles += _code_map_render_mark(node, step, path, model.get('marks'), meta[node])
                 if step['cond']:
                     styles.append(f'  style {node} stroke-dasharray:5 3')
                 chain.append(node)
@@ -333,7 +334,8 @@ def _code_map_render_dir_merge(sequences: list, meta: dict) -> str:
     return '\n'.join(lines) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 
-def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dict = None, plain: dict = None) -> str:
+def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dict = None, plain: dict = None,
+                              marks: dict = None) -> str:
     """Блок-схема одной функции: шаги по порядку, условия — ромбы с ветками «да» / «нет».
 
     Строится по условиям шагов (`conds`): условие появилось — ромб и ветка «да», кончилось —
@@ -360,6 +362,7 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
             decision = ids.get('d', f'{index}|check')
             lines.append(f'  {decision}{{"{_clean(step["conds"][0], CODE_MAP_RENDER_DIAMOND)}?"}}:::cond')
             meta[decision] = _code_map_render_step_meta(step, func, path)
+            lines += _code_map_render_mark(decision, step, path, marks, meta[decision])
             lines += _code_map_render_edges(tails, decision)
             tails = [(decision, '')]
             continue
@@ -380,6 +383,7 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
         node = ids.get('s', str(index))
         lines.append(f'  {node}{_code_map_render_shape(step["text"], step["kind"])}')
         meta[node] = _code_map_render_step_meta(step, func, path)
+        lines += _code_map_render_mark(node, step, path, marks, meta[node])
         lines += _code_map_render_edges(tails, node)
         tails = [] if step['kind'] == 'throw' else [(node, '')]
     while stack:
@@ -541,11 +545,16 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
     plain = model.get('plain') or {}
     described = plain.get('funcs') or {}
     index['mermaid'] = CODE_MAP_RENDER_MERMAID
+    # Находки — на шаги схем: строка находки внутри строк шага — шаг подсвечен, в расшифровке «⚠».
+    marks = {}
+    for item in findings:
+        marks.setdefault(f'{_rel(item["file"], root)}:{item["line"]}', item)
+    model['marks'] = marks
     index['flows'] = {}
     for func in funcs:
         if func['acts'] or func['entry']:
             meta = {}
-            text = code_map_render_flowchart(func, by_id, root, meta, described.get(func['id']))
+            text = code_map_render_flowchart(func, by_id, root, meta, described.get(func['id']), marks)
             who = f'{func["cls"]}.{func["name"]}' if func['cls'] else func['name']
             lane_meta = {}
             lane = code_map_render_file(model, _rel(func['file'], root), root, lane_meta, only=func['id'])
@@ -711,6 +720,22 @@ def _code_map_render_linked(groups, by_id, root) -> set:
                     if other != key:
                         linked.update({key, other})
     return linked
+
+
+def _code_map_render_mark(node, step, path, marks, item) -> list:
+    """Находка разбора на шаге схемы: строка находки среди строк шага — подсветка уровнем и «⚠» в
+    расшифровке. Так дефект виден на самой картинке («проверяет подпись» — а результат выброшен)."""
+    if not marks:
+        return []
+    found = [marks[key] for line in (step.get('lines') or [step['line']]) for key in [f'{path}:{line}'] if key in marks]
+    worst = next((level for level in ('crit', 'warn', 'minor') if any(f['level'] == level for f in found)), '')
+    if not worst:
+        return []
+    item['d'] = [f'⚠ {_LEVEL[f["level"]]}: {f["text"]}' for f in found] + item['d']
+    item['lvl'] = worst
+    color = {'crit': 'fill:#fdecec,stroke:#c62828,stroke-width:3px', 'warn': 'fill:#fff4e0,stroke:#b26a00,stroke-width:3px',
+             'minor': 'stroke:#6b6f00,stroke-width:2.5px'}[worst]
+    return [f'  style {node} {color}']
 
 
 def _code_map_render_edges(tails, target) -> list:
