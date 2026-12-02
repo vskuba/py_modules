@@ -35,7 +35,6 @@ from dsh_.dsh_motor_badge import dsh_motor_badge, dsh_motor_badge_ask
 from gnome_.gnome_window import gnome_window_activate
 from jetbrains_.jetbrains_tab import jetbrains_tab_attach, jetbrains_tab_new, jetbrains_tab_select
 from tmux_.tmux_ import tmux_focus, tmux_pane_title, tmux_window_new
-from tool_.tool_usage_session import tool_usage_session_overall
 
 # Адрес сервера переключения: только петля.
 CLAUDE_SESSION_SWITCH_HOST = '127.0.0.1'
@@ -68,7 +67,7 @@ CLAUDE_SESSION_SWITCH_TIPS = [{'shown': 'ℹ', 'full': '<html>t - Сменить
                                                       'g = / l = - Пауза: круги стоят, субагенты снимаются с моторов.<br>'
                                                       'g - / l - - Снять цель.</html>'}]
 
-# Подсказка над колонкой инструментов — топ из стольких, у сессии и у всех сессий.
+# Подсказка над колонкой инструментов — топ из стольких.
 CLAUDE_SESSION_SWITCH_TOOLS_TOP = 10
 # Значок перед числом запущенных инструментов.
 CLAUDE_SESSION_SWITCH_TOOLS_ICON = '⚒'
@@ -211,8 +210,6 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
                                    (row['title'] or CLAUDE_SESSION_SWITCH_UNTITLED).lower()))
     armed = claude_session_close_armed()
     lines, tips = [], list(CLAUDE_SESSION_SWITCH_TIPS)
-    # Общая статистика инструментов — одна на таблицу, во второй половине подсказки каждой строки.
-    overall = tool_usage_session_overall()
     for row in sessions[:rows]:
         color, state = _CLAUDE_SESSION_SWITCH_LOOK.get(row['status'], _CLAUDE_SESSION_SWITCH_LOOK['idle'])
         # «Ready» — ход закончен и ждёт человека; пока на сессию работают субагенты DSH,
@@ -255,7 +252,7 @@ def claude_session_switch_table(rows: int = CLAUDE_SESSION_SWITCH_ROWS) -> str:
         # доля) и « bg».
         _claude_session_switch_tip_agents(tips, name, row['agents'],
                                           CLAUDE_SESSION_SWITCH_NAME + 56 + (3 if row['kind'] == 'bg' else 0))
-        _claude_session_switch_tip_tools(tips, name, row.get('tools') or {}, overall)
+        _claude_session_switch_tip_tools(tips, name, row.get('tools') or {})
         # Ссылка — у каждой строки: сессия не в tmux на клик ответит страницей с причиной,
         # а `sessionId` в строке нужен статусной строке, чтобы пометить своё окно.
         url = f"http://{CLAUDE_SESSION_SWITCH_HOST}:{CLAUDE_SESSION_SWITCH_PORT}/switch/{row['sessionId']}"
@@ -433,16 +430,14 @@ def _claude_session_switch_tools(tools: dict) -> str:
     return f'\x1b[38;5;183m{text:>5}\x1b[0m'
 
 
-def _claude_session_switch_tip_tools(tips: list, name: str, tools: dict, overall: dict) -> None:
-    # Подсказка над колонкой инструментов, две части: эта сессия и все сессии за последние дни —
-    # счёт запусков, с ошибкой, поисков и топ инструментов по запускам. Висит и над прочерком:
-    # общая часть нужна и сессии без запусков. Зона — 5 клеток сразу за состоянием (до NAME+17).
-    if not (tools.get('runs') or tools.get('finds') or overall.get('runs') or overall.get('finds')):
+def _claude_session_switch_tip_tools(tips: list, name: str, tools: dict) -> None:
+    # Подсказка над колонкой инструментов — только эта сессия: запуски, с ошибкой, поиски и
+    # топ инструментов по запускам (общую за 7 дней сняли: человеку хватает своей). Нечего
+    # сказать — подсказки нет. Зона — 5 клеток сразу за состоянием (до NAME+17).
+    if not (tools.get('runs') or tools.get('finds')):
         return
     start = CLAUDE_SESSION_SWITCH_NAME + 18
-    text = ('<html>' + _claude_session_switch_tools_block('Эта сессия', tools)
-            + '<br><br>' + _claude_session_switch_tools_block(f"Все сессии за {overall.get('days') or 0} дн.", overall)
-            + '</html>')
+    text = '<html>' + _claude_session_switch_tools_block('Эта сессия', tools) + '</html>'
     tips.append({'shown': name, 'full': text, 'from': start, 'to': start + 5})
 
 
