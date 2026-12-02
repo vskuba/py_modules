@@ -45,7 +45,7 @@ _CLASSES = ('  classDef crit fill:#fdecec,stroke:#c62828,color:#5c0f0f,stroke-wi
 # Схемы файла и папки — компактнее общих: мельче шрифт и отступы, иначе в натуральную
 # величину полоса `ApiManager.php` уходит за край, а ужатая под карточку — нечитаема.
 _COMPACT = ('%%{init: {"themeVariables": {"fontSize": "13px"}, '
-            '"flowchart": {"nodeSpacing": 18, "rankSpacing": 26, "padding": 6, "wrappingWidth": 320, '
+            '"flowchart": {"nodeSpacing": 18, "rankSpacing": 13, "padding": 6, "wrappingWidth": 320, '
             '"subGraphTitleMargin": {"top": 2, "bottom": 2}}}}%%')
 _LOGIC_CLASSES = ('  classDef other fill:#f1f1f1,stroke:#9aa0a6,color:#333,stroke-dasharray:4 3\n'
                   '  classDef entry fill:#e8f0fc,stroke:#1f5fbf,color:#0d2a55,stroke-width:2px\n'
