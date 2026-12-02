@@ -17,7 +17,9 @@ from collections import Counter, OrderedDict
 from pathlib import Path
 
 from code_.map.code_map_render_tree import (CODE_MAP_RENDER_TREE_CSS, CODE_MAP_RENDER_TREE_JS,
-                                             code_map_render_tree_html, code_map_render_tree_index)
+                                             CODE_MAP_RENDER_TREE_SHAPES,
+                                             code_map_render_tree_html, code_map_render_tree_index,
+                                             code_map_render_tree_legend)
 
 # Сколько шагов в ленте одного сценария: длиннее — не читается, хвост сворачивается.
 CODE_MAP_RENDER_STEPS = 40
@@ -53,7 +55,7 @@ def code_map_render_data(model: dict) -> str:
     lines = ['flowchart LR']
     for key, refs in keys.items():
         node = ids.get('k', key)
-        lines.append(f'  {node}["{_clean(key)}"]:::data')
+        lines.append(f'  {node}{_code_map_render_shape(_clean(key), "read")}')
         for writer in OrderedDict.fromkeys(ref['scenario'] for ref in refs['write']):
             lines.append(f'  {ids.get("w", writer)}["{_clean(labels.get(writer, writer))}"] --> {node}')
         for reader in OrderedDict.fromkeys(ref['scenario'] for ref in refs['read']):
@@ -84,7 +86,7 @@ def code_map_render_overview(model: dict, findings: list) -> str:
         for (kind, key, label), count in targets.items():
             target = ids.get(kind, key)
             edge = f'-- "×{count}" -->' if count > 1 else '-->'
-            lines.append(f'  {node} {edge} {target}["{_clean(label)}"]:::ext')
+            lines.append(f'  {node} {edge} {target}{_code_map_render_shape(_clean(label), kind if kind != "x" else "ext")}')
     return '\n'.join(lines) + '\n' + _CLASSES
 
 
@@ -157,7 +159,7 @@ def code_map_render_file(model: dict, path: str, root: str = '') -> str:
             chain = []
             for text, kind, cond in row:
                 node = ids.get('s', f'{func["id"]}#{number}#{len(chain)}')
-                lines.append(f'    {node}["{text}"]:::{kind}')
+                lines.append(f'    {node}{_code_map_render_shape(text, kind)}')
                 if cond:
                     styles.append(f'  style {node} stroke-dasharray:5 3')
                 chain.append(node)
@@ -275,7 +277,7 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
             card['logic'] = code_map_render_file(model, path, root)
         for prefix, card in index['dirs'].items():
             card['logic'] = code_map_render_dir(model, prefix, findings, root)
-        tree = code_map_render_tree_html(index, Path(root).name if root else 'код')
+        tree = code_map_render_tree_html(index, Path(root).name if root else 'код') + code_map_render_tree_legend()
         data = ('<script type="application/json" id="code-map-data">'
                 + json.dumps(index, ensure_ascii=False).replace('</', '<\\/') + '</script>')
     body = _BODY.format(title=html.escape(title), count=len(model['scenarios']), found=len(findings),
@@ -293,7 +295,10 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
 
 
 def _code_map_render_file_steps(func, by_id, path, root) -> list:
-    """Шаги полосы функции: (подпись, класс, под условием ли); соседние ключи одного рода — одним шагом."""
+    """Шаги полосы функции: (подпись, вид, под условием ли); соседние ключи одного рода — одним шагом.
+
+    Вид — ключ `CODE_MAP_RENDER_TREE_SHAPES`: он же задаёт форму вершины и строку легенды.
+    """
     steps = []
     for act in func['acts']:
         kind, cond = act['kind'], bool(act['cond'])
@@ -307,27 +312,33 @@ def _code_map_render_file_steps(func, by_id, path, root) -> list:
                 steps.append((f'→ {_clean(target["name"])}()', 'entry' if target['entry'] else 'fn', cond))
             else:
                 who = f'{target["cls"]}.{target["name"]}' if target['cls'] else target['name']
-                steps.append((f'→ {_clean(who)}()', 'other', cond))
+                steps.append((f'↗ {_clean(who)}()', 'other', cond))
         elif kind == 'external':
             steps.append((_clean(act['label']), 'ext', cond))
         elif kind in ('db', 'queue'):
-            steps.append(('запись в хранилище' if kind == 'db' else 'в очередь', 'ext', cond))
+            steps.append(('запись в хранилище' if kind == 'db' else 'в очередь', kind, cond))
         elif kind == 'throw':
-            steps.append((f'✖ {_clean(act["label"])}', 'warn', cond))
+            steps.append((f'✖ {_clean(act["label"])}', 'throw', cond))
         elif kind == 'drop':
-            steps.append((f'результат {_clean(act["label"])}() выброшен', 'crit', cond))
+            steps.append((f'⚠ результат {_clean(act["label"])}() выброшен', 'drop', cond))
         elif kind == 'table':
-            steps.append((f'таблица: {act["label"]} записей', 'data', cond))
+            steps.append((f'таблица: {act["label"]} записей', 'table', cond))
         elif kind == 'key':
-            verb = 'пишет' if act['op'] == 'write' else 'читает'
-            head = f'{verb} {act["family"] or "данные"}'
-            if steps and steps[-1][1] == 'data' and steps[-1][0].startswith(head + ':'):
+            op = 'write' if act['op'] == 'write' else 'read'
+            head = f'{"пишет" if op == "write" else "читает"} {act["family"] or "данные"}'
+            if steps and steps[-1][1] == op and steps[-1][0].startswith(head + ':'):
                 names = steps[-1][0][len(head) + 2:]
                 if act['label'] not in names.split(', '):
-                    steps[-1] = (f'{head}: {names}, {_clean(act["label"])}', 'data', steps[-1][2] or cond)
+                    steps[-1] = (f'{head}: {names}, {_clean(act["label"])}', op, steps[-1][2] or cond)
                 continue
-            steps.append((f'{head}: {_clean(act["label"])}', 'data', cond))
+            steps.append((f'{head}: {_clean(act["label"])}', op, cond))
     return [(_code_map_render_keys(text), kind, cond) for text, kind, cond in steps]
+
+
+def _code_map_render_shape(text: str, kind: str) -> str:
+    """Вершина Mermaid в форме своего вида: `{{"…"}}`, `[("…")]`, `[/"…"/]` … и класс цвета."""
+    opener, closer, css = CODE_MAP_RENDER_TREE_SHAPES[kind][:3]
+    return f'{opener}"{text}"{closer}' + (f':::{css}' if css else '')
 
 
 def _code_map_render_keys(text: str) -> str:
@@ -347,12 +358,12 @@ def _code_map_render_dir_target(act, by_id, rel, files, ids, root):
             return None
         if other in files:
             return ids.get('file', other), '', other
-        return ids.get('out', other), f'["{_clean(other)}"]:::other', ''
+        return ids.get('out', other), _code_map_render_shape(f'↗ {_clean(other)}', 'other'), ''
     if act['kind'] == 'external':
-        return ids.get('x', act['label']), f'["{_clean(act["label"])}"]:::ext', ''
+        return ids.get('x', act['label']), _code_map_render_shape(_clean(act['label']), 'ext'), ''
     if act['kind'] in ('db', 'queue'):
         name = 'хранилище' if act['kind'] == 'db' else 'очередь'
-        return ids.get(act['kind'], name), f'[("{name}")]:::ext', ''
+        return ids.get(act['kind'], name), _code_map_render_shape(name, act['kind']), ''
     return None
 
 

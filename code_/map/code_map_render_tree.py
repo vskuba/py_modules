@@ -19,6 +19,37 @@ CODE_MAP_RENDER_TREE_IDE = 'http://localhost:63342/api/file'
 # Действия, которые карточка файла показывает (ключи — только переданные между сценариями).
 CODE_MAP_RENDER_TREE_KINDS = ('external', 'db', 'queue', 'throw', 'drop', 'key')
 _LEVEL_ORDER = ('crit', 'warn', 'minor')
+# Вид шага на схеме: (открытие, закрытие формы Mermaid, класс цвета, строка легенды). Одна таблица
+# на схемы и легенду — форма в легенде не может разойтись с формой на картинке.
+# ⚠ Эмодзи-значков нет: на машине без цветного эмодзи-шрифта (так у нас, 02.12) они квадратики —
+# вид кодируют форма и цвет, значки — только ▶ → ↗ ✖ ⚠ из обычных шрифтов.
+CODE_MAP_RENDER_TREE_SHAPES = {
+    'entry': ('(', ')', 'entry', '▶ вход — функцию зовёт каркас (контроллер, очередь, CLI)'),
+    'fn': ('(', ')', 'fn', '→ своя функция этого файла'),
+    'other': ('(', ')', 'other', '↗ функция другого файла'),
+    'ext': ('{{', '}}', 'ext', 'чужая система — адрес API'),
+    'db': ('[(', ')]', 'ext', 'хранилище — запись в БД'),
+    'queue': ('([', '])', 'ext', 'очередь сообщений'),
+    'read': ('[/', '/]', 'data', 'читает данные (ключи)'),
+    'write': ('[\\', '\\]', 'data', 'пишет данные (ключи)'),
+    'throw': ('>', ']', 'warn', '✖ исключение'),
+    'drop': ('[', ']', 'crit', '⚠ результат проверки выброшен'),
+    'table': ('[[', ']]', 'data', 'таблица-литерал (словарь, маппинг)'),
+}
+# Иконки дерева и карточек — встроенный SVG (цвет — `currentColor`, тема сама).
+_SVG = '<svg class="ico ico-{name}" viewBox="0 0 16 16" aria-hidden="true">{body}</svg>'
+CODE_MAP_RENDER_TREE_ICONS = {
+    'folder': '<path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+    'folder-open': '<path d="M1.5 3.5h4l1.5 1.5h6v2" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+                   '<path d="M1.5 13l2-6h11l-2 6z" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+    'file': '<path d="M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+    'class': '<rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+             '<path d="M10.5 5.5a3 3 0 1 0 0 5" fill="none" stroke="currentColor" stroke-width="1.5"/>',
+    'function': '<rect x="1.5" y="1.5" width="13" height="13" rx="7" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+                '<path d="M9.5 4.5c-2 0-2 1-2.3 3.5S6.5 11.5 5 11.5M5.5 7.5h4" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+    'entry': '<rect x="1.5" y="1.5" width="13" height="13" rx="7" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+             '<path d="M6.5 5l4.5 3-4.5 3z" fill="currentColor"/>',
+}
 
 
 def code_map_render_tree_index(model: dict, findings: list, funcs: list, files: list, root: str) -> dict:
@@ -31,11 +62,13 @@ def code_map_render_tree_index(model: dict, findings: list, funcs: list, files: 
         root: общий корень; пути в карточках — относительно него.
     """
     shared = model.get('keys') or {}
+    entries = {scenario['id'] for scenario in model['scenarios']}
     cards = {_rel(path, root): {'funcs': [], 'steps': [], 'findings': [], 'scenarios': [], 'worst': ''}
              for path in files}
     for func in funcs:
         card = cards.setdefault(_rel(func['file'], root), _blank())
-        card['funcs'].append({'name': func['name'], 'cls': func['cls'], 'line': func['line']})
+        card['funcs'].append({'name': func['name'], 'cls': func['cls'], 'line': func['line'],
+                              'entry': func['id'] in entries})
     for index, scenario in enumerate(model['scenarios']):
         seen = set()
         for step in scenario['steps']:
@@ -89,8 +122,30 @@ def code_map_render_tree_html(index: dict, name: str) -> str:
             node = node.setdefault(part + '/', {})
         node[Path(path).name] = path
     return (f'<aside class="tree" aria-label="Файлы"><button type="button" class="node tree-root" data-dir-path="">'
-            f'<span class="name">{html.escape(name)}/</span></button>'
+            f'{_icon("folder-open")}<span class="name">{html.escape(name)}/</span></button>'
             f'{_code_map_render_tree_ul(tree, index["files"], "")}</aside>')
+
+
+def code_map_render_tree_legend() -> str:
+    """Легенда: кнопка у правого края и выезжающая панель — иконки дерева, формы схем, находки."""
+    tree_rows = [('folder', 'папка — клик по имени: логика папки, ▾ — свернуть'),
+                 ('file', 'файл — клик: логика файла, ▾ — его классы и функции'),
+                 ('class', 'класс'), ('function', 'функция'), ('entry', 'функция-вход')]
+    shapes = ''.join(f'<li><svg class="shape" viewBox="0 0 44 22" aria-hidden="true">{_LEGEND_SHAPES[kind]}</svg>'
+                     f'<span>{html.escape(row[3])}</span></li>' for kind, row in CODE_MAP_RENDER_TREE_SHAPES.items())
+    icons = ''.join(f'<li>{_icon(name)}<span>{html.escape(text)}</span></li>' for name, text in tree_rows)
+    return ('<button type="button" class="legend-tab" aria-controls="legend" aria-expanded="false">Легенда</button>'
+            '<aside id="legend" class="legend" aria-label="Легенда" hidden>'
+            '<button type="button" class="close legend-close">закрыть</button><h2>Легенда</h2>'
+            f'<h3>Дерево</h3><ul>{icons}</ul>'
+            f'<h3>Схемы: форма — вид шага</h3><ul>{shapes}'
+            '<li><svg class="shape" viewBox="0 0 44 22" aria-hidden="true"><rect x="3" y="4" width="38" height="14" rx="3"'
+            ' fill="none" stroke="currentColor" stroke-dasharray="4 3"/></svg><span>пунктир — шаг выполняется по условию</span></li>'
+            '<li><svg class="shape" viewBox="0 0 44 22" aria-hidden="true"><path d="M3 11h34m-5-4 5 4-5 4" fill="none"'
+            ' stroke="currentColor" stroke-dasharray="3 3"/></svg><span>пунктирная стрелка — данные читаются</span></li></ul>'
+            '<h3>Находки</h3><ul><li><span class="dot crit"></span><span>дефект</span></li>'
+            '<li><span class="dot warn"></span><span>риск</span></li><li><span class="dot minor"></span><span>мелочь</span></li>'
+            '<li><span class="acts">14</span><span>число действий файла</span></li></ul></aside>')
 
 
 def _code_map_render_tree_ul(node: dict, cards: dict, prefix: str) -> str:
@@ -101,7 +156,7 @@ def _code_map_render_tree_ul(node: dict, cards: dict, prefix: str) -> str:
         path = (prefix + '/' if prefix else '') + key.rstrip('/')
         items.append(f'<li class="dir"><button type="button" class="node" data-dir-path="{html.escape(path)}" '
                      f'title="{html.escape(path)}/"><span class="twisty" data-toggle aria-label="свернуть">▾</span>'
-                     f'<span class="name">{html.escape(key)}</span></button>'
+                     f'{_icon("folder")}{_icon("folder-open")}<span class="name">{html.escape(key)}</span></button>'
                      f'{_code_map_render_tree_ul(child, cards, path)}</li>')
     for key, path in leaves:
         card = cards[path]
@@ -109,9 +164,53 @@ def _code_map_render_tree_ul(node: dict, cards: dict, prefix: str) -> str:
         dot = f'<span class="dot {card["worst"]}"></span>' if card['worst'] else ''
         badge = f'<span class="acts">{acts}</span>' if acts else ''
         quiet = '' if acts or card['findings'] else ' quiet'
-        items.append(f'<li><button type="button" class="node file{quiet}" data-file="{html.escape(path)}" '
-                     f'title="{html.escape(path)}"><span class="name">{html.escape(key)}</span>{badge}{dot}</button></li>')
+        inner = _code_map_render_tree_members(card['funcs'], path)
+        twisty = '<span class="twisty" data-toggle aria-label="развернуть">▸</span>' if inner else '<span class="twisty"></span>'
+        items.append(f'<li class="leaf closed"><button type="button" class="node file{quiet}" data-file="{html.escape(path)}" '
+                     f'title="{html.escape(path)}">{twisty}{_icon("file")}<span class="name">{html.escape(key)}</span>'
+                     f'{badge}{dot}</button>{inner}</li>')
     return '<ul>' + ''.join(items) + '</ul>'
+
+
+def _code_map_render_tree_members(funcs: list, path: str) -> str:
+    """Классы и функции файла — вложенным списком под файлом (свёрнут, пока файл не раскрыт)."""
+    if not funcs:
+        return ''
+    groups = {}
+    for func in funcs:
+        groups.setdefault(func['cls'], []).append(func)
+    rows = []
+    for cls, members in groups.items():
+        leaves = ''.join(
+            f'<li><button type="button" class="node member" data-file="{html.escape(path)}" data-line="{func["line"]}">'
+            f'{_icon("entry" if func["entry"] else "function")}<span class="name">{html.escape(func["name"])}()</span>'
+            f'</button></li>' for func in members)
+        if cls:
+            rows.append(f'<li><span class="node cls">{_icon("class")}<span class="name">{html.escape(cls)}</span></span>'
+                        f'<ul>{leaves}</ul></li>')
+        else:
+            rows.append(leaves)
+    return '<ul class="members">' + ''.join(rows) + '</ul>'
+
+
+def _icon(name: str) -> str:
+    return _SVG.format(name=name, body=CODE_MAP_RENDER_TREE_ICONS[name])
+
+
+# Миниатюры форм Mermaid для легенды (44×22): те же формы, что `CODE_MAP_RENDER_TREE_SHAPES`.
+_LEGEND_SHAPES = {
+    'entry': '<rect x="3" y="4" width="38" height="14" rx="3" class="s-entry"/>',
+    'fn': '<rect x="3" y="4" width="38" height="14" rx="3" class="s-fn"/>',
+    'other': '<rect x="3" y="4" width="38" height="14" rx="3" class="s-other"/>',
+    'ext': '<path d="M9 4h26l6 7-6 7H9l-6-7z" class="s-ext"/>',
+    'db': '<path d="M8 6v10c0 2 28 2 28 0V6c0-2-28-2-28 0c0 2 28 2 28 0" class="s-ext"/>',
+    'queue': '<rect x="3" y="4" width="38" height="14" rx="7" class="s-ext"/>',
+    'read': '<path d="M9 4h32l-6 14H3z" class="s-data"/>',
+    'write': '<path d="M3 4h32l6 14H9z" class="s-data"/>',
+    'throw': '<path d="M3 4h38v14H3l6-7z" class="s-warn"/>',
+    'drop': '<rect x="3" y="4" width="38" height="14" class="s-crit"/>',
+    'table': '<rect x="3" y="4" width="38" height="14" class="s-data"/><path d="M7 4v14M37 4v14" class="s-data"/>',
+}
 
 
 def _blank() -> dict:
@@ -159,6 +258,39 @@ CODE_MAP_RENDER_TREE_CSS = '''
 section.dim { opacity:.35; } section.hit { box-shadow:0 0 0 2px var(--accent); }
 .close { float:right; cursor:pointer; background:none; border:1px solid var(--line); color:var(--fg);
   border-radius:4px; padding:2px 8px; }
+
+.ico { width:15px; height:15px; flex:none; color:var(--muted); }
+.ico-folder, .ico-folder-open { color:#c28a1e; } .ico-class { color:#8250df; } .ico-function { color:var(--accent); }
+.ico-entry { color:#1a7f37; }
+.tree li.dir > .node .ico-folder-open, .tree-root .ico-folder { display:none; }
+.tree li.dir.closed > .node .ico-folder-open { display:none; } .tree li.dir.closed > .node .ico-folder { display:inline; }
+.tree li.dir:not(.closed) > .node .ico-folder { display:none; } .tree li.dir:not(.closed) > .node .ico-folder-open { display:inline; }
+.tree li.leaf.closed > ul.members { display:none; }
+.tree .members { border-left:1px dashed var(--line); }
+.tree .cls { cursor:default; color:var(--fg); }
+.tree .member { font-size:12px; }
+.legend-tab { position:fixed; right:0; top:40%; z-index:20; writing-mode:vertical-rl; transform:rotate(180deg);
+  padding:12px 6px; border:1px solid var(--line); border-right:0; border-radius:0 6px 6px 0; background:var(--panel);
+  color:var(--fg); font:600 13px system-ui, sans-serif; cursor:pointer;
+  margin-right:env(safe-area-inset-right, 0px); }
+.legend-tab:hover, .legend-tab:focus-visible { background:var(--hover); outline:none; }
+.legend { position:fixed; top:0; right:0; bottom:0; z-index:30; width:min(360px, 100vw); overflow:auto;
+  background:var(--panel); border-left:1px solid var(--line); box-shadow:-8px 0 24px rgba(0,0,0,.18);
+  padding:18px; padding-right:max(18px, env(safe-area-inset-right, 0px)); transform:translateX(100%);
+  transition:transform .22s ease; }
+.legend.open { transform:none; }
+.legend h2 { margin:0 0 4px; font-size:18px; } .legend h3 { margin:16px 0 6px; font-size:12px;
+  text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+.legend ul { list-style:none; margin:0; padding:0; display:grid; gap:7px; }
+.legend li { display:flex; align-items:center; gap:10px; font-size:13px; }
+.legend .shape { width:44px; height:22px; flex:none; }
+.legend .acts, .legend .dot { margin-left:0; } .legend .acts { width:44px; text-align:center; flex:none; }
+.legend .dot { margin:0 18px; }
+.s-entry { fill:#e8f0fc; stroke:#1f5fbf; stroke-width:2; } .s-fn { fill:#f6f7f9; stroke:#5a6573; }
+.s-other { fill:#f1f1f1; stroke:#9aa0a6; stroke-dasharray:4 3; } .s-ext { fill:#eef7ee; stroke:#2e7d32; }
+.s-data { fill:#e8f0fc; stroke:#1f5fbf; } .s-warn { fill:#fff4e0; stroke:#b26a00; stroke-width:1.6; }
+.s-crit { fill:#fdecec; stroke:#c62828; stroke-width:1.6; }
+@media (prefers-reduced-motion: reduce) { .legend { transition:none; } }
 @media (max-width: 760px) { .layout { grid-template-columns:1fr; } .tree { position:static; max-height:40vh; } }
 '''
 
@@ -262,18 +394,27 @@ CODE_MAP_RENDER_TREE_JS = '''
       });
     });
   }
-  document.querySelectorAll('.tree [data-dir-path]').forEach(function (b) {
-    b.addEventListener('click', function (e) {
-      if (e.target.hasAttribute('data-toggle')) {
-        var li = b.parentElement, closed = li.classList.toggle('closed');
-        e.target.textContent = closed ? '▸' : '▾';
-        return;
-      }
-      showDir(b.dataset.dirPath, b);
-    });
+  document.querySelector('.tree').addEventListener('click', function (e) {
+    var toggle = e.target.closest('[data-toggle]');
+    if (toggle) {
+      var li = toggle.closest('li'), closed = li.classList.toggle('closed');
+      toggle.textContent = closed ? '▸' : '▾';
+      return;
+    }
+    var dir = e.target.closest('[data-dir-path]');
+    if (dir) { showDir(dir.dataset.dirPath, dir); return; }
+    var file = e.target.closest('[data-file]');
+    if (file) { showFile(file.dataset.file, file); }
   });
-  document.querySelectorAll('.tree [data-file]').forEach(function (b) {
-    b.addEventListener('click', function () { showFile(b.dataset.file, b); });
-  });
+  var tab = document.querySelector('.legend-tab'), legend = document.getElementById('legend');
+  function legendOpen(on) {
+    if (!legend) { return; }
+    if (on) { legend.hidden = false; requestAnimationFrame(function () { legend.classList.add('open'); }); }
+    else { legend.classList.remove('open'); setTimeout(function () { legend.hidden = true; }, 230); }
+    tab.setAttribute('aria-expanded', on ? 'true' : 'false');
+  }
+  if (tab) { tab.addEventListener('click', function () { legendOpen(!legend.classList.contains('open')); }); }
+  if (legend) { legend.querySelector('.legend-close').addEventListener('click', function () { legendOpen(false); }); }
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { legendOpen(false); } });
 })();
 '''
