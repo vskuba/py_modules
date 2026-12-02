@@ -34,6 +34,7 @@ CircleCI API v2: пайплайны, workflow, джобы — без ручно�
 
 * `circleci_api_token` — токен из окружения или `~/.config/circleci_token`.
 * `circleci_api_pipelines` — пайплайны проекта, можно фильтром по ветке.
+* `circleci_api_pipeline` — карточка одного пайплайна по ветке/тегу или по номеру.
 * `circleci_api_workflows` — workflow пайплайна (по uuid).
 * `circleci_api_jobs` — джобы workflow с номерами, статусами и uuid.
 * `circleci_api_job` — детали одной джобы (времена; логов нет — см. карту).
@@ -43,6 +44,8 @@ CircleCI API v2: пайплайны, workflow, джобы — без ручно�
 CLI:
 
     python -m circleci_.circleci_api pipelines --slug gh/org/repo --branch dev
+    python -m circleci_.circleci_api pipeline --slug gh/org/repo --branch v3.1.72
+    python -m circleci_.circleci_api pipeline --slug gh/org/repo --number 687
     python -m circleci_.circleci_api jobs --slug gh/org/repo --branch dev
     python -m circleci_.circleci_api jobs --workflow <uuid-workflow>
     python -m circleci_.circleci_api job-log --job 3957 --tail 40
@@ -140,6 +143,36 @@ def circleci_api_pipelines(slug: str, branch: str = '', page_size: int = 20,
                              'page-token': page_token})
 
 
+def circleci_api_pipeline(slug: str, branch: str = '', number: int = 0, pages: int = 3) -> dict:
+    """Карточка одного пайплайна — по ветке (для тегового — по тегу) или по номеру.
+
+    Args:
+        slug: `gh/org/repo`.
+        branch: имя ветки; для релизного пайплайна push'а тега — имя тега.
+        number: номер пайплайна; если задан, ветка не смотрит.
+        pages: сколько страниц по 100 обойти (по номеру — пока не кончились).
+
+    Returns:
+        Первый совпавший item: `id` (uuid для `circleci_api_workflows`),
+        `number`, `state`, `vcs`; `{}` — пайплайна не видно.
+
+    Raises:
+        RuntimeError: отказ API (см. `circleci_api_get`).
+
+    ⚠ Тег фильтром `branch=` не отдаётся: у тегового пайплайна в `vcs` ветка
+    пустая, а имя — в `vcs.tag`. Промахнувшись с фильтром, повторяем без него
+    и сверяем на месте; фильтр по ветке тоже проверяем на месте — старые
+    инстансы отвечали без него.
+    """
+    if number:
+        return _pipeline_scan(slug, '', pages, lambda p: _num(p.get('number')) == _num(number))
+    for filt in (branch, ''):
+        hit = _pipeline_scan(slug, filt, pages, lambda p: _named(p, branch))
+        if hit:
+            return hit
+    return {}
+
+
 def circleci_api_workflows(pipeline_id: str) -> list:
     """Workflow пайплайна: `name`, `status`, `id` (uuid для `circleci_api_jobs`).
 
@@ -219,38 +252,61 @@ def circleci_api_latest_jobs(slug: str, branch: str) -> dict:
         'jobs': {имя: {'status', 'job_number', 'id'}}}}}`;
         пустой dict, если у ветки нет ни одного пайплайна.
 
-    Ловушка тегов: релизный пайплайн (push тега `v*`) фильтром `branch=` не
-    отдаётся, а в `vcs` у него пустая ветка и заполнен `tag`. Не нашли по
-    ветке — повторяем без фильтра и ищем совпадение по `vcs.tag`.
+    Пайплайн ищет `circleci_api_pipeline` — там же ловушка тегов: релизный
+    пайплайн (push тега `v*`) фильтром `branch=` не отдаётся.
     """
-    got = circleci_api_pipelines(slug, branch=branch, page_size=10)
-    items = [p for p in got['items']
-             if not branch or p.get('vcs', {}).get('branch') == branch]
-    if not items:
-        items = [p for p in circleci_api_pipelines(slug, page_size=20)['items']
-                 if p.get('vcs', {}).get('tag') == branch]
-    # фильтр по ветке доверять нельзя: старые инстансы отвечали без него —
-    # перестраховываемся сверкой на месте
-    for p in items:
-        out = {'number': p['number'], 'state': p['state'],
-               'revision': p.get('vcs', {}).get('revision', ''), 'workflows': {}}
-        for w in circleci_api_workflows(p['id']):
-            out['workflows'][w['name']] = {
-                'status': w['status'],
-                'jobs': {j['name']: {'status': j['status'],
-                                     'job_number': j['job_number'],
-                                     'id': j['id']}
-                         for j in circleci_api_jobs(w['id'])},
-            }
-        return out
+    p = circleci_api_pipeline(slug, branch=branch)
+    if not p:
+        return {}
+    out = {'number': p['number'], 'state': p['state'],
+           'revision': p.get('vcs', {}).get('revision', ''), 'workflows': {}}
+    for w in circleci_api_workflows(p['id']):
+        out['workflows'][w['name']] = {
+            'status': w['status'],
+            'jobs': {j['name']: {'status': j['status'],
+                                 'job_number': j['job_number'],
+                                 'id': j['id']}
+                     for j in circleci_api_jobs(w['id'])},
+        }
+    return out
+
+
+def _pipeline_scan(slug: str, filt: str, pages: int, keep) -> dict:
+    """Первый пайплайн, который прошёл `keep`, обходом до `pages` страниц (свежие сверху)."""
+    token = ''
+    for _ in range(max(1, pages)):
+        got = circleci_api_pipelines(slug, branch=filt, page_size=100, page_token=token)
+        for p in got.get('items') or ():
+            if keep(p):
+                return p
+        token = got.get('next_page_token') or ''
+        if not token:
+            break
     return {}
+
+
+def _named(pipeline: dict, name: str) -> bool:
+    """Пайплайн именуется `name` веткой или тегом; пустое `name` подходит любому."""
+    if not name:
+        return True
+    vcs = pipeline.get('vcs') or {}
+    return name in (vcs.get('branch'), vcs.get('tag'))
+
+
+def _num(value) -> int:
+    """Номер пайплайна числом: в ответе API int, из CLI строка; мусор — 0."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _cli(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[1])
-    ap.add_argument('cmd', choices=['pipelines', 'workflows', 'jobs', 'job-log'])
+    ap.add_argument('cmd', choices=['pipelines', 'pipeline', 'workflows', 'jobs', 'job-log'])
     ap.add_argument('--slug', default='', help='gh/org/repo; пусто — из git-remote каталога')
     ap.add_argument('--branch', default='')
+    ap.add_argument('--number', type=int, default=0, help='номер пайплайна для pipeline')
     ap.add_argument('--pipeline', default='', help='uuid пайплайна (не номер)')
     ap.add_argument('--workflow', default='', help='uuid workflow')
     ap.add_argument('--limit', type=int, default=10)
@@ -267,6 +323,14 @@ def _cli(argv=None):
         if a.tail:
             log = '\n'.join(log.splitlines()[-a.tail:])
         print(log)
+        return
+    if a.cmd == 'pipeline':
+        p = circleci_api_pipeline(slug, branch=a.branch, number=a.number)
+        if not p:
+            raise SystemExit(f'пайплайна {a.number or a.branch} у {slug} не видно')
+        v = p.get('vcs', {})
+        print(f"{p['number']} {v.get('branch') or v.get('tag') or '?'} {p['state']} "
+              f"{v.get('revision', '')[:7]} {p['id']}")
         return
     if a.cmd == 'pipelines':
         for p in circleci_api_pipelines(slug, branch=a.branch,

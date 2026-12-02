@@ -1,0 +1,104 @@
+"""Тесты `circleci_api_pipeline` — офлайн: подменён `circleci_api_get`, HTTP не трогается.
+
+Ценность поиска пайплайна в двух ловушках, их и проверяем: теговый пайплайн
+фильтром `branch=` не отдаётся (у него пустая ветка и имя в `vcs.tag`), и
+фильтр по ветке доверять нельзя — сравниваем на месте. Сюда же цепочка
+`circleci_api_latest_jobs`, которая ищет этим же поиском.
+"""
+import circleci_.circleci_api as api
+
+_SLUG = 'gh/BlackrockM/app'
+_PIPE_URL = f'project/{_SLUG}/pipeline'
+_TAG_PIPE = {'id': 'pipe-687', 'number': 687, 'state': 'executed',
+             'vcs': {'tag': 'v3.1.72', 'revision': 'a' * 40}}
+_MASTER_PIPE = {'id': 'pipe-686', 'number': 686, 'state': 'executed',
+                'vcs': {'branch': 'master', 'revision': 'b' * 40}}
+
+
+class _Get:
+    """`circleci_api_get` из очереди ответов на path: вызовы записаны, дальше — пусто."""
+
+    def __init__(self, **responses):
+        self.responses = {path: list(items) for path, items in responses.items()}
+        self.calls = []
+
+    def __call__(self, path, params=None, **over):
+        self.calls.append({**(params or {}), '_path': path})
+        queue = self.responses.get(path, [])
+        return queue.pop(0) if queue else {'items': []}
+
+    def branches(self) -> list:
+        """Какие `branch` уходили в запросы списков пайплайнов — по порядку."""
+        return [c.get('branch') for c in self.calls if c['_path'] == _PIPE_URL]
+
+
+def test_pipeline_by_tag_repeats_request_without_filter(monkeypatch):
+    """С фильтром по тегу API отдал чужие пайплайны — второй заход без фильтра."""
+    got = _Get(**{_PIPE_URL: [{'items': [_MASTER_PIPE]}, {'items': [_TAG_PIPE]}]})
+    monkeypatch.setattr(api, 'circleci_api_get', got)
+
+    found = api.circleci_api_pipeline(_SLUG, branch='v3.1.72')
+
+    assert found['id'] == 'pipe-687'
+    assert got.branches() == ['v3.1.72', '']
+
+
+def test_pipeline_by_branch_checked_on_place(monkeypatch):
+    """Фильтр соврал и притащил чужую ветку первой — берётся та, что названа."""
+    got = _Get(**{_PIPE_URL: [{'items': [_TAG_PIPE, _MASTER_PIPE]}]})
+    monkeypatch.setattr(api, 'circleci_api_get', got)
+
+    found = api.circleci_api_pipeline(_SLUG, branch='master')
+
+    assert found['id'] == 'pipe-686'
+    assert got.branches() == ['master']  # второй заход не нужен: совпадение нашлось в первом
+
+
+def test_pipeline_by_number_walks_pages(monkeypatch):
+    """По номеру — обход страниц по `next_page_token`, пока номер не найдётся."""
+    got = _Get(**{_PIPE_URL: [{'items': [_MASTER_PIPE], 'next_page_token': 'p2'},
+                              {'items': [_TAG_PIPE]}]})
+    monkeypatch.setattr(api, 'circleci_api_get', got)
+
+    found = api.circleci_api_pipeline(_SLUG, number=687)
+
+    assert found['id'] == 'pipe-687'
+    assert [c.get('page-token') for c in got.calls] == ['', 'p2']
+
+
+def test_pipeline_number_as_string_from_cli(monkeypatch):
+    """Номер строкой (из CLI) — тот же поиск, а не промах по типу."""
+    monkeypatch.setattr(api, 'circleci_api_get', _Get(**{_PIPE_URL: [{'items': [_TAG_PIPE]}]}))
+
+    assert api.circleci_api_pipeline(_SLUG, number='687')['id'] == 'pipe-687'
+
+
+def test_pipeline_unknown_returns_empty_without_raising(monkeypatch):
+    monkeypatch.setattr(api, 'circleci_api_get',
+                        _Get(**{_PIPE_URL: [{'items': [_MASTER_PIPE]}]}))
+
+    assert api.circleci_api_pipeline(_SLUG, branch='v9.9.9') == {}
+    assert api.circleci_api_pipeline(_SLUG, number=12345) == {}
+
+
+def test_latest_jobs_walks_chain_of_tag_pipeline(monkeypatch):
+    """Цепочка за теговым пайплайном: workflow → джобы — тем же поиском, что и карточка."""
+    got = _Get(**{
+        _PIPE_URL: [{'items': [_MASTER_PIPE]}, {'items': [_TAG_PIPE]}],
+        'pipeline/pipe-687/workflow': [{'items': [{'id': 'wf-1', 'name': 'build-n-deploy',
+                                                  'status': 'success'}]}],
+        'workflow/wf-1/job': [{'items': [{'id': 'job-1', 'name': 'deploy-prod',
+                                          'status': 'success', 'job_number': 4}]}],
+    })
+    monkeypatch.setattr(api, 'circleci_api_get', got)
+
+    out = api.circleci_api_latest_jobs(_SLUG, branch='v3.1.72')
+
+    assert out['number'] == 687 and out['revision'] == 'a' * 40
+    assert out['workflows']['build-n-deploy']['jobs']['deploy-prod']['job_number'] == 4
+
+
+def test_latest_jobs_empty_branch_returns_empty(monkeypatch):
+    monkeypatch.setattr(api, 'circleci_api_get', _Get(**{_PIPE_URL: []}))
+
+    assert api.circleci_api_latest_jobs(_SLUG, branch='nov') == {}
