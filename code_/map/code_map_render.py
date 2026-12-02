@@ -427,14 +427,8 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
         facts: факты разбора (`funcs`, `paths`) — для дерева файлов; без них дерева нет.
     """
     shared = model.get('keys') or {}
-    # Обзор «сценарии и чужие системы» на страницу не идёт (убран по просьбе 02.12 — повторяет
-    # вкладки); он остаётся файлом `overview.mmd`.
-    blocks = [('Передача данных между сценариями', 'Слева — кто пишет, в центре — данные, справа — кто читает.',
-               code_map_render_data(model))]
-    sections = ''.join(
-        f'<section><h2>{html.escape(head)}</h2><p class="sub">{html.escape(sub)}</p>'
-        f'<div class="dia"><pre class="mermaid">{html.escape(text)}</pre></div></section>'
-        for head, sub, text in blocks if text)
+    # Обзор и передача данных на страницу не идут (убраны по просьбе 02.12: повторяют вкладки);
+    # они остаются файлами `overview.mmd` и `data.mmd`.
     rows = ''.join(
         f'<tr><td><span class="pill {item["level"]}">{_LEVEL[item["level"]]}</span></td>'
         f'<td>{html.escape(item["text"])}</td>'
@@ -451,7 +445,7 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
     tabs = ''.join(f'<button type="button" role="tab" data-tab="{key}" '
                    f'aria-selected="{"true" if not number else "false"}">{html.escape(label)}</button>'
                    for number, (key, label) in enumerate(CODE_MAP_RENDER_TABS))
-    body = _BODY.format(tabs=tabs, rows=rows or '<tr><td colspan="4">находок нет</td></tr>', sections=sections,
+    body = _BODY.format(tabs=tabs, rows=rows or '<tr><td colspan="4">находок нет</td></tr>',
                         tree=tree, data=data)
     style = '<style>' + _STYLE + CODE_MAP_RENDER_TREE_CSS + '</style>'
     script = f'<script>{CODE_MAP_RENDER_TREE_JS}</script>' if facts else ''
@@ -763,7 +757,6 @@ _BODY = '''<div class="layout">{tree}<main>
 <section id="explain" class="explain"></section>
 <section><h2>Находки</h2><div class="dia"><table><thead><tr><th>Уровень</th><th>Что</th><th>Сценарий</th>
 <th>Где</th></tr></thead><tbody>{rows}</tbody></table></div></section>
-{sections}
 </main></div>{data}'''
 # Вкладки — виды схем для главного блока: (id, подпись). Схему вида строит `_code_map_render_views`.
 CODE_MAP_RENDER_TABS = (('content', 'Содержимое'), ('flow', 'Блок-схема'), ('sequence', 'Последовательность'),

@@ -138,7 +138,7 @@ def test_code_map_writes_page_and_model(php, tmp_path):
     import re
     result = code_map([str(php)], str(tmp_path / 'out'))
     page = (tmp_path / 'out' / 'index.html').read_text()
-    assert page.count('class="mermaid"') == 1 and 'data-tab="flow"' in page and 'data-tab="classes"' in page
+    assert page.count('class="mermaid"') == 0 and 'data-tab="flow"' in page and 'data-tab="classes"' in page
     data = json.loads(re.search(r'id="code-map-data">(.*?)</script>', page, re.S).group(1).replace('<\\/', '</'))
     root = data['dirs']['']
     assert {'content', 'classes', 'calls'} <= set(root['views']) and root['views']['classes']['text'].startswith('classDiagram')
