@@ -29,11 +29,6 @@ CODE_MAP_RENDER_COND = 60
 CODE_MAP_RENDER_KEYS = 6
 # Сколько шагов в полосе функции на схеме файла.
 CODE_MAP_RENDER_LANE = 18
-# Глубина раскрытия «передать работу» в общей логике папки.
-CODE_MAP_RENDER_UNFOLD = 1
-# Шагов в колонке пути и колонок на схеме папки (≤7 в поле зрения, ≤25–30 на лист).
-CODE_MAP_RENDER_COLUMN = 7
-CODE_MAP_RENDER_COLUMNS = 8
 # Шагов в блок-схеме функции, методов в классе, функций файла в графе вызовов.
 CODE_MAP_RENDER_FLOW = 60
 CODE_MAP_RENDER_MEMBERS = 14
@@ -212,118 +207,65 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
     return '\n'.join(lines + styles) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 
-def code_map_render_dir_logic(model: dict, prefix: str, root: str = '', meta: dict = None) -> str:
-    """Общая логика папки: шаги всех её файлов, сведённые в одну схему.
+def code_map_render_dir_blocks(model: dict, prefix: str, root: str = '', meta: dict = None) -> str:
+    """Папка — её части блоками: файлы и подпапки с короткой сутью, связи — стрелками «зовёт».
 
-    Последовательности шагов — по каждому сценарию, проходящему через папку (только шаги её файлов),
-    и по функциям папки, которых не достигает ни один сценарий (их зовёт каркас: билдеры). Одинаковые
-    шаги — одна вершина, стрелка — «что за чем идёт» (×N — встречается в N местах). Вызовы между
-    файлами — внутренняя проводка, в общую логику не входят: остаются только действия.
+    Не пересказ шагов файлов (это видно у файлов), а состав папки: что в ней лежит, что делает
+    каждая часть и как части связаны. Несвязанные части — сеткой в три колонки, а не одной строкой.
 
     Returns:
-        Mermaid `flowchart TB`; пусто — в папке нет действий.
+        Mermaid `flowchart LR`; пусто — в папке нет функций.
     """
     meta = {} if meta is None else meta
-    inside = lambda path: (not prefix or _rel(path, root).startswith(prefix + '/'))   # noqa: E731
-    shared = model.get('keys') or {}
-    by_id = {func['id']: func for func in model.get('funcs') or []}
-    described = (model.get('plain') or {}).get('funcs') or {}
-    if described:
-        sequences = _code_map_render_dir_plain(model, described, by_id, inside, root)
-        return _code_map_render_dir_columns(sequences, meta) if sequences else ''
-    sequences, reached = [], set()
-    for scenario in model['scenarios']:
-        steps = [step for step in scenario['steps'] if inside(step['file'])]
-        reached.update(step['via'] for step in steps)
-        row = [item for item in (_code_map_render_dir_step(step, shared, root) for step in steps) if item]
-        if row:
-            sequences.append((scenario['label'], row))
-    for func in model.get('funcs') or []:
-        if not inside(func['file']) or func['id'] in reached or not func['acts']:
-            continue
-        path = _rel(func['file'], root)
-        row = [dict(step, where=f'{path}:{step["line"]}', via=func['name'])
-               for step in _code_map_render_steps(func, by_id, path, root) if step['kind'] not in ('fn', 'other', 'entry')]
-        if row:
-            sequences.append((f'{func["cls"] + "." if func["cls"] else ""}{func["name"]}() — зовёт каркас', row))
-    if not sequences:
+    plain = model.get('plain') or {}
+    funcs = model.get('funcs') or []
+    by_id = {func['id']: func for func in funcs}
+    children = OrderedDict()
+    for func in funcs:
+        rel = _rel(func['file'], root)
+        child = _code_map_render_child(rel, prefix)
+        if child:
+            children.setdefault(child, set()).add(rel)
+    if not children:
         return ''
-    return _code_map_render_dir_merge(sequences, meta)
-
-
-def _code_map_render_dir_columns(sequences: list, meta: dict) -> str:
-    """Логика папки «силуэтом» (DRAKON): путь — колонка сверху вниз, до 7 шагов, колонки рядом.
-
-    Слить всё в один граф нельзя: у корня Nuvei вышло больше сотни вершин и петли — нечитаемо
-    (правило: ≤7 шагов в поле зрения, ≤25–30 на лист, линии не пересекаются). Колонка — суть пути
-    заголовком и его шаги словами; лишние колонки — заметкой.
-    """
-    ids, lines, styles, previous = _Ids(), [_COMPACT, 'flowchart TB'], [], ''
-    shown = sequences[:CODE_MAP_RENDER_COLUMNS]
-    for index, (label, row) in enumerate(shown):
-        lane = ids.get('p', str(index))
-        lines += [f'  subgraph {lane}["▶\u00a0{_clean(label, 60)}"]', '    direction TB']
-        meta[lane] = _meta(label, 'entry', '', 0, [step['text'] for step in row])
-        chain = []
-        for number, step in enumerate(row[:CODE_MAP_RENDER_COLUMN]):
-            node = ids.get('s', f'{index}|{number}')
-            lines.append(f'    {node}{_code_map_render_shape(step["text"], step["kind"])}')
-            where, _, line = step['where'].rpartition(':')
-            meta[node] = _meta(step['text'], step['kind'], where, int(line) if line.isdigit() else 0,
-                               [f'если {cond}' for cond in step['conds']] + [f'в пути: {label}'])
-            if step.get('plain'):
-                meta[node]['model'] = True
-            if step['cond']:
-                styles.append(f'  style {node} stroke-dasharray:5 3')
-            chain.append(node)
-        if len(row) > CODE_MAP_RENDER_COLUMN:
-            node = ids.get('more', str(index))
-            lines.append(f'    {node}["… ещё шагов: {len(row) - CODE_MAP_RENDER_COLUMN}"]:::other')
-            meta[node] = _meta('ещё шаги', 'fn', '', 0, [step['text'] for step in row[CODE_MAP_RENDER_COLUMN:]])
-            chain.append(node)
-        if len(chain) > 1:
-            lines.append('    ' + ' --> '.join(chain))
-        lines.append('  end')
-        if previous:
-            lines.append(f'  {previous} ~~~ {lane}')
-        previous = lane
-    return '\n'.join(lines + styles) + '\n' + _CLASSES + _LOGIC_CLASSES
-
-
-def _code_map_render_dir_merge(sequences: list, meta: dict) -> str:
-    """Свести последовательности шагов в одну схему: одинаковый шаг — одна вершина, ×N на стрелках."""
-    ids, edges, nodes = _Ids(), Counter(), OrderedDict()
-    for label, row in sequences:
-        previous = 'st'
-        for step in row:
-            key = (step['kind'], step['text'])
-            node = ids.get('n', f'{key}')
-            item = nodes.setdefault(node, {'step': step, 'where': [], 'from': []})
-            item['where'].append(f'{step["where"]} — {step["via"]}()')
-            item['from'].append(label)
-            if node != previous:
-                edges[(previous, node)] += 1
-            # Исключение и выброшенная проверка — боковой выход, а не шаг пути: после броска работа
-            # не продолжается (иначе «токен → ✖ → initPayment» и петли по всей схеме).
-            if step['kind'] not in ('throw', 'drop'):
-                previous = node
-        edges[(previous, 'en')] += 1
-    lines = [_COMPACT, 'flowchart TB', f'  st(["▶ вход: {len(sequences)} путей"]):::entry']
-    meta['st'] = _meta('входы папки', 'entry', '', 0, [label for label, _ in sequences])
-    for node, item in nodes.items():
-        step = item['step']
-        lines.append(f'  {node}{_code_map_render_shape(step["text"], step["kind"])}')
-        first = item['where'][0].split(' — ')[0]
-        where, _, line = first.rpartition(':')
-        meta[node] = _meta(step['text'], step['kind'], where, int(line) if line.isdigit() else 0,
-                           ['встречается в путях:'] + list(OrderedDict.fromkeys(item['from']))[:8]
-                           + ([f'мест в коде: {len(set(item["where"]))}'] if len(set(item['where'])) > 1 else []))
-        if step.get('plain'):
+    ids, edges = _Ids(), Counter()
+    for func in funcs:
+        source = _code_map_render_child(_rel(func['file'], root), prefix)
+        for act in func['acts']:
+            target = by_id.get(act.get('target') or '') if act['kind'] == 'call' else None
+            other = _code_map_render_child(_rel(target['file'], root), prefix) if target else ''
+            if source and other and other != source:
+                edges[(source, other)] += 1
+    # Слева направо: кто зовёт — столбцом слева, кого зовут — правее; так шесть входов, зовущих
+    # одну папку, не вытягиваются в строку на весь лист (02.12: корень Nuvei ужался до нечитаемого).
+    lines = [_COMPACT, 'flowchart LR']
+    for child, files in children.items():
+        node = ids.get('c', child)
+        folder = child.endswith('/')
+        path = f'{prefix}/{child}'.lstrip('/').rstrip('/')
+        about = (plain.get('dirs') or {}).get(path) if folder else (plain.get('files') or {}).get(path)
+        short = _code_map_render_short(about or '')
+        label = f'{"▣" if folder else "▤"} {_clean(child, 50)}' + (f'<br/>{_clean(short, 110)}' if short else '')
+        lines.append(f'  {node}{"[[" if folder else "("}"{label}"{"]]" if folder else ")"}:::{"entry" if folder else "fn"}')
+        rows = [about] if about else []
+        if folder:
+            rows.append(f'файлов внутри: {len(files)}')
+        meta[node] = _meta(child, 'dir' if folder else 'file', '' if folder else path, 0, rows,
+                           file='' if folder else path)
+        if folder:
+            meta[node]['dir'] = path
+        elif about:
             meta[node]['model'] = True
-    lines.append('  en(["конец"]):::fn')
-    meta['en'] = _meta('конец', 'fn', '', 0, ['исход возвращается вызывающему (каркасу)'])
     for (source, target), count in edges.items():
-        lines.append(f'  {source} -- "×{count}" --> {target}' if count > 1 else f'  {source} --> {target}')
+        label = f'-- "зовёт ×{count}" -->' if count > 1 else '-- "зовёт" -->'
+        lines.append(f'  {ids.get("c", source)} {label} {ids.get("c", target)}')
+    linked = {name for pair in edges for name in pair}
+    quiet = [ids.get('c', child) for child in children if child not in linked]
+    # Несвязанные — рядами по три друг под другом: невидимая связь ставит соседей ряда рядом.
+    for start in range(0, len(quiet), 3):
+        chunk = quiet[start:start + 3]
+        if len(chunk) > 1:
+            lines.append('  ' + ' ~~~ '.join(chunk))
     return '\n'.join(lines) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 
@@ -578,7 +520,7 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
         card['about'] = (plain.get('files') or {}).get(path, '')
     for prefix, card in index['dirs'].items():
         own = [func for func in funcs if not prefix or _rel(func['file'], root).startswith(prefix + '/')]
-        card['views'] = views(own, lambda meta, prefix=prefix: code_map_render_dir_logic(model, prefix, root, meta))
+        card['views'] = views(own, lambda meta, prefix=prefix: code_map_render_dir_blocks(model, prefix, root, meta))
         card['fns'] = _code_map_render_fns(own, index['flows'])
         card['about'] = (plain.get('dirs') or {}).get(prefix, '')
 
@@ -602,60 +544,6 @@ def _meta(title, kind, where='', line=0, details=None, fn='', file='') -> dict:
     if file:
         item['file'] = file
     return item
-
-
-def _code_map_render_dir_plain(model, described, by_id, inside, root) -> list:
-    """Пути папки из сути простыми словами: вход → его шаги; «передать работу» своей функции —
-    раскрывается её шагами (если она в папке и описана). Функции, до которых не доходит ни один
-    путь (их зовёт каркас), — свои пути."""
-    sequences, reached = [], set()
-
-    def unfold(fid, depth, stack):
-        func, plain = by_id.get(fid), described.get(fid)
-        reached.add(fid)
-        out = []
-        for step in _code_map_render_plain_steps(plain):
-            callee = ''
-            if step['kind'] == 'fn':
-                calls = [act['target'] for act in func['acts'] if act['kind'] == 'call'
-                         and act['line'] in step['lines'] and act.get('target') in described]
-                callee = next((target for target in calls if target not in stack
-                               and inside(by_id[target]['file'])), '')
-            if callee and depth < CODE_MAP_RENDER_UNFOLD and len(out) < CODE_MAP_RENDER_COLUMN:
-                out += unfold(callee, depth + 1, stack | {callee})
-                continue
-            out.append(dict(step, where=f'{_rel(func["file"], root)}:{step["line"]}', via=func['name']))
-        return out
-
-    entries = [func for func in model.get('funcs') or [] if func['entry'] and func['id'] in described and inside(func['file'])]
-    for func in entries:
-        sequences.append((described[func['id']]['summary'], unfold(func['id'], 0, {func['id']})))
-    called = {act['target'] for func in model.get('funcs') or [] for act in func['acts'] if act['kind'] == 'call'}
-    for fid, plain in described.items():
-        func = by_id.get(fid)
-        if func and fid not in reached and fid not in called and inside(func['file']):
-            sequences.append((plain['summary'], unfold(fid, 0, {fid})))
-    return [(label, row) for label, row in sequences if row]
-
-
-def _code_map_render_dir_step(step, shared, root):
-    """Шаг сценария → шаг общей логики папки: действие с подписью и местом; ключ — только переданный."""
-    kind, label = step['kind'], _clean(step['label'], 60)
-    where, via = f'{_rel(step["file"], root)}:{step["line"]}', step['via'].split('::')[-1]
-    if kind == 'external':
-        return {'kind': 'ext', 'text': label, 'where': where, 'via': via, 'line': step['line']}
-    if kind in ('db', 'queue'):
-        return {'kind': kind, 'text': 'запись в хранилище' if kind == 'db' else 'в очередь', 'where': where, 'via': via,
-                'line': step['line']}
-    if kind == 'throw':
-        return {'kind': 'throw', 'text': f'✖ {label}', 'where': where, 'via': via, 'line': step['line']}
-    if kind == 'drop':
-        return {'kind': 'drop', 'text': f'⚠ результат {label}() выброшен', 'where': where, 'via': via, 'line': step['line']}
-    if kind == 'key' and step['label'] in shared:
-        op = 'write' if step['op'] == 'write' else 'read'
-        return {'kind': op, 'text': f'{"пишет" if op == "write" else "читает"} {label}', 'where': where, 'via': via,
-                'line': step['line']}
-    return None
 
 
 def _code_map_render_func_meta(func, by_id, root, plain: dict = None) -> dict:
@@ -734,6 +622,20 @@ def _code_map_render_mark(node, step, path, marks, item) -> list:
 def _code_map_render_if(text: str) -> str:
     """Условие без своего «если»: модель пишет «если опция есть», а подпись добавляет «если» сама."""
     return re.sub(r'^(если|if)\s+', '', text, flags=re.I)
+
+
+def _code_map_render_child(rel: str, prefix: str) -> str:
+    """Непосредственная часть папки `prefix`, в которой лежит файл: `ApiManager.php` или `Request/`."""
+    if prefix and not rel.startswith(prefix + '/'):
+        return ''
+    inner = rel[len(prefix) + 1:] if prefix else rel
+    return inner.split('/')[0] + '/' if '/' in inner else inner
+
+
+def _code_map_render_short(text: str) -> str:
+    """Короткая суть для блока: первая фраза описания."""
+    first = re.split(r'(?<=[.!?])\s', text.strip(), maxsplit=1)[0]
+    return first.rstrip('.')
 
 
 def _code_map_render_edges(tails, target) -> list:

@@ -30,6 +30,12 @@ CODE_MAP_DESCRIBE_KINDS = ('call', 'send', 'save', 'read', 'write', 'check', 'er
 # Версия задания: меняется задание — старый кеш не годится.
 CODE_MAP_DESCRIBE_VERSION = '1'
 CODE_MAP_DESCRIBE_STEPS = 7
+CODE_MAP_DESCRIBE_FOLDER = (
+    'Ты объясняешь устройство программы людям, которые не читают код. Дана папка: какие в ней файлы и '
+    'вложенные папки, что делает каждый, и кто из них кого вызывает. Скажи одной-двумя короткими фразами '
+    'простыми словами, ПОЧЕМУ эти части лежат вместе: по какому признаку они объединены (общая задача, '
+    'один этап, один вид работы) и как связаны между собой. Не пересказывай каждую часть. Без технических '
+    'имён. Ответ — только эти фразы, без кавычек и вступлений.')
 CODE_MAP_DESCRIBE_GROUP = (
     'Ты объясняешь программу людям, которые не читают код. Дан кусок программы и что делает каждая его '
     'часть. Скажи одной-двумя короткими фразами простыми словами, ЗАЧЕМ этот кусок существует и что он '
@@ -104,13 +110,16 @@ def code_map_describe(funcs: list, call=None, cache_path=None, workers: int = CO
     return out
 
 
-def code_map_describe_group(parts: dict, what: str, call=None, cache_path=None) -> str:
+def code_map_describe_group(parts: dict, what: str, call=None, cache_path=None, system: str = '',
+                            extra: str = '') -> str:
     """
     Суть файла, папки или всего кода — одной-двумя фразами из сутей его частей (с кешем).
 
     Args:
         parts: {имя части: её суть} — функции файла, файлы папки, папки корня.
         what: что описываем («файл ApiManager.php», «папка Api», «весь код Nuvei»).
+        system: своё задание модели (папке — `CODE_MAP_DESCRIBE_FOLDER`: почему части вместе).
+        extra: добавка к материалу (папке — кто из частей кого зовёт).
 
     Returns:
         Суть простыми словами; пусто — частей нет или модель не ответила.
@@ -121,12 +130,14 @@ def code_map_describe_group(parts: dict, what: str, call=None, cache_path=None) 
     call = call or _code_map_describe_gx10_group
     path = Path(cache_path or CODE_MAP_DESCRIBE_CACHE)
     material = f'{what}. Из чего состоит (часть — что делает):\n' + '\n'.join(f'- {name}: {text}' for name, text in parts.items())
-    key = 'group:' + hashlib.sha1(f'{CODE_MAP_DESCRIBE_VERSION}\n{material}'.encode()).hexdigest()
+    material += f'\n{extra}' if extra else ''
+    system = system or CODE_MAP_DESCRIBE_GROUP
+    key = 'group:' + hashlib.sha1(f'{CODE_MAP_DESCRIBE_VERSION}\n{system}\n{material}'.encode()).hexdigest()
     cache = _code_map_describe_load(path)
     if key in cache:
         return cache[key]
     try:
-        answer = _code_map_describe_text(call(material, CODE_MAP_DESCRIBE_GROUP), 300)
+        answer = _code_map_describe_text(call(material, system), 300)
     except RuntimeError:
         return ''
     cache[key] = answer

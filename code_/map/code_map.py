@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 from code_.map.code_map_check import code_map_check
-from code_.map.code_map_describe import code_map_describe, code_map_describe_group
+from code_.map.code_map_describe import CODE_MAP_DESCRIBE_FOLDER, code_map_describe, code_map_describe_group
 from code_.map.code_map_model import code_map_model
 from code_.map.code_map_parse import code_map_parse
 from code_.map.code_map_render import (code_map_render_data, code_map_render_overview,
@@ -82,18 +82,28 @@ def code_map_plain(model: dict, facts: dict, root: str) -> dict:
     by_id = {func['id']: func for func in funcs}
     for fid, item in plain.items():
         code_map_plain_align(item, by_id[fid])
-    files, dirs = {}, {}
+    files = {}
     for func in funcs:
         if func['id'] in plain:
             files.setdefault(_rel(func['file'], root), {})[f"{func['name']}()"] = plain[func['id']]['summary']
     file_sums = {path: code_map_describe_group(parts, f'файл {Path(path).name}') for path, parts in files.items()}
-    for path, text in file_sums.items():
-        parts = Path(path).parts[:-1]
-        for depth in range(len(parts) + 1):
-            dirs.setdefault('/'.join(parts[:depth]), {})[path] = text
+    dir_sums = {}
     name = Path(root).name
-    dir_sums = {prefix: code_map_describe_group(parts, f'папка {prefix or name} (часть программы {name})')
-                for prefix, parts in dirs.items()}
+    # Папка — от самых глубоких к корню: её части — свои файлы и уже описанные подпапки; суть —
+    # почему они вместе (признак объединения и связи), а не пересказ частей.
+    prefixes = sorted({'/'.join(Path(path).parts[:depth]) for path in file_sums
+                       for depth in range(len(Path(path).parts))}, key=lambda p: -len(Path(p).parts) if p else 0)
+    for prefix in prefixes:
+        parts, members = {}, {}
+        for path, text in file_sums.items():
+            child = code_map_plain_child(path, prefix)
+            if child:
+                members[path] = child
+                parts.setdefault(child, text if '/' not in child else dir_sums.get(_join(prefix, child.rstrip('/')), ''))
+        links = code_map_plain_links(model, root, members)
+        extra = ('Связи (кто кого вызывает): ' + '; '.join(links)) if links else 'Связей между частями нет.'
+        dir_sums[prefix] = code_map_describe_group(parts, f'папка {prefix or name} (часть программы {name})',
+                                                   system=CODE_MAP_DESCRIBE_FOLDER, extra=extra)
     return {'funcs': plain, 'files': file_sums, 'dirs': dir_sums}
 
 
@@ -115,6 +125,33 @@ def code_map_plain_align(plain: dict, func: dict) -> dict:
         elif step['kind'] != 'save' and 'db' in kinds and 'external' not in kinds:
             step['kind'] = 'save'
     return plain
+
+
+def code_map_plain_child(path: str, prefix: str) -> str:
+    """Непосредственная часть папки `prefix`, в которой лежит файл: `ApiManager.php` или `Request/`."""
+    inner = path[len(prefix) + 1:] if prefix else path
+    if prefix and not path.startswith(prefix + '/'):
+        return ''
+    head = inner.split('/')[0]
+    return head + '/' if '/' in inner else head
+
+
+def code_map_plain_links(model: dict, root: str, members: dict) -> list:
+    """Связи между частями папки: «A зовёт B» по вызовам функций (members: файл → часть)."""
+    by_id = {func['id']: func for func in model.get('funcs') or []}
+    seen = []
+    for func in model.get('funcs') or []:
+        source = members.get(_rel(func['file'], root))
+        for act in func['acts']:
+            target = by_id.get(act.get('target') or '') if act['kind'] == 'call' else None
+            other = members.get(_rel(target['file'], root)) if target else None
+            if source and other and other != source and f'{source} зовёт {other}' not in seen:
+                seen.append(f'{source} зовёт {other}')
+    return seen
+
+
+def _join(prefix: str, name: str) -> str:
+    return f'{prefix}/{name}' if prefix else name
 
 
 def code_map_plain_contexts(model: dict, root: str) -> dict:

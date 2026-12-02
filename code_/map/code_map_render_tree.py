@@ -393,7 +393,7 @@ CODE_MAP_RENDER_TREE_JS = '''
     classes: 'Классы выбранного: методы (+ публичный, − закрытый) и кто кого зовёт.',
     calls: 'Граф вызовов: функции выбранного по файлам и кто кого вызывает.'};
   var TAB_DIR = {
-    content: 'Что делает папка целиком: каждый путь через неё — колонка шагов сверху вниз. Справа — расшифровка шага.',
+    content: 'Из чего состоит папка: файлы и вложенные папки с их сутью, стрелки — кто кого вызывает. Справа — расшифровка блока.',
     classes: 'Классы папки: методы (+ публичный, − закрытый) и кто кого зовёт.',
     calls: 'Граф вызовов папки: функции по файлам и кто кого вызывает.'};
   var LEVEL = {crit: 'дефект', warn: 'риск', minor: 'мелочь'};
@@ -584,6 +584,8 @@ CODE_MAP_RENDER_TREE_JS = '''
     var actions = '';
     if (m.fn && data.flows[m.fn] && !(quiet && state.tab === 'flow')) {
       actions += '<button type="button" class="act" data-goto-fn="' + esc(m.fn) + '">' + ico('function') + 'Блок-схема функции</button>'; }
+    if (m.dir !== undefined && data.dirs[m.dir]) {
+      actions += '<button type="button" class="act" data-open-dir="' + esc(m.dir) + '">' + ico('folder') + 'Открыть папку</button>'; }
     if (m.file && data.files[m.file] && !(state.type === 'file' && state.key === m.file)) {
       actions += '<button type="button" class="act" data-open="' + esc(m.file) + '">' + ico('file') + 'Открыть файл</button>'; }
     explain.innerHTML = '<h3>Расшифровка</h3><div class="ex-head">' + ico(ICON[m.k] || 'function') + '<b>' + esc(m.t) +
@@ -600,6 +602,8 @@ CODE_MAP_RENDER_TREE_JS = '''
   function wire(root) {
     root.querySelectorAll('[data-open]').forEach(function (a) {
       a.addEventListener('click', function (e) { e.preventDefault(); select('file', a.dataset.open); }); });
+    root.querySelectorAll('[data-open-dir]').forEach(function (a) {
+      a.addEventListener('click', function (e) { e.preventDefault(); select('dir', a.dataset.openDir); }); });
     root.querySelectorAll('[data-goto-fn]').forEach(function (a) {
       a.addEventListener('click', function () {
         var f = data.flows[a.dataset.gotoFn];
