@@ -20,6 +20,9 @@
 python -m jira_.jira_api issue TIER-1637
 python -m jira_.jira_api search 'assignee = currentUser() AND statusCategory != Done'
 python -m jira_.jira_api comment KEY-1 'текст'            # публикация — только по просьбе
+python -m jira_.jira_api prod-pushed CAS-1 CAS-2         # «@QA I pushed to Prod» по задачам релиза (публикация!)
+python -m jira_.jira_api prod-pushed CAS-1 --dry         # кого упомянет и что опубликует, не публикуя
+python -m jira_.jira_api prod-pushed CAS-1 --mention ID  # кого упомянуть, если QA не нашёлся
 python -m confluence_.confluence_api page <ссылка или id>
 python -m confluence_.confluence_api tree CAS
 python -m confluence_.confluence_api export CAS /tmp/cas  # <id>.md + index.tsv
@@ -37,3 +40,8 @@ python -m confluence_.confluence_api search 'space = CAS AND text ~ "payout"'
 - Тексты Jira — ADF (JSON-дерево), Confluence — storage XHTML с макросами `ac:`;
   оба модуля переводят в текст сами.
 - Confluence: пространство в API — числовой id, не ключ; CQL только в v1 `rest/api/search`.
+- **`prod-pushed` без упоминания не публикует**: QA — автор последнего перевода в
+  «QA Verified» из `…/changelog`, у части записей смены статуса `author` нет — их
+  пропускать, а не читать напрямую (ad-hoc скрипт падал KeyError'ом); иначе репортёр,
+  если он не владелец токена. У одного ключа из релиза QA не нашёлся — не опубликован
+  ни один, перезапуск с `--mention <accountId>`.

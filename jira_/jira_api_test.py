@@ -1,4 +1,7 @@
-"""Тесты перевода задачи в соседний статус; HTTP подменён (`jira_api_request`), сеть не нужна."""
+"""Тесты jira_api: перевод задачи в статус и «pushed to Prod»; HTTP подменён
+(`jira_api_request`), сеть не нужна."""
+import sys
+
 import pytest
 
 from jira_ import jira_api
@@ -63,3 +66,181 @@ def test_issue_transitions_empty_on_empty_answer(monkeypatch):
 
     assert jira_api.jira_api_issue_transitions('T1-1', env=ENV) == []
     assert jira_api.jira_api_issue_move('T1-1', 'Done', env=ENV) is False
+
+
+# ── pushed to Prod ─────────────────────────────────────────────────────────────
+
+ME = {'accountId': 'me-1', 'displayName': 'Владелец токена'}
+QA_REC = {'items': [{'field': 'status', 'fromString': 'In Progress', 'toString': 'QA Verified',
+                     'author': {'accountId': 'qa-1', 'displayName': 'QA Person'}}]}
+
+
+def _prod_api(pages, reporter=None, me=ME, user=None):
+    """Подмена `jira_api_request`: история — `pages` {startAt: страница}, задача — `reporter`,
+    `myself` — `me`, `user` — `user`; любой POST (комментарий) — id 777."""
+    calls = []
+
+    def request(method, path, body=None, params=None, env=None, **kw):
+        calls.append((method, path, body))
+        if path.endswith('/changelog'):
+            return pages.get((params or {}).get('startAt', 0), {'values': [], 'isLast': True})
+        if path == 'rest/api/3/myself':
+            return me
+        if path == 'rest/api/3/user':
+            return user
+        if method == 'POST':
+            return {'id': '777'}
+        return {'fields': {'reporter': reporter}}
+
+    return request, calls
+
+
+def _posted(calls):
+    """Тело ADF последнего POST (комментария) — первым абзацем."""
+    return calls[-1][2]['body']['content'][0]
+
+
+def test_prod_pushed_mentions_author_of_qa_verified(monkeypatch):
+    """Командный обряд: тело = mention автора последнего перевода в «QA Verified» + « I pushed to Prod»."""
+    request, calls = _prod_api({0: {'values': [QA_REC], 'isLast': True}})
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    got = jira_api.jira_api_prod_pushed('CAS-2159', env=ENV)
+
+    assert got['qa'] == {'accountId': 'qa-1', 'displayName': 'QA Person'}
+    assert got['comment'] == {'id': '777'}
+    assert calls[0][:2] == ('GET', 'rest/api/3/issue/CAS-2159/changelog')
+    assert calls[-1][:2] == ('POST', 'rest/api/3/issue/CAS-2159/comment')
+    assert _posted(calls) == {'type': 'paragraph', 'content': [
+        {'type': 'mention', 'attrs': {'id': 'qa-1', 'text': '@QA Person'}},
+        {'type': 'text', 'text': ' I pushed to Prod'}]}
+
+
+def test_prod_pushed_skips_changelog_entries_without_author(monkeypatch):
+    """Без `author` запись пропускается ищется дальше (на этом ad-hoc скрипт падал KeyError'ом);
+    смена не статуса — тоже мимо."""
+    pages = {0: {'values': [
+        QA_REC,
+        {'items': [{'field': 'status', 'toString': 'QA Verified'}]},  # без author — пропускаем
+        {'items': [{'field': 'fixVersions', 'toString': 'QA Verified',
+                    'author': {'accountId': 'no', 'displayName': 'no'}}]},  # не смена статуса
+    ], 'isLast': True}}
+    request, calls = _prod_api(pages)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    got = jira_api.jira_api_prod_pushed('CAS-2159', env=ENV)
+
+    assert got['qa'] == {'accountId': 'qa-1', 'displayName': 'QA Person'}
+
+
+def test_prod_pushed_takes_last_author_across_pages(monkeypatch):
+    """История листается `startAt`: берётся автор последнего перевода, даже в следующей странице."""
+    first = [{'items': [{'field': 'status', 'toString': 'In Progress'}]} for _ in range(100)]
+    late = {'items': [{'field': 'status', 'toString': 'QA Verified',
+                       'author': {'accountId': 'qa-2', 'displayName': 'Поздний QA'}}]}
+    request, calls = _prod_api({0: {'values': first, 'isLast': False},
+                                100: {'values': [late], 'isLast': True}})
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    got = jira_api.jira_api_prod_pushed('CAS-2159', env=ENV)
+
+    assert got['qa'] == {'accountId': 'qa-2', 'displayName': 'Поздний QA'}
+    assert sum(1 for m, p, _ in calls if p.endswith('/changelog')) == 2
+
+
+def test_prod_pushed_falls_back_to_reporter(monkeypatch):
+    """«QA Verified» в истории нет — упоминается репортёр; ключ прогнан через алиасы."""
+    request, calls = _prod_api({}, reporter={'accountId': 'rep-1', 'displayName': 'Репортёр'})
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    got = jira_api.jira_api_prod_pushed('TIER-1635', env=ENV)
+
+    assert got['qa'] == {'accountId': 'rep-1', 'displayName': 'Репортёр'}
+    assert calls[-1][:2] == ('POST', 'rest/api/3/issue/TIER3-1635/comment')
+    assert ('GET', 'rest/api/3/myself', None) in calls
+
+
+def test_issue_qa_none_when_reporter_is_token_owner(monkeypatch):
+    """Репортёр = владелец токена — QA нет; без mention публикация запрещена явной просьбой --mention."""
+    request, calls = _prod_api({}, reporter=ME)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    assert jira_api.jira_api_issue_qa('CAS-2193', env=ENV) is None
+
+    with pytest.raises(RuntimeError) as err:
+        jira_api.jira_api_prod_pushed('CAS-2193', env=ENV)
+    assert '--mention' in str(err.value)
+    assert [c for c in calls if c[0] == 'POST'] == []
+
+
+def test_prod_pushed_dry_posts_nothing(monkeypatch):
+    """dry: QA найден, текст собран — ни одного POST."""
+    request, calls = _prod_api({0: {'values': [QA_REC], 'isLast': True}})
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    got = jira_api.jira_api_prod_pushed('CAS-2159', env=ENV, dry=True)
+
+    assert got['comment'] is None
+    assert got['text'] == '[~accountid:qa-1|QA Person] I pushed to Prod'
+    assert [c for c in calls if c[0] == 'POST'] == []
+
+
+def test_prod_pushed_mention_by_account_id_looks_up_name(monkeypatch):
+    """mention строкой — имя доуточняется `rest/api/3/user`, историю не листает."""
+    request, calls = _prod_api({}, user={'accountId': 'u-9', 'displayName': 'Ваня'})
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    got = jira_api.jira_api_prod_pushed('CAS-2159', mention='u-9', env=ENV)
+
+    assert got['qa'] == {'accountId': 'u-9', 'displayName': 'Ваня'}
+    assert [c for c in calls if c[1].endswith('/changelog')] == []
+    assert _posted(calls)['content'][0]['attrs']['id'] == 'u-9'
+
+
+def test_cli_prod_pushed_dry_posts_nothing(monkeypatch, capsys):
+    """CLI --dry по нескольким ключам релиза: печатает кого упомянет и текст, не публикует."""
+    request, calls = _prod_api({0: {'values': [QA_REC], 'isLast': True}})
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_env', lambda root='.': ENV)
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'prod-pushed', 'CAS-2193', 'CAS-2197', '--dry'])
+
+    jira_api._jira_main()
+
+    out = capsys.readouterr().out
+    assert 'CAS-2193' in out and 'CAS-2197' in out and '@QA Person I pushed to Prod' in out
+    assert [c for c in calls if c[0] == 'POST'] == []
+
+
+def test_cli_prod_pushed_without_qa_exits_asking_mention(monkeypatch, capsys):
+    """QA не нашёлся нигде — ненулевой выход с просьбой --mention, не опубликовано ничего."""
+    request, calls = _prod_api({}, reporter=ME)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_env', lambda root='.': ENV)
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'prod-pushed', 'CAS-2193'])
+
+    code = 0
+    try:
+        jira_api._jira_main()
+    except SystemExit as exit:
+        code = exit.code
+    err = capsys.readouterr().err
+
+    assert code not in (None, 0)
+    assert 'CAS-2193' in str(code) and '--mention' in str(code)
+    assert [c for c in calls if c[0] == 'POST'] == []
+
+
+def test_cli_prod_pushed_mention_fallback_once_per_run(monkeypatch, capsys):
+    """--mention закрывает ключи без QA; человека по accountId зовёт один раз на прогон."""
+    request, calls = _prod_api({}, reporter=ME, user={'accountId': 'u-9', 'displayName': 'Ваня'})
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_env', lambda root='.': ENV)
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'prod-pushed', 'CAS-2193', 'CAS-2197',
+                                      '--mention', 'u-9'])
+
+    jira_api._jira_main()
+
+    assert sum(1 for m, p, _ in calls if p == 'rest/api/3/user') == 1
+    posts = [c for c in calls if c[0] == 'POST']
+    assert [p for _, p, _ in posts] == ['rest/api/3/issue/CAS-2193/comment',
+                                        'rest/api/3/issue/CAS-2197/comment']
