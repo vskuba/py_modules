@@ -92,6 +92,30 @@ def test_local_hit_already_in_shared_output_is_not_repeated(project, monkeypatch
     assert [hit['name'] for hit in hits] == ['db_query']
 
 
+def test_strong_local_hit_lifts_its_module_from_deep_in_shared_list(project, monkeypatch):
+    """Дубль своей сильной находки не тонет: запись того же модуля в общем списке встаёт первой."""
+    shared = [_shared('ns_a', 'ns_/ns_a.py'), _shared('ns_b', 'ns_/ns_b.py'),
+              _shared('db_helper', 'db_/db_query.py'), _shared('db_query_other', 'db_/db_query.py')]
+    _layer(monkeypatch, shared)
+    mine = _mine('db_query', project / 'db_/db_query.py')
+
+    hits = _Finder([project], [mine]).search('разовый запрос к базе')
+
+    assert [hit['name'] for hit in hits] == ['db_helper', 'ns_a', 'ns_b', 'db_query_other']
+
+
+def test_lifted_module_keeps_local_score_order_among_local_hits(project, monkeypatch):
+    """Поднятая запись встаёт на место своей местной находки, а не после всех своих."""
+    shared = [_shared('ns_a', 'ns_/ns_a.py'), _shared('db_helper', 'db_/db_query.py')]
+    _layer(monkeypatch, shared)
+    best = dict(_mine('db_query', project / 'db_/db_query.py'), score=9.0)
+    weaker = dict(_mine('cashier_ci_which', project / 'ci_/cashier_ci_which.py'), score=3.0)
+
+    hits = _Finder([project], [best, weaker]).search('разовый запрос к базе')
+
+    assert [hit['name'] for hit in hits] == ['db_helper', 'cashier_ci_which', 'ns_a']
+
+
 def test_local_hit_of_shared_module_named_by_dotted_module_is_not_repeated(project, monkeypatch):
     """Своя запись с дот-именем `module` опознаётся как тот же модуль, а не как новая."""
     _layer(monkeypatch, [_shared('db_query', 'db_/db_query.py')])

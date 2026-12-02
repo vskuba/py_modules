@@ -258,7 +258,24 @@ class ToolFindProject(ABC):
             return hits[:cap], shared, failed
 
         mine = [hit for hit in hits if _score(hit, self.strong) >= self.strong]
-        return _unseen(mine, shared, roots)[:self.prepend], shared, None
+        fresh = _unseen(mine, shared, roots)
+        # Сильная своя находка, чей модуль общий слой тоже показал, уходит как дубль — но его
+        # запись в общем списке может стоять внизу: опись ранжирует функции, а намерение модуля
+        # живёт в его докстринге. Её поднимаем наверх общего списка, иначе лучший кандидат
+        # оказывался 10-м из 15 (найдено пробой `tool_usage_probe`, 2026-12-02).
+        # Порядок верха — по местному счёту: своя находка или поднятая общая запись её модуля.
+        top = []
+        for hit in mine:
+            if any(hit is f for f in fresh):
+                top.append(hit)
+                continue
+            path = _hit_path(hit, roots)
+            lifted = next((h for h in shared if _hit_path(h, roots) == path
+                           and not any(h is t for t in top)), None)
+            if lifted is not None:
+                top.append(lifted)
+        top = top[:self.prepend]
+        return top, [hit for hit in shared if not any(hit is t for t in top)], None
 
     def _roots_all(self) -> list:
         """Корни поиска: инструменты проекта, потом его документация; общий слой добавит `tool_find`."""
