@@ -720,3 +720,85 @@ def test_cli_ask_dead_round_exits_4(sandbox, monkeypatch, capsys):
     assert rc == 4
     out = capsys.readouterr().out
     assert '💀' in out and 'dsh-board revive' in out
+
+
+# ── ответ без SUMMARY: ход, оборванный на полумысли (грабель 02.12) ──
+
+def test_brief_rule_is_recognized_by_the_same_constant():
+    """Требование формата узнано по той же `DSH_BOARD_BRIEF_ASK`, которой его дописывают."""
+    assert dsh_board.dsh_board_brief_demanded('сделай задачу' + dsh_board.DSH_BOARD_BRIEF_ASK)
+    assert not dsh_board.dsh_board_brief_demanded('сделай задачу')
+    assert not dsh_board.dsh_board_brief_demanded('')
+
+
+def test_summary_line_is_recognized_by_the_brief_parser():
+    """Строка итога — тем же разбором, что выжимает `dsh_board_brief`: и «SUMMARY:», и старый «ИТОГ»."""
+    assert not dsh_board.dsh_board_brief_missing('SUMMARY: tests are green\n\nran the full suite')
+    assert not dsh_board.dsh_board_brief_missing('**SUMMARY**: сделал\n\nдетали')
+    assert not dsh_board.dsh_board_brief_missing('ИТОГ: сделано\n\nдетали')
+    assert dsh_board.dsh_board_brief_missing('Let me re-read `dsh_session_turn_reply` precisely:')
+    assert dsh_board.dsh_board_brief_missing('')
+
+
+def test_ask_puts_the_format_demand_on_the_wait_mark(sandbox, monkeypatch):
+    """`ask` без ожидания передаёт требование формата ждуну: на метке флаг `fmt`."""
+    from dsh_ import dsh_wait
+    _box(monkeypatch, sandbox, {})
+    monkeypatch.setenv('CLAUDE_CODE_SESSION_ID', 'orch-11')
+
+    dsh_board.dsh_board_ask('card-1', 'проверь тесты' + dsh_board.DSH_BOARD_BRIEF_ASK, timeout=5)
+    dsh_board.dsh_board_ask('card-2', 'просто реплика', timeout=5)
+
+    marks = json.loads((sandbox.home / dsh_wait.DSH_WAIT_FILE).read_text(encoding='utf-8'))
+    assert marks['card-1'].get('fmt') == 1
+    assert 'fmt' not in marks['card-2']
+
+
+def test_cli_wait_flags_half_answer_with_exit_5(sandbox, monkeypatch, capsys):
+    """CLI `wait`: ответ без требуемого итога — ⚠ с подсказкой допросить карточку, выход 5."""
+    monkeypatch.setattr(dsh_board_cli, 'dsh_wait_run', lambda *a, **kw: [
+        {'session': 'card-9', 'title': 'обзор', 'out': str(sandbox.tmp / 'out' / 'card-9.md'),
+         'brief': 'Let me re-read `x` precisely:', 'incomplete': True}])
+
+    rc = dsh_board_cli_main(['wait', '--out-dir', str(sandbox.tmp / 'out'), '--session', 'o1'])
+
+    assert rc == 5
+    out = capsys.readouterr().out
+    assert '⚠ обзор — ответ без SUMMARY' in out
+    assert 'dsh-board ask card-9 "continue the task to completion"' in out
+    assert 'Let me re-read `x` precisely:' in out        # и выжимка того, что пришло вместо ответа
+
+
+def test_cli_wait_keeps_exit_4_when_a_round_is_also_dead(sandbox, monkeypatch):
+    """Мёртвый круг серьёзнее полумысли: ответа по нему не будет вовсе — решает код 4."""
+    monkeypatch.setattr(dsh_board_cli, 'dsh_wait_run', lambda *a, **kw: [
+        {'session': 'card-9', 'title': 'обзор', 'out': '/tmp/card-9.md',
+         'brief': 'half', 'incomplete': True},
+        {'session': 'card-8', 'title': 'сборка', 'out': '', 'brief': '', 'dead': True}])
+
+    assert dsh_board_cli_main(['wait', '--out-dir', str(sandbox.tmp / 'out'), '--session', 'o1']) == 4
+
+
+def test_cli_ask_wait_half_answer_exits_5(sandbox, monkeypatch, capsys):
+    """`ask --wait --out` (промпт с правилом формата): полумысль — ⚠, файл на месте, выход 5."""
+    _box(monkeypatch, sandbox, {'прогони тесты' + dsh_board.DSH_BOARD_BRIEF_ASK:
+                                'Let me re-read `pytest` first:'})
+    out_file = sandbox.tmp / 'a.md'
+
+    rc = dsh_board_cli_main(['ask', 'card-1', 'прогони тесты', '--wait', '--out', str(out_file)])
+
+    assert rc == 5
+    assert out_file.read_text(encoding='utf-8') == 'Let me re-read `pytest` first:'
+    out = capsys.readouterr().out
+    assert '⚠ card-1 — ответ без SUMMARY' in out
+    assert 'dsh-board ask card-1 "continue the task to completion"' in out
+
+
+def test_cli_ask_without_format_rule_exits_0(sandbox, monkeypatch, capsys):
+    """Прямой промпт (без `--out`) итога не просил: ответ без SUMMARY нормален — код 0, ни ⚠."""
+    _box(monkeypatch, sandbox, {'расскажи про логи': 'Ничего не нашёл.'})
+
+    rc = dsh_board_cli_main(['ask', 'card-1', 'расскажи про логи', '--wait'])
+
+    assert rc == 0
+    assert '⚠' not in capsys.readouterr().out

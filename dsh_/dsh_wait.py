@@ -45,6 +45,12 @@ dsh-board wait --out-dir <каталог>      # фоном (run_in_background):
 (код выхода 4), а не висят на ней до `DSH_WAIT_MAX_AGE` (грабель 02.12: ждали 7 ч
 мёртвого круга, а после ручного `revive` ждун сказал «ждать было нечего» — возобновлённый
 круг обязан перевзводить метку, и `dsh_board_resume` это делает).
+⚠ Третий исход — круг кончился **нормально**, но реплика оказалась половиной мысли («Let me
+re-read `x` precisely:»), правок ноль, итога нет (грабель 02.12). Если задача требовала формат
+«SUMMARY:» (`DSH_BOARD_BRIEF_ASK` — на метке флаг `fmt`, его ставит `dsh_board_ask`), ждун
+помечает строку `incomplete`, а CLI отдаёт её строкой ⚠ с подсказкой `dsh-board ask <сессия>
+"continue the task to completion"` под кодом выхода 5. Сам ждун по такому ответу не
+продолжает: его выход — будильник, а решение о втором круге принимает оркестратор по подсказке.
 ⚠ Ответ карточки считается ответом на **нашу** метку, только если круг кончился позже неё:
 у карточки мог лежать непрочитанным ответ прошлого круга, и ждун, забрав его по новой
 метке, ещё и снял бы её — новый круг остался бы без watchdog'а, а сессия слышала бы
@@ -88,11 +94,16 @@ def _host_silent(error: Exception) -> None:
     print(f'хост не ответил, ждун продолжит опрос на следующем витке: {error}', file=sys.stderr)
 
 
-def dsh_wait_expect(session: str, owner: str = None) -> None:
-    """Пометить: из сессии `owner` (по умолчанию — из окружения) ждут ответа этой карточки."""
+def dsh_wait_expect(session: str, owner: str = None, *, fmt: bool = False) -> None:
+    """Пометить: из сессии `owner` (по умолчанию — из окружения) ждут ответа этой карточки.
+
+    `fmt` — задача требовала формат «SUMMARY:» (`dsh_board_brief_demanded`): по этому флагу
+    забор ответа в ждуне заметит ответ без итога — ход, оборванный на полумысли (02.12).
+    """
     owner = owner or os.environ.get(DSH_WAIT_OWNER_ENV) or ''
     if owner and session:
-        _edit(lambda rows: rows.__setitem__(_key(session), {'owner': owner, 'at': time.time()}))
+        _edit(lambda rows: rows.__setitem__(
+            _key(session), {'owner': owner, 'at': time.time(), **({'fmt': 1} if fmt else {})}))
 
 
 def dsh_wait_done(session: str) -> None:
@@ -106,10 +117,11 @@ def dsh_wait_pending(owner: str) -> list:
 
 
 def dsh_wait_marks(owner: str) -> dict:
-    """Метки «ждём ответ», выставленные сессией: {карточка: {'owner', 'at'}}; старые — мимо.
+    """Метки «ждём ответ», выставленные сессией: {карточка: {'owner', 'at', 'fmt'?}}; старые — мимо.
 
     `at` (минута отдачи) нужен заставе «жди живого субагента» (`claude_gate_dsh_alive`),
-    чтобы сказать человеку, сколько ждёт каждая карточка.
+    чтобы сказать человеку, сколько ждёт каждая карточка; `fmt` — задача требовала итога
+    (`dsh_wait_expect`), по нему ждун заметит ответ без SUMMARY.
     """
     edge = time.time() - DSH_WAIT_MAX_AGE
     return {key: row for key, row in _read().items()
@@ -422,9 +434,12 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
         `[{session, title, out, brief}]` — забранные ответы; пусто — ждать было нечего
         или вышел срок (тогда метки остаются). Карточка с не поднятым после обрыва кругом
         приходит рядом `{'session', 'title', 'dead': True}` — ответа по ней не будет,
-        метка снята, круг поднимает `dsh-board revive`.
+        метка снята, круг поднимает `dsh-board revive`. Ответ карточки, где задача требовала
+        формат «SUMMARY:» (флаг `fmt` на метке), а итога в ответе нет, — рядом
+        `{'incomplete': True}`: круг кончился нормально, но реплика — половина мысли (02.12).
     """
-    from dsh_.dsh_board import dsh_board_box_clear, dsh_board_brief, dsh_board_inbox_take  # ленивый: цикл импорта
+    from dsh_.dsh_board import (dsh_board_brief, dsh_board_brief_missing, dsh_board_box_clear,  # ленивый: цикл импорта
+                                dsh_board_inbox_take)
     from dsh_.dsh_session import dsh_session_answer_last
     os.makedirs(out_dir, exist_ok=True)
     _waiter_replace(owner, slot)
@@ -444,6 +459,9 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
             rows = _read()
             marked_at = {key: (rows.get(key) or {}).get('at') or 0
                          for key in want if isinstance(rows.get(key), dict)}
+            # Метки с требованием формата «SUMMARY:»: ответ без итога на такой — ход,
+            # оборванный на полумысли при нормальном конце круга, а не ответ (02.12).
+            marked_fmt = {key for key in marked_at if (rows.get(key) or {}).get('fmt')}
             dropped = [key for key in want if key in start_marked and key not in marked_at]
             if dropped:
                 want = [key for key in want if key not in dropped]
@@ -468,7 +486,10 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
                     _host_silent(error)              # ответ не забран — забор повторится на витке
                     continue
                 taken.append({'session': session, 'title': row['title'], 'out': path,
-                              'brief': dsh_board_brief(answer)})
+                              'brief': dsh_board_brief(answer),
+                              **({'incomplete': True}
+                                 if dsh_wait_key(session) in marked_fmt and dsh_board_brief_missing(answer)
+                                 else {})})
                 got.add(dsh_wait_key(session))
                 if first:
                     break

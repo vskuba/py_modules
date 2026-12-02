@@ -24,7 +24,8 @@ import sys
 import time
 
 from dsh_.dsh_api import DSH_API_ADDR_DEFAULT, DshApiError
-from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_GC_DAYS, dsh_board_gc_auto, \
+from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_GC_DAYS, dsh_board_brief_demanded, \
+    dsh_board_brief_missing, dsh_board_gc_auto, \
     dsh_board_revive_auto, DSH_BOARD_WAIT_TIMEOUT, DshBoardDead, DshBoardError, DshBoardPending, \
     dsh_board_ask, dsh_board_archive, dsh_board_brief, dsh_board_cancel, dsh_board_inbox, \
     dsh_board_inbox_count, dsh_board_inbox_take, \
@@ -50,6 +51,11 @@ from dsh_.dsh_worktree import dsh_worktree_diff, dsh_worktree_dirt, dsh_worktree
 # Код выхода «круг оборван и не поднят»: не ошибка (1) и не «ещё работает» (0) —
 # карточке нужен человек с `dsh-board revive`.
 DSH_BOARD_EXIT_DEAD = 4
+
+# Код выхода «ответ без SUMMARY»: круг кончился нормально — ни обрыва, ни ошибки, — но
+# реплика половина мысли, а задача формата требовала. Карточку допрашивает оркестратор по
+# подсказке (`ask … "continue the task to completion"`); 0 — ответ годен, 4 — круг мёртв.
+DSH_BOARD_EXIT_INCOMPLETE = 5
 
 
 def dsh_board_cli_main(argv: list = None, prog: str = 'dsh-board') -> int:
@@ -102,14 +108,15 @@ def _run(args) -> int:
             + (dsh_board_worktree_test_ask(tree) if tree else '')
         answer = dsh_board_ask(session, asked, args.wait, args.timeout, args.image,
                                base=base)
-        return _print(args, _answer_row(args, session, answer),
-                      lambda v: f"{v['session']}\n{_answer_text(v)}".rstrip())
+        return _answer_exit(args, session, answer, asked,
+                            lambda v: f"{v['session']}\n{_answer_text(v)}".rstrip())
 
     if command == 'ask':
-        answer = dsh_board_ask(args.session, _asked(args, args.text), args.wait, args.timeout, args.image,
+        asked = _asked(args, args.text)
+        answer = dsh_board_ask(args.session, asked, args.wait, args.timeout, args.image,
                                base=base)
-        return _print(args, _answer_row(args, args.session, answer),
-                      lambda v: _answer_text(v) or 'принято в очередь карточки')
+        return _answer_exit(args, args.session, answer, asked,
+                            lambda v: _answer_text(v) or 'принято в очередь карточки')
 
     if command == 'fanout':
         raw = sys.stdin.read() if args.file == '-' else open(args.file, encoding='utf-8').read()
@@ -149,7 +156,10 @@ def _run(args) -> int:
                             slot='-'.join(cards), base=base)
         code = _print(args, rows, lambda v: '\n\n'.join(_wait_line(r) for r in v)
                       or 'ждать было нечего')
-        return DSH_BOARD_EXIT_DEAD if any(r.get('dead') for r in rows) else code
+        # Мёртвый круг серьёзнее полумысли: ответа по нему не будет вовсе, он и решает код.
+        if any(r.get('dead') for r in rows):
+            return DSH_BOARD_EXIT_DEAD
+        return DSH_BOARD_EXIT_INCOMPLETE if any(r.get('incomplete') for r in rows) else code
 
     if command == 'collect':
         rows = dsh_fanout_log_collect(args.out_dir, args.timeout, base=base)
@@ -632,10 +642,14 @@ def _dead_note(session: str) -> str:
 
 
 def _wait_line(row: dict) -> str:
-    """Строка ждуна: собранный ответ или мёртвая карточка — с подсказкой, что делать дальше."""
+    """Строка ждуна: ответ, мёртвая карточка или полумысль — каждая со своей подсказкой дальше."""
     if row.get('dead'):
         return (f"💀 {row['title'] or 'карточка'} — {row['session']} — круг оборвался, "
                 f"ответа не будет: dsh-board revive" + _dead_note(row['session']))
+    if row.get('incomplete'):
+        # Ответ забран, файл на месте — не хватает только итога: карточку надо допросить.
+        return (_incomplete_note(row['title'] or 'карточка', row['session'])
+                + f"\n{row['brief']}\n(полный ответ: {row['out']})")
     return f"🤖 {row['title'] or 'карточка'} — {row['session']}\n{row['brief']}\n(полный ответ: {row['out']})"
 
 
@@ -679,20 +693,40 @@ def _asked(args, value: str) -> str:
     return text + DSH_BOARD_BRIEF_ASK if getattr(args, 'out', None) else text
 
 
-def _answer_row(args, session: str, answer: str) -> dict:
-    """Строка ответа; с `--out` полный ответ уходит в файл, в строке — итог и путь."""
+def _answer_row(args, session: str, answer: str, prompt: str = '') -> dict:
+    """Строка ответа; с `--out` полный ответ уходит в файл, в строке — итог и путь.
+
+    С `prompt` — метка `incomplete`, когда промпт требовал формат «SUMMARY:», а ответа
+    без итога: ход оборван на полумысли, карточку надо допросить (02.12).
+    """
+    incomplete = (bool(answer) and dsh_board_brief_demanded(prompt) and dsh_board_brief_missing(answer))
+    note = {'incomplete': True} if incomplete else {}
     if not getattr(args, 'out', None) or not answer:
-        return {'session': session, 'answer': answer}
+        return {'session': session, 'answer': answer, **note}
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, 'w', encoding='utf-8') as handle:
         handle.write(answer)
-    return {'session': session, 'brief': dsh_board_brief(answer), 'out': args.out}
+    return {'session': session, 'brief': dsh_board_brief(answer), 'out': args.out, **note}
+
+
+def _answer_exit(args, session: str, answer: str, prompt: str, render) -> int:
+    """Напечатать строку ответа `ask`/`new --ask` и выйти: 5 — ответ без требуемого SUMMARY, иначе 0."""
+    row = _answer_row(args, session, answer, prompt)
+    code = _print(args, row, render)
+    return DSH_BOARD_EXIT_INCOMPLETE if row.get('incomplete') else code
+
+
+def _incomplete_note(card: str, session: str) -> str:
+    """Полумысль вместо ответа — одна подсказка для `wait` и `ask`: как допросить карточку до конца."""
+    return (f'⚠ {card} — ответ без SUMMARY, похоже ход оборван на полумысли: '
+            f'dsh-board ask {session} "continue the task to completion"')
 
 
 def _answer_text(row: dict) -> str:
+    note = _incomplete_note(row['session'], row['session']) + '\n' if row.get('incomplete') else ''
     if 'out' in row:
-        return f"{row['brief']}\n(полный ответ: {row['out']})"
-    return row.get('answer') or ''
+        return note + f"{row['brief']}\n(полный ответ: {row['out']})"
+    return note + (row.get('answer') or '')
 
 
 def _board_text(state: dict) -> str:
