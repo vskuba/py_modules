@@ -283,6 +283,14 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .logic svg { display:block; margin:0 auto; }
 
 .tree .quiet { color:var(--muted); }
+.tree .file .name { color:var(--hl-file); } .tree .dir > .node .name, .tree-root .name { color:var(--hl-dir); }
+.tree .cls .name { color:var(--hl-class); } .tree .member .name { color:var(--hl-fn); }
+.tree .member:has(.ico-entry) .name { color:var(--hl-entry); } .tree .quiet .name { opacity:.75; }
+.hl { font-weight:inherit; }   /* жирный шире, чем мерил Mermaid, — подпись обрезалась */ .hl-file { color:var(--hl-file) !important; } .hl-dir { color:var(--hl-dir) !important; }
+.hl-fn { color:var(--hl-fn) !important; } .hl-entry { color:var(--hl-entry) !important; } .hl-class { color:var(--hl-class) !important; }
+.mv-left .pick span { color:var(--hl-fn); } .mv-left .pick:has(.ico-entry) span { color:var(--hl-entry); }
+.mv-left .grp span { color:var(--hl-class); }
+#main-view h2 { color:var(--hl-file); } #main-view h2:has(.ico-folder-open) { color:var(--hl-dir); }
 .acts { margin-left:auto; font-size:11px; color:var(--muted); }
 .dot { width:8px; height:8px; border-radius:50%; flex:none; }
 .dot.inline { display:none; }
@@ -304,6 +312,8 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .pick.in { padding-left:20px; } .pick small { color:var(--muted); }
 .pick .ico { margin-top:2px; } .mv-left .grp { display:flex; gap:6px; align-items:center; padding:6px 6px 2px; font-weight:600; font-size:13px; }
 .mv-grid.no-left { grid-template-columns:minmax(0, 1fr) minmax(220px, 300px); }
+.mv-grid.no-right { grid-template-columns:minmax(180px, 260px) minmax(0, 1fr); }
+.mv-grid.no-left.no-right { grid-template-columns:minmax(0, 1fr); }
 .mv-mid { min-width:0; } .mv-mid .logic { margin-top:0; }
 @media (max-width: 1100px) { .mv-grid { grid-template-columns:1fr; } .mv-right { position:static; } }
 .clickable { cursor:pointer; } g.clickable:hover > rect, g.clickable:hover > polygon, g.clickable:hover > path { filter:brightness(.94); }
@@ -332,8 +342,9 @@ text.clickable:hover { text-decoration:underline; }
   border-radius:4px; padding:2px 8px; }
 
 .ico { width:15px; height:15px; flex:none; color:var(--muted); }
-.ico-folder, .ico-folder-open { color:#c28a1e; } .ico-class { color:#8250df; } .ico-function { color:var(--accent); }
-.ico-entry { color:#1a7f37; }
+/* Иконки — того же цвета, что и подсветка имён (одна палитра `--hl-*`). */
+.ico-folder, .ico-folder-open { color:var(--hl-dir); } .ico-class { color:var(--hl-class); }
+.ico-function { color:var(--hl-fn); } .ico-entry { color:var(--hl-entry); } .ico-file { color:var(--hl-file); }
 .tree li.dir > .node .ico-folder-open, .tree-root .ico-folder { display:none; }
 .tree li.dir.closed > .node .ico-folder-open { display:none; } .tree li.dir.closed > .node .ico-folder { display:inline; }
 .tree li.dir:not(.closed) > .node .ico-folder { display:none; } .tree li.dir:not(.closed) > .node .ico-folder-open { display:inline; }
@@ -387,16 +398,18 @@ CODE_MAP_RENDER_TREE_JS = '''
     table: 'table', read: 'read', write: 'write', key: 'key', fn: 'function', entry: 'entry', other: 'function',
     'function': 'function', 'class': 'class', file: 'file', dir: 'folder', cond: 'drop'};
   var TAB = {
-    content: 'Слева — функции файла, в центре — что делает выбранная функция, шаг за шагом, справа — расшифровка шага.',
+    content: 'Слева — функции файла, справа — что делает выбранная функция, шаг за шагом.',
     flow: 'Блок-схема функции: шаги по порядку, условия — ромбы с ветками «да» и «нет». Функция — в списке слева.',
     sequence: 'Как сценарий, проходящий через выбранное, обменивается сообщениями. Сценарий — в списке слева.',
     classes: 'Классы выбранного: методы (+ публичный, − закрытый) и кто кого зовёт.',
     calls: 'Граф вызовов: функции выбранного по файлам и кто кого вызывает.'};
   var TAB_DIR = {
-    content: 'Из чего состоит папка: файлы и вложенные папки с их сутью, стрелки — кто кого вызывает. Справа — расшифровка блока.',
+    content: 'Из чего состоит папка: файлы и вложенные папки с их сутью, стрелки — кто кого вызывает. Клик по блоку — открыть.',
     classes: 'Классы папки: методы (+ публичный, − закрытый) и кто кого зовёт.',
     calls: 'Граф вызовов папки: функции по файлам и кто кого вызывает.'};
   var LEVEL = {crit: 'дефект', warn: 'риск', minor: 'мелочь'};
+  // Колонка «Расшифровка» выключена (03.12: дублирует описание файла); true — вернуть.
+  var EXPLAIN = false;
   var NODE_FILL = [['hotcrit', '--n-crit'], ['hotwarn', '--n-warn'], ['hotminor', '--n-minor'], ['crit', '--n-crit'],
     ['warn', '--n-warn'], ['cond', '--n-cond'], ['entry', '--n-entry'], ['ext', '--n-ext'], ['data', '--n-data'],
     ['other', '--n-other'], ['fn', '--n-fn']];
@@ -450,9 +463,11 @@ CODE_MAP_RENDER_TREE_JS = '''
               if (shape.closest('.label')) { return; }
               shape.style.setProperty('fill', 'var(' + kind[1] + ')', 'important'); });
             g.querySelectorAll('.nodeLabel, .nodeLabel *, text, tspan').forEach(function (label) {
+              if (label.classList && label.classList.contains('hl')) { return; }
               label.style.setProperty('color', 'var(--fg)', 'important');
               label.style.setProperty('fill', 'var(--fg)', 'important'); });
           });
+          highlight(svg);                     // после перекраски — иначе цвет текста затрёт подсветку
         }
         if (svg) { clickable(svg, item.meta); }
       })
@@ -496,6 +511,29 @@ CODE_MAP_RENDER_TREE_JS = '''
     }
     svg.setAttribute('width', room); svg.style.width = room + 'px'; svg.style.maxWidth = '100%';
     svg.setAttribute('height', vb.height * scale); svg.style.height = 'auto';
+  }
+  // Подсветка имён как в редакторе: имя за значком (▤ файл, ▣ папка, ƒ функция, ▶ вход, → ↗ вызов)
+  // красится своим цветом, описание остаётся цветом текста — имена видны на его фоне.
+  var HL = {'▤': 'hl-file', '▣': 'hl-dir', 'ƒ': 'hl-fn', '▶': 'hl-entry', '→': 'hl-fn', '↗': 'hl-fn'};
+  function highlight(svg) {
+    svg.querySelectorAll('.nodeLabel, .cluster-label .nodeLabel, .cluster-label span, .messageText, .actor tspan').forEach(function (el) {
+      var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), nodes = [];
+      while (walker.nextNode()) { nodes.push(walker.currentNode); }
+      nodes.forEach(function (node) {
+        // ⚠ Скрипт — в обычной строке Python: обратные косые здесь удвоены.
+        var m = /^(\\s*)([▤▣ƒ▶→↗])([\\s\\u00a0]+)(\\S.*?)(?=$|\\s\\s)/.exec(node.nodeValue);
+        if (!m || node.parentNode.classList && node.parentNode.classList.contains('hl')) { return; }
+        var span = document.createElement('span');
+        span.className = 'hl ' + HL[m[2]];
+        // ⚠ Правило Mermaid «#id .класс * { color … !important }» сильнее класса — цвет прямо на элемент.
+        span.style.setProperty('color', 'var(--' + HL[m[2]] + ')', 'important');
+        span.textContent = m[2] + m[3] + m[4];          // значок того же цвета, что и имя
+        var rest = node.nodeValue.slice(m[0].length);
+        node.nodeValue = m[1];
+        node.parentNode.insertBefore(span, node.nextSibling);
+        if (rest) { node.parentNode.insertBefore(document.createTextNode(rest), span.nextSibling); }
+      });
+    });
   }
   function pick(node) {
     view.querySelectorAll('.picked').forEach(function (n) { n.classList.remove('picked'); });
@@ -544,8 +582,10 @@ CODE_MAP_RENDER_TREE_JS = '''
     view.innerHTML = '<h2>' + ico(state.type === 'dir' ? 'folder-open' : 'file') + esc(name + (state.type === 'dir' ? '/' : '')) +
       '</h2>' + (it.about ? '<p class="about">' + ico('idea') + '<span>' + esc(it.about) + '</span></p>' : '') +
       '<p class="sub">' + (state.type === 'dir' && TAB_DIR[state.tab] || TAB[state.tab]) + '</p>' +
-      (left ? '<div class="mv-grid"><nav class="mv-left">' + left + '</nav>' : '<div class="mv-grid no-left">') +
-      '<div class="mv-mid"><div class="logic"></div></div><aside class="mv-right" id="explain"></aside></div>';
+      '<div class="mv-grid' + (left ? '' : ' no-left') + (EXPLAIN ? '' : ' no-right') + '">' +
+      (left ? '<nav class="mv-left">' + left + '</nav>' : '') +
+      '<div class="mv-mid"><div class="logic"></div></div>' +
+      (EXPLAIN ? '<aside class="mv-right" id="explain"></aside>' : '') + '</div>';
     explain = view.querySelector('#explain');
     view.querySelectorAll('.mv-left [data-fn]').forEach(function (b) {
       b.addEventListener('click', function () { state.fn = b.dataset.fn || null; render(); }); });
@@ -562,6 +602,7 @@ CODE_MAP_RENDER_TREE_JS = '''
   }
   // Правая колонка по умолчанию: что такое выбранное — функция (её действия) или файл/папка (сводка).
   function summary() {
+    if (!explain) { return; }
     var it = info(), file = state.type === 'file';
     if (file && state.fn && data.flows[state.fn]) {
       explainItem(data.flows[state.fn].meta.st, true);
@@ -581,6 +622,18 @@ CODE_MAP_RENDER_TREE_JS = '''
     wire(explain);
   }
   function explainItem(m, quiet) {
+    // Колонки расшифровки нет (дублировала описание) — клик ведёт туда, куда указывает элемент.
+    if (!explain) {
+      if (quiet) { return; }
+      if (m.dir !== undefined && data.dirs[m.dir]) { select('dir', m.dir); return; }
+      if (m.file && data.files[m.file] && !(state.type === 'file' && state.key === m.file)) { select('file', m.file); return; }
+      if (m.fn && data.flows[m.fn]) {
+        var f = data.flows[m.fn];
+        if (!(state.type === 'file' && state.key === f.file)) { state.type = 'file'; state.key = f.file; markTree(); }
+        state.fn = m.fn; render();
+      }
+      return;
+    }
     var actions = '';
     if (m.fn && data.flows[m.fn] && !(quiet && state.tab === 'flow')) {
       actions += '<button type="button" class="act" data-goto-fn="' + esc(m.fn) + '">' + ico('function') + 'Блок-схема функции</button>'; }
