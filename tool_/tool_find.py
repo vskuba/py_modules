@@ -12,7 +12,9 @@
 догоняют три доводки: снятие русских окончаний («вкладку» и «вкладки» — одно слово),
 синонимная таблица `tool_find_synonyms.txt` («зависшая» ↔ «не отвечает», «chrome» ↔
 `browser`) и строка докстринга «Ищут словами: …» — как задачу формулируют живыми
-словами; она индексируется под самым большим весом. Когда запрос покрыт слабо и
+словами; она индексируется под самым большим весом. Клавиша `ё` не условие поиска:
+в корпусе и в запросе она сворачивается в `е` — «отчёт» и «отчета» одно слово и без
+окончаний. Когда запрос покрыт слабо и
 доводки не помогли, вместо выдуманной выдачи печатается карта — namespace'ы и темы
 документации, по которым видно, куда идти дальше.
 
@@ -23,10 +25,16 @@
 Ищем по нескольким слоям: кроме самого `py_modules` — корни проекта (`--root DIR`
 повторяемо или `TOOL_FIND_ROOTS` через `os.pathsep`). Корень — каталог, чьи подкаталоги
 — namespace-ы (как сам `py_modules`: `ci_/` с файлами `ci_*.py`); опись каждого корня
-собирает тот же `tool_catalog`, отдельного сканера нет. Находки помечены меткой корня
+собирает тот же `tool_catalog`, отдельного сканера нет. Ни `--root`, ни переменной —
+корень берётся сам: `src/` git toplevel-а от текущего каталога, если в нём есть
+каталоги вида `dashboard_/`; обычный вызов из проекта видит свои инструменты без
+наводящих аргументов. Первой строкой печати — перечисление корней, которые реально
+прошли поиск (`Корни поиска: [cashier-service-ai/src], [py_modules]`): слепоту на
+проектный слой видно сразу. Находки помечены меткой корня
 (`[cashier-service-ai/src]`) и строкой запуска (`python -m <ns>.<module>`, а при
-`<root>/../bin/cai` — `bin/cai <module>`). Отсутствие или пустота корня — не ошибка:
-он пропускается одной строкой предупреждения.
+`<root>/../bin/cai` — `bin/cai <module>`). Отсутствие или пустота **заданного** корня —
+не ошибка: он пропускается одной строкой предупреждения; авто-поиск молчит, когда
+git или namespace-ов в нём нет.
 """
 import os
 import re
@@ -85,6 +93,8 @@ TOOL_FIND_STOP = frozenset((
     'хочу', 'нужно', 'надо', 'мне', 'сделать', 'получить', 'py', 'the', 'and',
 ))
 
+_ROOTS_SCAN: dict[str, list[dict]] = {}  # опись корня один раз за процесс — см. `_scan`
+
 
 def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
               roots=None, tests: bool = False) -> list[dict]:
@@ -96,12 +106,15 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
         root: корень py_modules; пусто — тот, где лежит этот файл.
         roots: дополнительные корни проекта (каталоги, чьи подкаталоги — namespace-ы);
             читаются и из `TOOL_FIND_ROOTS`, параметр их дополняет, а не заменяет.
+            Ни здесь, ни в переменной — авто-поиск: `src/` git toplevel-а от cwd,
+            если в нём есть каталоги вида `dashboard_/`.
         tests: держать ли в выдаче функции из `*_test.py` и `test_*`; по умолчанию нет —
             их вес вместо этого передаётся функциям проверяемого модуля.
 
     Returns:
-        list[dict]: записи описи (см. `tool_catalog`) с добавленными `score` и
-        `coverage`. Порядок — по убыванию веса. Пусто — не нашлось ничего.
+        list[dict]: записи описи (см. `tool_catalog`) с добавленными `score`,
+        `coverage` и `weight` = `score × coverage` — он и есть ключ порядка, его
+        печатает CLI. Пусто — не нашлось ничего.
         При нескольких корнях у записи появляется `root` (метка корня), а у функций
         чужого корня — `run` (строка запуска); при одном общем слое записей нет —
         выдача ровно как без этой возможности.
@@ -135,6 +148,7 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
         for record in base['records']:
             if record['where'] == TOOL_FIND_SELF:
                 continue
+            record = dict(record)  # опись корня кэшируется — правки только в копии
             if not base['default'] or len(bases) > 1:
                 record['root'] = base['tag']
                 if record['kind'] == 'func' and not base['default']:
@@ -191,6 +205,9 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
         record = dict(records[index])
         record['score'] = round(score[index], 2)
         record['coverage'] = round(coverage[index], 2)
+        # `weight` — тот самый ключ порядка; печатается то же число, по чему сортировка:
+        # «67% третьей после 64%» агент читает как сломанную выдачу.
+        record['weight'] = round(score[index] * coverage[index], 2)
         out.append(record)
 
     return out
@@ -249,6 +266,7 @@ def main() -> None:
         return
 
     query = ' '.join(ns.query)
+    print(_roots_line(_roots(ns.root)[0]))  # что реально ищем — слепоту видно сразу
     found = tool_find(query, limit=ns.limit, roots=ns.root, tests=ns.tests)
     best = max((f['coverage'] for f in found), default=0.0)
 
@@ -279,7 +297,7 @@ def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
 
     Returns:
         (bases, skipped): bases — `{base, tag, default, records}` в порядке
-        ранжирования; skipped — пути пропущенных проектных корней.
+        ранжирования; skipped — пути пропущенных **заданных** проектных корней.
     """
     default = Path(root) if root else TOOL_CATALOG_ROOT
     if isinstance(extra, (str, Path)):  # один корень строкой не должен разбиться посимвольно
@@ -291,7 +309,10 @@ def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
     bases: list[dict] = []
     skipped: list[str] = []
     seen: set[str] = set()
-    todo = [(item, True) for item in given] + [(default, False)]
+    # Заданные корни отключают авто-поиск: раз человек назвал корни — порядок его.
+    todo = [(item, True) for item in given]
+    todo += [(item, False) for item in ([] if given else _auto_roots())]
+    todo.append((default, False))
 
     for item, is_project in todo:
         base = Path(item).resolve()
@@ -299,7 +320,7 @@ def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
             continue
         seen.add(str(base))
 
-        records = tool_catalog(base) if base.is_dir() else []
+        records = _scan(base)
         if not records:
             if is_project:
                 skipped.append(str(base))
@@ -316,6 +337,55 @@ def _roots(extra=None, root=None) -> tuple[list[dict], list[str]]:
     bases.sort(key=lambda item: item['default'])
 
     return bases, skipped
+
+
+def _scan(base: Path) -> list[dict]:
+    """Опись корня один раз за процесс: заголовок и поиск зовут `_roots` вдвоём.
+
+    Кэш живёт до конца запуска — для CLI это секунды экономии без потери свежести
+    (файлы за один запуск не меняются). Выдача копирует записи, кэш не пачкается.
+    """
+    if not base.is_dir():
+        return []
+    if str(base) not in _ROOTS_SCAN:
+        _ROOTS_SCAN[str(base)] = tool_catalog(base)
+    return _ROOTS_SCAN[str(base)]
+
+
+def _auto_roots() -> list[Path]:
+    """Корень проекта сам, из cwd: `src/` git toplevel-а, полный namespace-ов.
+
+    Глобальная инструкция зовёт поиск из каталога проекта без `--root`; без этого
+    авто-корня проектные инструменты (`src/provider_/…`) остаются невидимыми, и
+    агент пишет своё поверх готового. Нет git, нет `src` или в нём нет `*_` — не
+    предупреждение, а молчание: cwd бывает любым каталогом.
+    """
+    top = _git_toplevel(Path.cwd())
+    if top is None:
+        return []
+    src = top / 'src'
+    return [src] if _has_namespaces(src) else []
+
+
+def _git_toplevel(start: Path) -> Path | None:
+    """Ближайший предок с `.git` — то же, что `git rev-parse --show-toplevel`."""
+    for base in (start, *start.parents):
+        if (base / '.git').exists():
+            return base
+    return None
+
+
+def _has_namespaces(base: Path) -> bool:
+    """`src` — корень инструментов, если под ним есть каталоги вида `dashboard_/`."""
+    if not base.is_dir():
+        return False
+    return any(p.is_dir() and len(p.name) > 1 and p.name.endswith('_')
+               for p in base.iterdir())
+
+
+def _roots_line(bases: list[dict]) -> str:
+    """Заголовок выдачи: какие корни реально прошли поиск, в порядке ранжирования."""
+    return 'Корни поиска: ' + ', '.join(f"[{base['tag']}]" for base in bases)
 
 
 def _tag(base: Path) -> str:
@@ -356,8 +426,12 @@ def _warn_roots(skipped: list[str]) -> None:
 
 
 def _tokens(text: str) -> list[str]:
-    """Слова строки: нижний регистр, без коротких и без слов-пустышек."""
-    return [word for word in TOOL_FIND_SPLIT.split(text.lower())
+    """Слова строки: нижний регистр, `ё`→`е`, без коротких и без слов-пустышек.
+
+    Клавиша `ё` — редкая, половина запросов приходит с `е`; в корпусе то же:
+    «отчёт» и «отчета» — одно слово, а не две разные основы.
+    """
+    return [word for word in TOOL_FIND_SPLIT.split(text.lower().replace('ё', 'е'))
             if len(word) >= 3 and word not in TOOL_FIND_STOP]
 
 
@@ -520,7 +594,9 @@ def _found_print(found: list[dict]) -> None:
 
         head += f"  [{item['root']}]" if 'root' in item else ''
 
-        print(f"  {head}  ({item['coverage']:.0%})")
+        # В скобках — `weight`, тот самый ключ порядка: «67% третьей после 64%»
+        # агент читает как сломанную сортировку, а это лишь разные множители.
+        print(f"  {head}  (вес {item['weight']:.1f})")
         if item.get('run'):
             print(f"      запуск: {item['run']}")
         if item['summary']:

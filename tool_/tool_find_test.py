@@ -5,6 +5,7 @@ namespace-ы) и `pym/` (поддельный общий слой). Настоя
 не сканируется, кроме контрактного вызова из CLI и нескольких замеров на живом
 репозитории: они держат те формулировки, из-за которых поиск правился.
 """
+import re
 import subprocess
 import sys
 import textwrap
@@ -30,6 +31,7 @@ def project(tmp_path):
             """Разовый запрос к базе."""
     ''')
     _write(base / 'bin/cai', '#!/bin/sh\n')
+    (base / '.git').mkdir()  # git toplevel: по нему авто-поиск находит `src` сам
     return base / 'src'
 
 
@@ -48,6 +50,12 @@ def layer(tmp_path):
 def _no_env_roots(monkeypatch):
     """Переменная окружения чужой машины не должна подмешивать свои корни в тесты."""
     monkeypatch.delenv(TOOL_FIND_ROOTS_ENV, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_cwd_project(tmp_path, monkeypatch):
+    """Авто-корень смотрит в cwd: тесты не подбирают git toplevel, откуда их запустили."""
+    monkeypatch.chdir(tmp_path)
 
 
 def _write(path, body):
@@ -287,3 +295,118 @@ def test_whisper_query_stays_honest_about_a_missing_tool():
 
     assert not hits or hits[0]['coverage'] < 0.9
     assert 'microphone_create_microphone' not in [h['name'] for h in hits[:3]]
+
+
+# ————— авто-корень, заголовок, вес в скобках, ё, служебные точки (ретро 1201) —————
+
+
+def test_auto_root_from_cwd_when_no_roots_given(layer, tmp_path, monkeypatch):
+    """Ни `--root`, ни переменной: поиск сам берёт `src` git toplevel-а от cwd."""
+    proj = tmp_path / 'auto'
+    _write(proj / 'src/dash_/dash_login.py', '''
+        def dash_login(env):
+            """Войти в дашборд и вернуть профиль с кукой сессии."""
+    ''')
+    (proj / '.git').mkdir()
+    monkeypatch.chdir(proj)
+
+    hits = tool_find('войти в дашборд', root=layer)
+    hit = next(h for h in hits if h['name'] == 'dash_login')
+    assert hit['root'] == 'auto/src'
+    assert hit['run'] == 'python -m dash_.dash_login'
+    assert hits[0] is hit  # свой корень виден без наводящих аргументов, а не где-нибудь
+
+
+def test_given_or_env_roots_switch_off_autodiscovery(project, layer, tmp_path, monkeypatch):
+    """Раз корни переданы — cwd своего проекта не подмешивается: порядок решает человек."""
+    proj = tmp_path / 'auto'
+    _write(proj / 'src/dash_/dash_login.py', '''
+        def dash_login(env):
+            """Войти в дашборд и вернуть профиль с кукой сессии."""
+    ''')
+    (proj / '.git').mkdir()
+    monkeypatch.chdir(proj)
+
+    hits = tool_find('войти в дашборд', root=layer, roots=[project])
+    assert not any(h['name'] == 'dash_login' for h in hits)
+
+    monkeypatch.setenv(TOOL_FIND_ROOTS_ENV, str(project))
+    hits = tool_find('войти в дашборд', root=layer)
+    assert not any(h['name'] == 'dash_login' for h in hits)
+
+
+def test_autodiscovery_quiet_without_git_or_namespaces(layer, tmp_path, monkeypatch, capsys):
+    """Каталог без git или без `src` с namespace-ами — молчание, не предупреждение."""
+    plain = tmp_path / 'plain'
+    (plain / '.git').mkdir(parents=True)
+    (plain / 'src' / 'tools').mkdir(parents=True)  # `src` есть, namespace-ов в нём нет
+    monkeypatch.chdir(plain)
+    assert all('root' not in h for h in tool_find('полезного', root=layer))
+
+    (tmp_path / 'nogit').mkdir()
+    monkeypatch.chdir(tmp_path / 'nogit')
+    hits = tool_find('полезного', root=layer)
+    assert hits and all('root' not in h for h in hits)  # один общий слой, выдача как раньше
+    assert 'Корни пропущены' not in capsys.readouterr().err
+
+
+def test_dot_dir_copies_are_not_indexed(layer):
+    """Копия модуля под `.claude/worktrees` в выдаче не дублирует оригинал.
+
+    Чужие выкладки той же библиотеки (рабочие деревья git) — не инструменты:
+    обход срезает любую папку с точки, дублей `claude_/…` из них не набирается.
+    """
+    _write(layer / 'ns_/.claude/worktrees/br_/ns_/ns_thing.py', '''
+        def ns_thing(x):
+            """Ровно ничего полезного."""
+    ''')
+
+    hits = tool_find('полезного', root=layer)
+    copies = [h for h in hits if h['name'] == 'ns_thing']
+    assert len(copies) == 1
+    assert not any('.claude' in h['where'] for h in hits)
+
+
+def test_cli_from_project_without_root_prints_roots_and_weights(project):
+    """Контракт ретро-лога: из проекта без `--root` виден свой `src`, корни — в заголовке.
+
+    Числа в скобках — `weight`, он же ключ порядка: обязан идти по убыванию, иначе
+    «67% третьей после 64%» читается как сломанная сортировка.
+    """
+    proc = subprocess.run(
+        [sys.executable, '-m', 'tool_.tool_find', 'какой репозиторий CI'],
+        cwd=project.parent, env={'PYTHONPATH': str(REPO)},
+        capture_output=True, text=True, timeout=120)
+
+    assert proc.returncode == 0, proc.stderr
+    head = proc.stdout.splitlines()[0]
+    assert head.startswith('Корни поиска:') and '[proj/src]' in head
+    assert 'ci_/cashier_ci_which.py' in proc.stdout
+    assert 'bin/cai ci_.cashier_ci_which' in proc.stdout
+    weights = [float(n) for n in re.findall(r'\(вес ([\d.]+)\)', proc.stdout)]
+    assert weights and weights == sorted(weights, reverse=True)
+
+
+def test_weight_orders_the_hits(layer, tmp_path):
+    """Порядок выдачи — по убыванию `weight`, того же числа, что печатает CLI."""
+    _write(layer / 'ns2_/ns2_echo.py', '''
+        def ns2_echo(x):
+            """Кивает вскользь.
+
+            Упомянут один раз полезного — веса поля не набегает.
+            """
+    ''')
+    hits = tool_find('полезного', root=layer)
+    assert hits and all('weight' in h for h in hits)
+    assert [h['weight'] for h in hits] == sorted((h['weight'] for h in hits), reverse=True)
+
+
+def test_yo_folds_to_ye_in_query_and_inventory(layer):
+    """`отчета` находит `отчёт`: клавиша `ё` не условие поиска — ни в корпусе, ни в запросе."""
+    _write(layer / 'ns2_/ns2_report.py', '''
+        def ns2_report(x):
+            """Снимок отчёта по данным."""
+    ''')
+    hits = tool_find('снимок отчета', root=layer)
+    hit = next(h for h in hits if h['name'] == 'ns2_report')
+    assert hit['coverage'] == 1.0
