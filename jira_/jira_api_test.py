@@ -256,3 +256,264 @@ def test_issue_qa_skips_token_owner_in_changelog(monkeypatch):
 
     assert jira_api.jira_api_issue_qa('CAS-2210', env=ENV) == {'accountId': 'qa-1',
                                                                  'displayName': 'QA Person'}
+
+
+# ── ветки задачи: панель «Development» ──────────────────────────────────────────────
+
+APP_TYPE = 'oAuth-com.github.integration.production'  # так «GitHub» выглядит в summary изнутри
+SUMMARY = {'summary': {  # форма живого ответа Jira Cloud (2026-12-02)
+    'issueId': '10101',
+    'pullrequest': {'byInstanceType': {APP_TYPE: {'name': 'GitHub', 'type': 'pullrequest'}}},
+    'branch': {'byInstanceType': {APP_TYPE: {'name': 'GitHub', 'type': 'branch'}}}}}
+
+
+def _pr(repo, source, target, status, url=''):
+    return {'repositoryName': repo, 'url': url, 'source': {'branch': source},
+            'destination': {'branch': target}, 'status': status}
+
+
+def _dev_api(prs=(), branches=(), summary=SUMMARY):
+    """Подмена `jira_api_request`: id задачи, summary — `summary`, detail по dataType:
+    PR'ы — как даны, ветки — пары `(repo, name)` (со своим `repository.name`, как в API)."""
+    calls = []
+
+    def request(method, path, body=None, params=None, env=None, **kw):
+        params = dict(params or {})
+        calls.append((method, path, params))
+        if path.startswith('rest/api/3/issue/'):
+            return {'id': '10101'}
+        if path.endswith('/issue/summary'):
+            return summary
+        if params.get('dataType') == 'pullrequest':
+            return {'detail': [{'pullRequests': list(prs)}] if prs else []}
+        return {'detail': [{'branches': [{'name': n, 'repository': {'name': repo}}
+                                        for repo, n in branches]}]}
+
+    return request, calls
+
+
+def _cas_2097_api():
+    """CAS-2097: в каждом cashier-репо ветки `CAS-2097` и `tempStagingS-2097` (эта — в staging)."""
+    repos = ['BlackrockM/cashier-checkout', 'BlackrockM/cashier-payment']
+    prs = [p for repo in repos for p in (
+        _pr(repo, 'CAS-2097', 'dev', 'MERGED'), _pr(repo, 'CAS-2097', 'master', 'MERGED'),
+        _pr(repo, 'tempStagingS-2097', 'staging', 'MERGED'))]
+    branches = [b for repo in repos for b in ((repo, 'CAS-2097'), (repo, 'tempStagingS-2097'))]
+    return _dev_api(prs=prs, branches=branches)
+
+
+# TIER3-1632, сверено живьём 2026-12-02.
+TIER_1632_PRS = [
+    _pr('BlackrockM/payment-gateway', 'feature/TIER-1632-rapyd-wallets', 'dev', 'MERGED'),
+    _pr('BlackrockM/payment-gateway', 'feature/TIER-1632-rapyd-wallets', 'staging', 'MERGED'),
+    _pr('BlackrockM/payment-gateway', 'feature/TIER-1632-rapyd-wallets', 'master', 'MERGED'),
+    # cashier-service-apm: в dev/staging ушло служебными ветками (прямые PR — DECLINED),
+    # в master — прямо из ветки задачи
+    _pr('BlackrockM/cashier-service-apm', 'feature/TIER-1632-rapyd-wallets', 'master', 'MERGED'),
+    _pr('BlackrockM/cashier-service-apm', 'feature/TIER-1632-rapyd-wallets-dev', 'dev', 'DECLINED'),
+    _pr('BlackrockM/cashier-service-apm', 'feature/TIER-1632-rapyd-wallets-staging', 'staging',
+        'DECLINED'),
+    _pr('BlackrockM/ng-service-wallet', 'TL-22538', 'dev', 'MERGED'),
+    _pr('BlackrockM/ng-service-wallet', 'TL-22538', 'master', 'MERGED'),  # репо другой команды
+]
+
+
+def test_issue_branches_folds_service_branches_into_task_branch(monkeypatch):
+    """TIER3-1632: строка на пару (репо, ветка); `feature/X-dev`/`-staging` — та же feature/X;
+    репо другой команды виден; ключ прогнан через алиасы."""
+    request, calls = _dev_api(prs=TIER_1632_PRS)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    rows = jira_api.jira_api_issue_branches('TIER-1632', env=ENV)
+
+    assert calls[0] == ('GET', 'rest/api/3/issue/TIER3-1632', {'fields': 'summary'})
+    assert [(r['repo'], r['branch'], r['targets']) for r in rows] == [
+        ('BlackrockM/cashier-service-apm', 'feature/TIER-1632-rapyd-wallets',
+         {'dev': 'DECLINED', 'staging': 'DECLINED', 'master': 'MERGED'}),
+        ('BlackrockM/ng-service-wallet', 'TL-22538', {'dev': 'MERGED', 'master': 'MERGED'}),
+        ('BlackrockM/payment-gateway', 'feature/TIER-1632-rapyd-wallets',
+         {'dev': 'MERGED', 'staging': 'MERGED', 'master': 'MERGED'})]
+
+
+def test_issue_branches_asks_detail_with_application_type_from_summary(monkeypatch):
+    """applicationType берут из summary, не по имени: «GitHub» здесь —
+    `oAuth-com.github.integration.production`; detail спрашивают и для PR'ов, и для веток."""
+    request, calls = _dev_api(prs=TIER_1632_PRS)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    jira_api.jira_api_issue_branches('TIER3-1632', env=ENV)
+
+    details = [params for _, path, params in calls if path.endswith('/issue/detail')]
+    assert {d['applicationType'] for d in details} == {APP_TYPE}
+    assert sorted(d['dataType'] for d in details) == ['branch', 'pullrequest']
+    assert all(d['issueId'] == '10101' for d in details)
+
+
+def test_issue_branches_empty_when_summary_has_no_integrations(monkeypatch):
+    request, calls = _dev_api(summary={'response': {'pullrequest': {'byInstanceType': {}}}})
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    assert jira_api.jira_api_issue_branches('AB-1', env=ENV) == []
+    assert [1 for _, path, _ in calls if path.endswith('/issue/detail')] == []
+
+
+def test_issue_branches_queries_branch_data_with_pullrequest_type_when_no_branch_section(
+        monkeypatch):
+    """Секции `branch` в summary нет — ветки всё равно спрашивают тем же типом, иначе
+    ветки панели до нас не дошли бы."""
+    summary = {'response': {'pullrequest': {'byInstanceType': {APP_TYPE: {'name': 'GitHub'}}}}}
+    request, calls = _dev_api(summary=summary, branches=[('BlackrockM/cashier-x', 'feature/y')])
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    rows = jira_api.jira_api_issue_branches('AB-1', env=ENV)
+
+    branch_calls = [params for _, path, params in calls
+                    if path.endswith('/issue/detail') and params.get('dataType') == 'branch']
+    assert [b['applicationType'] for b in branch_calls] == [APP_TYPE]
+    assert [(r['repo'], r['branch'], r['targets']) for r in rows] == \
+           [('BlackrockM/cashier-x', 'feature/y', {})]
+
+
+def test_issue_branches_raises_when_issue_id_missing(monkeypatch):
+    def request(method, path, body=None, params=None, env=None, **kw):
+        return None if path.startswith('rest/api/3/issue/') else SUMMARY
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    with pytest.raises(RuntimeError):
+        jira_api.jira_api_issue_branches('AB-1', env=ENV)
+
+
+def test_issue_branches_keeps_best_status_and_lists_live_prs(monkeypatch):
+    """В цель — лучший статус (MERGED > OPEN > DECLINED); живые PR'ы — все как есть
+    в `open_prs`, даже когда цель уже закрыта другим PR."""
+    prs = [_pr('R/a', 'b', 'dev', 'DECLINED'),
+           _pr('R/a', 'b', 'dev', 'OPEN', 'https://git/pr/1'),
+           _pr('R/a', 'b', 'staging', 'MERGED'),
+           _pr('R/a', 'b', 'master', 'MERGED'),
+           _pr('R/a', 'b', 'master', 'OPEN', 'https://git/pr/2')]
+    request, _ = _dev_api(prs=prs)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    rows = jira_api.jira_api_issue_branches('AB-1', env=ENV)
+
+    assert rows[0]['targets'] == {'dev': 'OPEN', 'staging': 'MERGED', 'master': 'MERGED'}
+    assert [(p['url'], p['target']) for p in rows[0]['open_prs']] == \
+           [('https://git/pr/1', 'dev'), ('https://git/pr/2', 'master')]
+
+
+def test_issue_branches_adds_branch_rows_without_prs(monkeypatch):
+    """Данные `branch` добавляют строки без PR'ов — с пустыми `targets`, ветка видна."""
+    request, _ = _dev_api(prs=TIER_1632_PRS[:3],
+                          branches=[('BlackrockM/cashier-service-apm', 'CAS-2097')])
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    rows = jira_api.jira_api_issue_branches('TIER3-1632', env=ENV)
+
+    assert [(r['repo'], r['branch'], r['targets']) for r in rows] == [
+        ('BlackrockM/cashier-service-apm', 'CAS-2097', {}),
+        ('BlackrockM/payment-gateway', 'feature/TIER-1632-rapyd-wallets',
+         {'dev': 'MERGED', 'staging': 'MERGED', 'master': 'MERGED'})]
+
+
+def test_issue_branches_cas2097_task_and_temp_staging_branches(monkeypatch):
+    """CAS-2097: в каждом репо две ветки — задача и авто-tempStaging (→ staging);
+    не выпущенным считается только tempStaging."""
+    request, _ = _cas_2097_api()
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    rows = jira_api.jira_api_issue_branches('CAS-2097', env=ENV)
+
+    assert [(r['repo'], r['branch'], r['targets']) for r in rows] == [
+        ('BlackrockM/cashier-checkout', 'CAS-2097', {'dev': 'MERGED', 'master': 'MERGED'}),
+        ('BlackrockM/cashier-checkout', 'tempStagingS-2097', {'staging': 'MERGED'}),
+        ('BlackrockM/cashier-payment', 'CAS-2097', {'dev': 'MERGED', 'master': 'MERGED'}),
+        ('BlackrockM/cashier-payment', 'tempStagingS-2097', {'staging': 'MERGED'})]
+    assert [(g['repo'], g['branch']) for g in jira_api.jira_api_release_gaps(rows)] == [
+        ('BlackrockM/cashier-checkout', 'tempStagingS-2097'),
+        ('BlackrockM/cashier-payment', 'tempStagingS-2097')]
+
+
+def test_release_gaps_keeps_only_unreleased_rows():
+    row = lambda branch, **targets: {'repo': 'R/a', 'branch': branch,
+                                     'targets': targets, 'open_prs': []}
+    rows = [row('released', dev='MERGED', staging='MERGED', master='MERGED'),
+            row('in-dev-only', dev='MERGED'),
+            row('in-staging-open-master', staging='MERGED', master='OPEN'),
+            row('declined-everywhere', dev='DECLINED', master='MERGED'),
+            row('branch-only'),
+            {'repo': 'R/a', 'branch': 'prod-pending',
+             'targets': {'staging': 'MERGED', 'prod': 'OPEN'}, 'open_prs': []}]
+
+    assert [r['branch'] for r in jira_api.jira_api_release_gaps(rows)] == \
+           ['in-dev-only', 'in-staging-open-master', 'prod-pending']
+    assert [r['branch'] for r in jira_api.jira_api_release_gaps(rows, base='prod',
+                                                                from_=('staging',))] == \
+           ['released', 'in-staging-open-master', 'prod-pending']
+
+
+def test_branches_table_marks_foreign_repos_keeping_them_visible(monkeypatch):
+    request, _ = _dev_api(prs=TIER_1632_PRS)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    rows = jira_api.jira_api_issue_branches('TIER3-1632', env=ENV)
+
+    lines = jira_api.jira_api_branches_table(rows, owner='BlackrockM',
+                                            prefix='cashier-').splitlines()
+
+    assert lines[0].split() == ['repo', 'branch', 'dev', 'staging', 'master']
+    assert lines[1].split() == ['cashier-service-apm', 'feature/TIER-1632-rapyd-wallets',
+                                'DECLINED', 'DECLINED', 'MERGED']
+    assert lines[2].split() == ['ng-service-wallet*', 'TL-22538', 'MERGED', '—', 'MERGED']
+    assert lines[3].split() == ['payment-gateway*', 'feature/TIER-1632-rapyd-wallets',
+                                'MERGED', 'MERGED', 'MERGED']
+    assert lines[5].startswith('* —')
+
+
+def test_branches_table_owner_match_marks_nothing(monkeypatch):
+    request, _ = _dev_api(prs=TIER_1632_PRS)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    rows = jira_api.jira_api_issue_branches('TIER3-1632', env=ENV)
+
+    table = jira_api.jira_api_branches_table(rows, owner='BlackrockM')
+
+    assert '*' not in table
+    assert 'cashier-service-apm ' in table
+
+
+def test_branches_table_puts_extra_targets_after_the_bases():
+    rows = [{'repo': 'BlackrockM/cashier-x', 'branch': 'feature/y',
+             'targets': {'prod': 'OPEN', 'master': 'MERGED', 'dev': 'MERGED'}, 'open_prs': []}]
+
+    lines = jira_api.jira_api_branches_table(rows).splitlines()
+
+    assert lines[0].split() == ['repo', 'branch', 'dev', 'staging', 'master', 'prod']
+    assert lines[1].split() == ['cashier-x', 'feature/y', 'MERGED', '—', 'MERGED', 'OPEN']
+
+
+def test_branches_table_without_rows_says_nothing_found():
+    assert jira_api.jira_api_branches_table([]) == 'нет связанных веток и PR'
+
+
+def test_cli_branches_prints_table_by_repos(monkeypatch, capsys):
+    request, _ = _cas_2097_api()
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_env', lambda root='.': ENV)
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'branches', 'CAS-2097',
+                                      '--owner', 'BlackrockM', '--prefix', 'cashier-'])
+
+    jira_api._jira_main()
+
+    out = capsys.readouterr().out
+    assert 'cashier-checkout' in out and 'tempStagingS-2097' in out and '*' not in out
+
+
+def test_cli_branches_gaps_lists_only_unreleased(monkeypatch, capsys):
+    request, _ = _cas_2097_api()
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_env', lambda root='.': ENV)
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'branches', 'CAS-2097', '--gaps'])
+
+    jira_api._jira_main()
+
+    out = capsys.readouterr().out
+    assert out.count('tempStagingS-2097') == 2
+    assert 'CAS-2097' not in out
