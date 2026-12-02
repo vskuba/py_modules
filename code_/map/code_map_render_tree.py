@@ -276,11 +276,22 @@ CODE_MAP_RENDER_TREE_CSS = '''
 #main-view { border-color:var(--accent); min-height:240px; }
 #main-view h2, #explain h2 { font-size:17px; } #main-view h2 { font-family:ui-monospace, monospace; word-break:break-all; }
 #main-view .logic:empty { display:none; }
-.chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
-.chip { all:unset; cursor:pointer; display:inline-flex; align-items:center; gap:5px; padding:4px 10px; font-size:12.5px;
-  border:1px solid var(--line); border-radius:999px; color:var(--fg); }
-.chip:hover, .chip:focus-visible { background:var(--hover); outline:none; } .chip.on { background:var(--sel); border-color:var(--accent); }
-.chip .ico { width:13px; height:13px; }
+.mv-grid { display:grid; grid-template-columns:minmax(180px, 230px) minmax(0, 1fr) minmax(220px, 300px); gap:14px;
+  margin-top:12px; align-items:start; }
+.mv-left, .mv-right { border:1px solid var(--line); border-radius:6px; padding:10px; min-width:0; }
+.mv-left { max-height:70vh; overflow:auto; } .mv-right { position:sticky; top:12px; max-height:80vh; overflow:auto; }
+.mv-left ul, .mv-right ul { list-style:none; margin:0; padding:0; display:grid; gap:2px; }
+.mv-right ul { margin:6px 0 10px; gap:4px; } .mv-right li { overflow-wrap:anywhere; font-size:13px; }
+.mv-left h3, .mv-right h3 { margin:0 0 6px; font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+.mv-right h3 + .ex-head { margin-top:2px; }
+.pick { all:unset; box-sizing:border-box; cursor:pointer; display:flex; align-items:flex-start; gap:6px; width:100%;
+  padding:4px 6px; border-radius:4px; font-size:13px; overflow-wrap:anywhere; }
+.pick:hover, .pick:focus-visible { background:var(--hover); outline:none; } .pick.on { background:var(--sel); }
+.pick.in { padding-left:20px; } .pick small { color:var(--muted); }
+.pick .ico { margin-top:2px; } .mv-left .grp { display:flex; gap:6px; align-items:center; padding:6px 6px 2px; font-weight:600; font-size:13px; }
+.mv-left .idle { padding:6px; font-size:12px; color:var(--muted); }
+.mv-mid { min-width:0; } .mv-mid .logic { margin-top:0; }
+@media (max-width: 1100px) { .mv-grid { grid-template-columns:1fr; } .mv-right { position:static; } }
 .clickable { cursor:pointer; } g.clickable:hover > rect, g.clickable:hover > polygon, g.clickable:hover > path { filter:brightness(.94); }
 .picked { filter:drop-shadow(0 0 3px var(--accent)) drop-shadow(0 0 1px var(--accent)); }
 text.clickable:hover { text-decoration:underline; }
@@ -346,7 +357,7 @@ CODE_MAP_RENDER_TREE_JS = '''
   var el = document.getElementById('code-map-data');
   if (!el) { return; }
   var data = JSON.parse(el.textContent), view = document.getElementById('main-view');
-  var explain = document.getElementById('explain'), seq = 0;
+  var explain = null, seq = 0;
   var state = {type: 'dir', key: '', tab: 'content', fn: null, sc: null};
   var KIND = {external: 'чужая система', ext: 'чужая система', db: 'хранилище', queue: 'очередь', 'throw': 'исключение',
     drop: 'проверка выброшена', table: 'таблица', read: 'чтение данных', write: 'запись данных', key: 'ключ',
@@ -356,9 +367,9 @@ CODE_MAP_RENDER_TREE_JS = '''
     table: 'table', read: 'read', write: 'write', key: 'key', fn: 'function', entry: 'entry', other: 'function',
     'function': 'function', 'class': 'class', file: 'file', dir: 'folder', cond: 'drop'};
   var TAB = {
-    content: 'Что делает выбранное: у файла — каждая функция полосой шагов, у папки — файлы, вызовы и выходы наружу.',
-    flow: 'Блок-схема функции: шаги по порядку, условия — ромбы с ветками «да» и «нет». Функцию выберите ниже.',
-    sequence: 'Последовательность: как сценарий, проходящий через выбранное, обменивается сообщениями. Сценарий — ниже.',
+    content: 'Слева — функции файла (или файлы папки), в центре — логика выбранного, справа — расшифровка элемента.',
+    flow: 'Блок-схема функции: шаги по порядку, условия — ромбы с ветками «да» и «нет». Функция — в списке слева.',
+    sequence: 'Как сценарий, проходящий через выбранное, обменивается сообщениями. Сценарий — в списке слева.',
     classes: 'Классы выбранного: методы (+ публичный, − закрытый) и кто кого зовёт.',
     calls: 'Граф вызовов: функции выбранного по файлам и кто кого вызывает.'};
   var LEVEL = {crit: 'дефект', warn: 'риск', minor: 'мелочь'};
@@ -417,92 +428,129 @@ CODE_MAP_RENDER_TREE_JS = '''
     view.querySelectorAll('.picked').forEach(function (n) { n.classList.remove('picked'); });
     node.classList.add('picked');
   }
-  function chips(ids, current, label, attr) {
-    return '<div class="chips" role="group">' + ids.map(function (id) {
-      return '<button type="button" class="chip' + (String(id) === String(current) ? ' on' : '') + '" ' + attr +
-        '="' + esc(id) + '">' + label(id) + '</button>'; }).join('') + '</div>';
+  // Левая колонка: что можно выбрать внутри выбранного — функции файла, файлы папки, сценарии.
+  function leftList(it) {
+    if (state.tab === 'sequence') {
+      if (state.sc === null || it.scenarios.indexOf(state.sc) < 0) { state.sc = it.scenarios.length ? it.scenarios[0] : null; }
+      return '<h3>Сценарии</h3>' + list(it.scenarios, function (i) {
+        return '<li><button type="button" class="pick' + (i === state.sc ? ' on' : '') + '" data-sc="' + i + '">' +
+          ico('entry') + '<span>' + esc(data.seqs[i].label) + '</span></button></li>'; });
+    }
+    if (state.type === 'dir') {
+      return '<h3>Файлы</h3>' + list(it.files, function (f) {
+        return '<li><button type="button" class="pick" data-open="' + esc(f.path) + '">' + ico('file') + '<span>' +
+          esc(f.path.split('/').pop()) + (f.acts ? ' <small>' + f.acts + '</small>' : '') + '</span></button></li>'; });
+    }
+    var fns = it.fns, rows = [], cls = null;
+    if (state.tab !== 'flow') {
+      rows.push('<li><button type="button" class="pick' + (!state.fn ? ' on' : '') + '" data-fn="">' + ico('file') +
+        '<span>все функции</span></button></li>');
+    }
+    fns.forEach(function (id) {
+      var f = data.flows[id];
+      if (f.cls && f.cls !== cls) { cls = f.cls; rows.push('<li class="grp">' + ico('class') + '<span>' + esc(cls) + '</span></li>'); }
+      rows.push('<li><button type="button" class="pick' + (id === state.fn ? ' on' : '') + (f.cls ? ' in' : '') +
+        '" data-fn="' + esc(id) + '">' + ico(f.entry ? 'entry' : 'function') + '<span>' + esc(f.name) + '()</span></button></li>');
+    });
+    var idle = it.funcs.filter(function (f) { return !fns.some(function (id) { return data.flows[id].line === f.line; }); });
+    if (idle.length) { rows.push('<li class="idle">без действий: ' + esc(idle.map(function (f) { return f.name + '()'; }).join(', ')) + '</li>'); }
+    return '<h3>' + (cls ? 'Класс и функции' : 'Функции') + '</h3><ul>' + rows.join('') + '</ul>';
   }
-  function current() {
-    var it = info(), tab = state.tab;
-    if (tab === 'flow') {
-      var fns = it.fns.slice();
-      if (state.fn && data.flows[state.fn] && fns.indexOf(state.fn) < 0) { fns.unshift(state.fn); }
-      if (!state.fn || fns.indexOf(state.fn) < 0) { state.fn = fns[0] || null; }
-      return {item: state.fn ? data.flows[state.fn] : null, empty: 'у выбранного нет функций с шагами',
-        chips: fns.length ? chips(fns, state.fn, function (id) {
-          var f = data.flows[id]; return ico(f.entry ? 'entry' : 'function') + esc(f.label); }, 'data-fn') : ''};
-    }
+  // Средняя колонка: схема по вкладке и выбранному в левом списке.
+  function middle(it) {
+    var tab = state.tab;
     if (tab === 'sequence') {
-      var scs = it.scenarios.slice();
-      if (state.sc === null || scs.indexOf(state.sc) < 0) { state.sc = scs.length ? scs[0] : null; }
-      return {item: state.sc === null ? null : data.seqs[state.sc], empty: 'через выбранное не проходит ни один сценарий',
-        chips: scs.length ? chips(scs, state.sc, function (i) { return ico('entry') + esc(data.seqs[i].label); }, 'data-sc') : ''};
+      return {item: state.sc === null ? null : data.seqs[state.sc], empty: 'через выбранное не проходит ни один сценарий'};
     }
-    return {item: it.views[tab], empty: tab === 'calls' ? 'вызовов между функциями нет' : 'схемы этого вида нет', chips: ''};
+    if (state.type === 'file' && tab === 'flow') {
+      if (!state.fn || it.fns.indexOf(state.fn) < 0) { state.fn = it.fns[0] || null; }
+      return {item: state.fn ? data.flows[state.fn] : null, empty: 'в файле нет функций с шагами'};
+    }
+    if (state.type === 'file' && tab === 'content' && state.fn && data.flows[state.fn]) {
+      return {item: data.flows[state.fn].lane, empty: 'у функции нет шагов'};
+    }
+    if (tab === 'flow') { return {item: null, empty: 'блок-схема строится для функции: выберите файл, затем функцию'}; }
+    return {item: it.views[tab], empty: tab === 'calls' ? 'вызовов между функциями нет' : 'схемы этого вида нет'};
   }
   function render() {
     var it = info();
     if (!it) { return; }
-    var c = current(), name = state.key || (data.rootName || 'весь код');
+    if (state.type === 'file' && state.fn && it.fns.indexOf(state.fn) < 0) { state.fn = null; }
+    var name = state.key || (data.rootName || 'весь код'), mid = middle(it);
     view.innerHTML = '<h2>' + ico(state.type === 'dir' ? 'folder-open' : 'file') + esc(name + (state.type === 'dir' ? '/' : '')) +
-      '</h2><p class="sub">' + TAB[state.tab] + '</p>' + c.chips + '<div class="logic"></div>';
-    view.querySelectorAll('[data-fn]').forEach(function (b) {
-      b.addEventListener('click', function () { state.fn = b.dataset.fn; render(); }); });
-    view.querySelectorAll('[data-sc]').forEach(function (b) {
+      '</h2><p class="sub">' + TAB[state.tab] + '</p><div class="mv-grid"><nav class="mv-left">' + leftList(it) +
+      '</nav><div class="mv-mid"><div class="logic"></div></div><aside class="mv-right" id="explain"></aside></div>';
+    explain = view.querySelector('#explain');
+    view.querySelectorAll('.mv-left [data-fn]').forEach(function (b) {
+      b.addEventListener('click', function () { state.fn = b.dataset.fn || null; render(); }); });
+    view.querySelectorAll('.mv-left [data-sc]').forEach(function (b) {
       b.addEventListener('click', function () { state.sc = Number(b.dataset.sc); render(); }); });
+    wire(view.querySelector('.mv-left'));
     var box = view.querySelector('.logic');
-    if (c.item && c.item.text) { draw(box, c.item); } else { box.innerHTML = '<p class="sub">' + esc(c.empty) + '</p>'; }
+    if (mid.item && mid.item.text) { draw(box, mid.item); } else { box.innerHTML = '<p class="sub">' + esc(mid.empty) + '</p>'; }
     summary();
   }
   function finding(f, path) {
     return '<li><span class="pill ' + f.level + '">' + LEVEL[f.level] + '</span> ' + esc(f.text) + ' ' +
       (path ? '' : ico('file') + esc(f.file)) + link(path || f.file, f.line) + '</li>';
   }
+  // Правая колонка по умолчанию: что такое выбранное — функция (её действия) или файл/папка (сводка).
   function summary() {
     var it = info(), file = state.type === 'file';
-    explain.innerHTML = '<h2>Расшифровка</h2><p class="sub">Нажмите на элемент схемы — здесь появится, что это и где ' +
-      'оно в коде. Пока — сводка по выбранному.</p><div class="grid">' +
-      '<div><h3>Сценарии</h3>' + list(it.scenarios, function (i) {
-        return '<li>' + ico('entry') + '<a class="ln" href="#" data-goto-sc="' + i + '">' + esc(data.scenarios[i]) + '</a></li>'; }) + '</div>' +
-      (file ? '<div><h3>Функции</h3>' + list(it.funcs, function (f) {
-        return '<li>' + (f.cls ? ico('class') + esc(f.cls) + ' · ' : '') + ico(f.entry ? 'entry' : 'function') +
-          esc(f.name) + '() ' + link(state.key, f.line) + '</li>'; }) + '</div>'
-        : '<div><h3>Файлы</h3>' + list(it.files, function (f) {
-        return '<li>' + ico('file') + '<a class="ln" href="#" data-open="' + esc(f.path) + '">' + esc(f.path) + '</a>' +
-          (f.acts ? ' <span class="sub">' + f.acts + '</span>' : '') + '</li>'; }) + '</div>') +
-      '<div><h3>Находки</h3>' + list(it.findings, function (f) { return finding(f, file ? state.key : ''); }) + '</div></div>';
+    if (file && state.fn && data.flows[state.fn]) {
+      explainItem(data.flows[state.fn].meta.st, true);
+      return;
+    }
+    if (state.tab === 'sequence' && state.sc !== null && data.seqs[state.sc]) {
+      var sq = data.seqs[state.sc];
+      explain.innerHTML = '<h3>Расшифровка</h3><div class="ex-head">' + ico('entry') + '<b>' + esc(sq.label) + '</b></div>' +
+        '<p class="where">' + ico('file') + esc(sq.file) + link(sq.file, sq.line) + '</p><p class="sub">Нажмите на подпись ' +
+        'стрелки — здесь появится, что это за шаг и где он в коде.</p>';
+      return;
+    }
+    explain.innerHTML = '<h3>Расшифровка</h3><p class="sub">Нажмите на элемент схемы — здесь появится, что это и где оно ' +
+      'в коде.</p><h3>Сценарии</h3>' + list(it.scenarios, function (i) {
+        return '<li>' + ico('entry') + '<a class="ln" href="#" data-goto-sc="' + i + '">' + esc(data.scenarios[i]) + '</a></li>'; }) +
+      '<h3>Находки</h3>' + list(it.findings, function (f) { return finding(f, file ? state.key : ''); });
     wire(explain);
   }
-  function explainItem(m) {
+  function explainItem(m, quiet) {
     var actions = '';
-    if (m.fn && data.flows[m.fn]) { actions += '<button type="button" class="act" data-goto-fn="' + esc(m.fn) + '">' + ico('function') + 'Блок-схема функции</button>'; }
+    if (m.fn && data.flows[m.fn] && !(quiet && state.tab === 'flow')) {
+      actions += '<button type="button" class="act" data-goto-fn="' + esc(m.fn) + '">' + ico('function') + 'Блок-схема функции</button>'; }
     if (m.file && data.files[m.file] && !(state.type === 'file' && state.key === m.file)) {
       actions += '<button type="button" class="act" data-open="' + esc(m.file) + '">' + ico('file') + 'Открыть файл</button>'; }
-    explain.innerHTML = '<h2>Расшифровка</h2><div class="ex-head">' + ico(ICON[m.k] || 'function') + '<b>' + esc(m.t) +
-      '</b><span class="kind">' + esc(KIND[m.k] || m.k) + '</span></div>' +
+    explain.innerHTML = '<h3>Расшифровка</h3><div class="ex-head">' + ico(ICON[m.k] || 'function') + '<b>' + esc(m.t) +
+      '</b></div><span class="kind">' + esc(KIND[m.k] || m.k) + '</span>' +
       (m.f ? '<p class="where">' + ico('file') + esc(m.f) + link(m.f, m.l) + '</p>' : '') +
       list(m.d || [], function (row) { return '<li>' + esc(row) + '</li>'; }) +
       (actions ? '<div class="acts-row">' + actions + '</div>' : '') +
-      '<p class="sub"><a class="ln" href="#" data-summary>← сводка по выбранному</a></p>';
+      (quiet ? '' : '<p class="sub"><a class="ln" href="#" data-summary>← к выбранному</a></p>');
     wire(explain);
   }
   function wire(root) {
     root.querySelectorAll('[data-open]').forEach(function (a) {
       a.addEventListener('click', function (e) { e.preventDefault(); select('file', a.dataset.open); }); });
     root.querySelectorAll('[data-goto-fn]').forEach(function (a) {
-      a.addEventListener('click', function () { state.fn = a.dataset.gotoFn; tab('flow'); }); });
+      a.addEventListener('click', function () {
+        var f = data.flows[a.dataset.gotoFn];
+        if (f && !(state.type === 'file' && state.key === f.file)) { state.type = 'file'; state.key = f.file; markTree(); }
+        state.fn = a.dataset.gotoFn; tab('flow'); }); });
     root.querySelectorAll('[data-goto-sc]').forEach(function (a) {
       a.addEventListener('click', function (e) { e.preventDefault(); state.sc = Number(a.dataset.gotoSc); tab('sequence'); }); });
     root.querySelectorAll('[data-summary]').forEach(function (a) {
       a.addEventListener('click', function (e) { e.preventDefault(); summary(); }); });
   }
+  function markTree() {
+    document.querySelectorAll('.tree .sel').forEach(function (n) { n.classList.remove('sel'); });
+    var button = document.querySelector(state.type === 'dir' ? '.tree [data-dir-path="' + state.key.replace(/"/g, '') + '"]'
+      : '.tree .file[data-file="' + state.key.replace(/"/g, '') + '"]');
+    if (button) { button.classList.add('sel'); }
+  }
   function select(type, key) {
     if (!(type === 'dir' ? data.dirs[key] : data.files[key])) { return; }
-    state.type = type; state.key = key; state.sc = null;
-    document.querySelectorAll('.tree .sel').forEach(function (n) { n.classList.remove('sel'); });
-    var button = document.querySelector(type === 'dir' ? '.tree [data-dir-path="' + key.replace(/"/g, '') + '"]'
-      : '.tree .file[data-file="' + key.replace(/"/g, '') + '"]');
-    if (button) { button.classList.add('sel'); }
+    state.type = type; state.key = key; state.sc = null; state.fn = null;
+    markTree();
     render();
     view.scrollIntoView({behavior: 'smooth', block: 'start'});
   }
@@ -529,7 +577,7 @@ CODE_MAP_RENDER_TREE_JS = '''
       var hit = Object.keys(data.flows).filter(function (id) { return data.flows[id].file === member.dataset.file; })
         .filter(function (id) { return (f.funcs.filter(function (x) { return x.line === line; })[0] || {}).name === id.split('::').pop(); })[0];
       select('file', member.dataset.file);
-      if (hit) { state.fn = hit; tab('flow'); }
+      if (hit) { state.fn = hit; render(); }
       return;
     }
     var file = e.target.closest('[data-file]');

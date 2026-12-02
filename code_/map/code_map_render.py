@@ -146,7 +146,7 @@ def code_map_render_flow(scenario: dict, findings: list, shared: dict, root: str
     return '\n'.join(lines) + '\n'
 
 
-def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = None) -> str:
+def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = None, only: str = '') -> str:
     """Логика одного файла: каждая функция — полоса своих шагов по порядку исполнения.
 
     Полоса: что читает → кого зовёт → куда ходит → что пишет → что бросает. Перекрёстных стрелок
@@ -157,12 +157,14 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
     Args:
         path: файл относительно `root` (как в дереве).
         meta: словарь, куда кладётся расшифровка вершин {id вершины: запись `_meta`}.
+        only: id функции — только её полоса (логика одной функции в средней колонке блока).
 
     Returns:
         Mermaid `flowchart TB`; пусто — функций в файле нет.
     """
     meta = {} if meta is None else meta
-    funcs = [func for func in model.get('funcs') or [] if _rel(func['file'], root) == path]
+    funcs = [func for func in model.get('funcs') or [] if _rel(func['file'], root) == path
+             and (not only or func['id'] == only)]
     if not funcs:
         return ''
     by_id = {func['id']: func for func in model.get('funcs') or []}
@@ -171,12 +173,14 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
     ids, lines, styles, previous = _Ids(), [_COMPACT, 'flowchart TB'], [], ''
     for func in busy:
         steps = _code_map_render_steps(func, by_id, path, root)[:CODE_MAP_RENDER_LANE]
-        rows = [steps[start:start + CODE_MAP_RENDER_ROW] for start in range(0, len(steps), CODE_MAP_RENDER_ROW)] or [[]]
+        # Одна функция (средняя колонка блока, она узкая) — шаги сверху вниз одним столбцом.
+        rows = ([steps] if only else
+                [steps[start:start + CODE_MAP_RENDER_ROW] for start in range(0, len(steps), CODE_MAP_RENDER_ROW)]) or [[]]
         for number, row in enumerate(rows):
             lane = ids.get('lane', f'{func["id"]}#{number}')
             title = f'{"▶" if func["entry"] else "ƒ"}\u00a0{_clean(func["name"])}()' if not number else '…'
             meta[lane] = _code_map_render_func_meta(func, by_id, root)
-            lines += [f'  subgraph {lane}["{title}"]', '    direction LR']
+            lines += [f'  subgraph {lane}["{title}"]', f'    direction {"TB" if only else "LR"}']
             chain = []
             for step in row:
                 node = ids.get('s', f'{func["id"]}#{number}#{len(chain)}')
@@ -471,8 +475,11 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
             meta = {}
             text = code_map_render_flowchart(func, by_id, root, meta)
             who = f'{func["cls"]}.{func["name"]}' if func['cls'] else func['name']
+            lane_meta = {}
+            lane = code_map_render_file(model, _rel(func['file'], root), root, lane_meta, only=func['id'])
             index['flows'][func['id']] = {'text': text, 'meta': meta, 'label': f'{who}()', 'entry': func['entry'],
-                                          'file': _rel(func['file'], root)}
+                                          'name': func['name'], 'cls': func['cls'], 'file': _rel(func['file'], root),
+                                          'line': func['line'], 'lane': {'text': lane, 'meta': lane_meta}}
     index['seqs'] = []
     for scenario in model['scenarios']:
         meta = []
@@ -753,8 +760,7 @@ td .ico, .sub .ico { margin-right:5px; vertical-align:-3px; }
 '''
 _BODY = '''<div class="layout">{tree}<main>
 <nav class="tabs" role="tablist" aria-label="Виды схем">{tabs}</nav>
-<section id="main-view" class="main-view" role="tabpanel" aria-live="polite"></section>
-<section id="explain" class="explain"></section>
+<section id="main-view" class="main-view" role="tabpanel"></section>
 <section><h2>Находки</h2><div class="dia"><table><thead><tr><th>Уровень</th><th>Что</th><th>Сценарий</th>
 <th>Где</th></tr></thead><tbody>{rows}</tbody></table></div></section>
 </main></div>{data}'''
