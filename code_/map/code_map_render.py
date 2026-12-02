@@ -27,6 +27,8 @@ CODE_MAP_RENDER_STEPS = 40
 CODE_MAP_RENDER_COND = 60
 # Сколько имён ключей показывать в одной вершине схемы файла (остальные — «+N»).
 CODE_MAP_RENDER_KEYS = 6
+# Место под иконку вида в начале подписи блока (страница меняет «■» на SVG-иконку).
+CODE_MAP_RENDER_ICON_SLOT = '■\u00a0\u00a0'
 # Сколько шагов в полосе функции на схеме файла.
 CODE_MAP_RENDER_LANE = 18
 # Шагов в блок-схеме функции, методов в классе, функций файла в графе вызовов.
@@ -295,7 +297,7 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
             while stack:
                 tails.append((stack.pop()[1], 'нет'))
             decision = ids.get('d', f'{index}|check')
-            lines.append(f'  {decision}{{"{_clean(step["conds"][0], CODE_MAP_RENDER_DIAMOND)}?"}}:::cond')
+            lines.append(f'  {decision}{{"{CODE_MAP_RENDER_ICON_SLOT}{_clean(step["conds"][0], CODE_MAP_RENDER_DIAMOND)}?"}}:::cond')
             meta[decision] = _code_map_render_step_meta(step, func, path)
             lines += _code_map_render_mark(decision, step, path, marks, meta[decision])
             lines += _code_map_render_edges(tails, decision)
@@ -480,6 +482,8 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
     plain = model.get('plain') or {}
     described = plain.get('funcs') or {}
     index['mermaid'] = CODE_MAP_RENDER_MERMAID
+    # Расшифровка вида блока для подсказки над его иконкой — из той же таблицы, что легенда.
+    index['kinds'] = {kind: row[3] for kind, row in CODE_MAP_RENDER_TREE_SHAPES.items()}
     # Находки — на шаги схем: строка находки внутри строк шага — шаг подсвечен, в расшифровке «⚠».
     marks = {}
     for item in findings:
@@ -652,7 +656,7 @@ def _code_map_render_plain_steps(plain: dict) -> list:
     steps = []
     for step in plain.get('steps') or []:
         kind = _PLAIN_KINDS.get(step['kind'], 'fn')
-        text = _clean(('✖ ' if kind == 'throw' else '↩ ' if kind == 'ret' else '') + step['do'], 70)
+        text = _clean(step['do'], 70)                  # вид показывает иконка, а не значок в тексте
         steps.append({'text': text, 'kind': kind, 'cond': bool(step['if']), 'conds': [step['if']] if step['if'] else [],
                       'line': step['lines'][0], 'lines': step['lines'], 'target': '', 'plain': True})
     return steps
@@ -686,9 +690,9 @@ def _code_map_render_steps(func, by_id, path, root, helpers: bool = False) -> li
         elif kind in ('db', 'queue'):
             steps.append(dict(step, text='запись в хранилище' if kind == 'db' else 'в очередь', kind=kind))
         elif kind == 'throw':
-            steps.append(dict(step, text=f'✖ {_clean(act["label"])}', kind='throw'))
+            steps.append(dict(step, text=_clean(act['label']), kind='throw'))
         elif kind == 'drop':
-            steps.append(dict(step, text=f'⚠ результат {_clean(act["label"])}() выброшен', kind='drop'))
+            steps.append(dict(step, text=f'результат {_clean(act["label"])}() выброшен', kind='drop'))
         elif kind == 'table':
             steps.append(dict(step, text=f'таблица: {act["label"]} записей', kind='table'))
         elif kind == 'key':
@@ -709,7 +713,9 @@ def _code_map_render_steps(func, by_id, path, root, helpers: bool = False) -> li
 def _code_map_render_shape(text: str, kind: str) -> str:
     """Вершина Mermaid в форме своего вида: `{{"…"}}`, `[("…")]`, `[/"…"/]` … и класс цвета."""
     opener, closer, css = CODE_MAP_RENDER_TREE_SHAPES[kind][:3]
-    return f'{opener}"{text}"{closer}' + (f':::{css}' if css else '')
+    # «■» — место под иконку вида: Mermaid мерит подпись вместе с ним, страница меняет его на SVG-иконку
+    # с подсказкой (вид блока и его расшифровка) — так иконка не обрезается.
+    return f'{opener}"{CODE_MAP_RENDER_ICON_SLOT}{text}"{closer}' + (f':::{css}' if css else '')
 
 
 def _code_map_render_keys(text: str) -> str:

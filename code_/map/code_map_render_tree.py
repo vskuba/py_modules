@@ -71,6 +71,8 @@ CODE_MAP_RENDER_TREE_ICONS = {
              '<path d="M10.5 2.5h4v11h-4" fill="none" stroke="currentColor" stroke-width="1.3"/>',
     'output': '<path d="M6.5 8h8m-3-3 3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.4"/>'
               '<path d="M5.5 2.5h-4v11h4" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+    'cond': '<path d="M8 1.5l6.5 6.5L8 14.5 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3"/>'
+            '<path d="M6.6 6.3a1.5 1.5 0 1 1 1.9 1.4c-.4.2-.5.5-.5.9M8 10.6v.6" fill="none" stroke="currentColor" stroke-width="1.2"/>',
     'idea': '<path d="M8 1.8a4.2 4.2 0 0 0-2.4 7.6V11h4.8V9.4A4.2 4.2 0 0 0 8 1.8z" fill="none" stroke="currentColor" stroke-width="1.3"/>'
             '<path d="M6 13h4M6.5 14.6h3" stroke="currentColor" stroke-width="1.3"/>',
 }
@@ -316,7 +318,9 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .mv-grid.no-left.no-right { grid-template-columns:minmax(0, 1fr); }
 .mv-mid { min-width:0; } .mv-mid .logic { margin-top:0; }
 @media (max-width: 1100px) { .mv-grid { grid-template-columns:1fr; } .mv-right { position:static; } }
-.clickable { cursor:pointer; } g.clickable:hover > rect, g.clickable:hover > polygon, g.clickable:hover > path { filter:brightness(.94); }
+.clickable { cursor:pointer; }
+.node-ico { display:inline-block; width:1.15em; height:1.15em; vertical-align:-0.2em; cursor:help; }
+.node-ico svg { width:100%; height:100%; } g.clickable:hover > rect, g.clickable:hover > polygon, g.clickable:hover > path { filter:brightness(.94); }
 .picked { filter:drop-shadow(0 0 3px var(--accent)) drop-shadow(0 0 1px var(--accent)); }
 text.clickable:hover { text-decoration:underline; }
 #explain .ex-head { display:flex; align-items:center; gap:8px; margin-top:8px; font-size:15px; }
@@ -370,7 +374,7 @@ text.clickable:hover { text-decoration:underline; }
 .legend .glyph { width:44px; text-align:center; flex:none; font-size:15px; }
 .ico-external, .ico-db, .ico-queue { color:#2e7d32; } .ico-read, .ico-write, .ico-table, .ico-key { color:var(--accent); }
 .ico-throw { color:var(--warn); } .ico-drop { color:var(--crit); }
-.ico-input { color:#1a7f37; } .ico-output { color:#8250df; } .ico-idea { color:#b26a00; }
+.ico-input { color:#1a7f37; } .ico-cond { color:#b26a00; } .ico-output { color:#8250df; } .ico-idea { color:#b26a00; }
 .with-ico { display:inline-flex; align-items:center; gap:6px; vertical-align:middle; }
 .legend .acts, .legend .dot { margin-left:0; } .legend .acts { width:44px; text-align:center; flex:none; }
 .legend .dot { margin:0 18px; }
@@ -396,7 +400,7 @@ CODE_MAP_RENDER_TREE_JS = '''
     'class': 'класс', file: 'файл', dir: 'папка', cond: 'условие'};
   var ICON = {ret: 'output', external: 'external', ext: 'external', db: 'db', queue: 'queue', 'throw': 'throw', drop: 'drop',
     table: 'table', read: 'read', write: 'write', key: 'key', fn: 'function', entry: 'entry', other: 'function',
-    'function': 'function', 'class': 'class', file: 'file', dir: 'folder', cond: 'drop'};
+    'function': 'function', 'class': 'class', file: 'file', dir: 'folder', cond: 'cond'};
   var LEVEL = {crit: 'дефект', warn: 'риск', minor: 'мелочь'};
   // Колонка «Расшифровка» выключена (03.12: дублирует описание файла); true — вернуть.
   var EXPLAIN = false;
@@ -457,6 +461,7 @@ CODE_MAP_RENDER_TREE_JS = '''
               label.style.setProperty('color', 'var(--fg)', 'important');
               label.style.setProperty('fill', 'var(--fg)', 'important'); });
           });
+          iconify(svg, item.meta);
           highlight(svg);                     // после перекраски — иначе цвет текста затрёт подсветку
         }
         if (svg) { clickable(svg, item.meta); }
@@ -523,6 +528,29 @@ CODE_MAP_RENDER_TREE_JS = '''
         node.parentNode.insertBefore(span, node.nextSibling);
         if (rest) { node.parentNode.insertBefore(document.createTextNode(rest), span.nextSibling); }
       });
+    });
+  }
+  // Иконка вида в начале подписи блока: «■» (место, которое Mermaid уже отмерил) меняется на SVG-иконку
+  // вида; наведение — подсказка: вид блока и его расшифровка (та же, что в легенде).
+  function iconify(svg, meta) {
+    if (!meta || Array.isArray(meta)) { return; }
+    svg.querySelectorAll('g.node').forEach(function (g) {
+      var key = (g.id || '').split('-').filter(function (part) { return meta[part]; })[0];
+      var kind = key && meta[key].k, name = ICON[kind];
+      if (!name || !data.icons[name]) { return; }
+      var walker = document.createTreeWalker(g, NodeFilter.SHOW_TEXT), node;
+      while ((node = walker.nextNode())) {
+        var at = node.nodeValue.indexOf('■');
+        if (at < 0) { continue; }
+        var span = document.createElement('span');
+        span.className = 'node-ico';
+        span.innerHTML = data.icons[name];
+        span.title = (KIND[kind] || kind) + (data.kinds[kind] ? ' — ' + data.kinds[kind].replace(/^[▶→↗✖⚠↩ ]+/, '') : '');
+        var after = node.splitText(at);
+        after.nodeValue = after.nodeValue.slice(2);    // «■» и один из двух пробелов — под иконку
+        node.parentNode.insertBefore(span, after);
+        break;
+      }
     });
   }
   function pick(node) {
