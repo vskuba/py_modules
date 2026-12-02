@@ -55,7 +55,10 @@ _COMPACT = ('%%{init: {"themeVariables": {"fontSize": "13px"}, '
 _LOGIC_CLASSES = ('  classDef other fill:#f1f1f1,stroke:#9aa0a6,color:#333,stroke-dasharray:4 3\n'
                   '  classDef entry fill:#e8f0fc,stroke:#1f5fbf,color:#0d2a55,stroke-width:2px\n'
                   '  classDef fn fill:#f6f7f9,stroke:#5a6573,color:#17202b\n'
-                  '  classDef cond fill:#fff8e1,stroke:#9a6700,color:#3d2a00\n')
+                  '  classDef cond fill:#fff8e1,stroke:#9a6700,color:#3d2a00\n'
+                  '  classDef hotcrit fill:#fdecec,stroke:#c62828,stroke-width:3px\n'
+                  '  classDef hotwarn fill:#fff4e0,stroke:#b26a00,stroke-width:3px\n'
+                  '  classDef hotminor stroke:#6b6f00,stroke-width:2.5px\n')
 
 
 def code_map_render_data(model: dict) -> str:
@@ -284,10 +287,6 @@ def _code_map_render_dir_columns(sequences: list, meta: dict) -> str:
         if previous:
             lines.append(f'  {previous} ~~~ {lane}')
         previous = lane
-    if len(sequences) > len(shown):
-        rest = [label for label, _ in sequences[len(shown):]]
-        lines.append(f'  rest["ещё путей: {len(rest)}"]:::other')
-        meta['rest'] = _meta('ещё пути', 'entry', '', 0, rest)
     return '\n'.join(lines + styles) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 
@@ -727,9 +726,9 @@ def _code_map_render_mark(node, step, path, marks, item) -> list:
         return []
     item['d'] = [f'⚠ {_LEVEL[f["level"]]}: {f["text"]}' for f in found] + item['d']
     item['lvl'] = worst
-    color = {'crit': 'fill:#fdecec,stroke:#c62828,stroke-width:3px', 'warn': 'fill:#fff4e0,stroke:#b26a00,stroke-width:3px',
-             'minor': 'stroke:#6b6f00,stroke-width:2.5px'}[worst]
-    return [f'  style {node} {color}']
+    # Класс, а не `style`: цвет блоков страница перекрашивает под тему, и подсветка находки должна
+    # пережить перекраску (класс `hot*` главнее вида шага).
+    return [f'  class {node} hot{worst}']
 
 
 def _code_map_render_if(text: str) -> str:
@@ -875,13 +874,15 @@ _KIND_WORDS = {'external': 'чужая система', 'db': 'запись в �
 
 _STYLE = '''
 :root { --bg:#f6f7f9; --panel:#fff; --fg:#17202b; --muted:#5a6573; --line:#dde2e8; --accent:#1f5fbf; --lane:#f1f4f8;
+  --n-entry:#e8f0fc; --n-fn:#f6f7f9; --n-other:#f1f1f1; --n-ext:#eef7ee; --n-data:#e8f0fc; --n-warn:#fff4e0;
+  --n-crit:#fdecec; --n-cond:#fff8e1; --n-minor:#f6f6dc;
   --hover:#eef2f7; --sel:#dce7f8; --crit:#c62828; --crit-bg:#fdecec; --warn:#b26a00; --warn-bg:#fff4e0;
   --minor:#6b6f00; --minor-bg:#f6f6dc; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#11161d; --panel:#18202a; --lane:#1f2833;
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#11161d; --panel:#18202a; --lane:#1f2833; --n-entry:#1d2f4d; --n-fn:#252e3a; --n-other:#262b31; --n-ext:#1b3324; --n-data:#1b2c47; --n-warn:#3d2c10; --n-crit:#45201f; --n-cond:#3a3013; --n-minor:#2e2e14;
   --fg:#e4e9ef; --muted:#9aa6b4; --line:#2a3441; --accent:#6ea4f5; --hover:#212b37; --sel:#1d3352;
   --crit:#ff7b72; --crit-bg:#3a1d1d; --warn:#f0b75a; --warn-bg:#3a2a12; --minor:#d4d47a; --minor-bg:#2c2c16;
   color-scheme: dark; } }
-:root[data-theme="dark"] { --bg:#11161d; --panel:#18202a; --lane:#1f2833; --fg:#e4e9ef; --muted:#9aa6b4; --line:#2a3441;
+:root[data-theme="dark"] { --bg:#11161d; --panel:#18202a; --lane:#1f2833; --n-entry:#1d2f4d; --n-fn:#252e3a; --n-other:#262b31; --n-ext:#1b3324; --n-data:#1b2c47; --n-warn:#3d2c10; --n-crit:#45201f; --n-cond:#3a3013; --n-minor:#2e2e14; --fg:#e4e9ef; --muted:#9aa6b4; --line:#2a3441;
   --accent:#6ea4f5; --hover:#212b37; --sel:#1d3352; --crit:#ff7b72; --crit-bg:#3a1d1d; --warn:#f0b75a;
   --warn-bg:#3a2a12; --minor:#d4d47a; --minor-bg:#2c2c16; color-scheme: dark; }
 body { background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; margin:0;

@@ -397,6 +397,9 @@ CODE_MAP_RENDER_TREE_JS = '''
     classes: 'Классы папки: методы (+ публичный, − закрытый) и кто кого зовёт.',
     calls: 'Граф вызовов папки: функции по файлам и кто кого вызывает.'};
   var LEVEL = {crit: 'дефект', warn: 'риск', minor: 'мелочь'};
+  var NODE_FILL = [['hotcrit', '--n-crit'], ['hotwarn', '--n-warn'], ['hotminor', '--n-minor'], ['crit', '--n-crit'],
+    ['warn', '--n-warn'], ['cond', '--n-cond'], ['entry', '--n-entry'], ['ext', '--n-ext'], ['data', '--n-data'],
+    ['other', '--n-other'], ['fn', '--n-fn']];
   function esc(text) { var d = document.createElement('div'); d.textContent = String(text); return d.innerHTML; }
   function ico(name) { return data.icons[name] || ''; }
   function link(path, line) {
@@ -438,6 +441,18 @@ CODE_MAP_RENDER_TREE_JS = '''
             line.style.stroke = 'var(--muted)'; });
           svg.querySelectorAll('marker path').forEach(function (head) {
             head.style.fill = 'var(--muted)'; head.style.stroke = 'var(--muted)'; });
+          // Блоки — цветом своего вида из палитры страницы (тёмные в тёмной теме); находка главнее вида.
+          svg.querySelectorAll('g.node').forEach(function (g) {
+            var kind = NODE_FILL.filter(function (pair) { return g.classList.contains(pair[0]); })[0];
+            if (!kind) { return; }
+            // ⚠ Mermaid красит классы правилами с !important — перебить можно только тоже important.
+            g.querySelectorAll('rect, polygon, path, circle, ellipse').forEach(function (shape) {
+              if (shape.closest('.label')) { return; }
+              shape.style.setProperty('fill', 'var(' + kind[1] + ')', 'important'); });
+            g.querySelectorAll('.nodeLabel, .nodeLabel *, text, tspan').forEach(function (label) {
+              label.style.setProperty('color', 'var(--fg)', 'important');
+              label.style.setProperty('fill', 'var(--fg)', 'important'); });
+          });
         }
         if (svg) { clickable(svg, item.meta); }
       })
