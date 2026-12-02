@@ -36,6 +36,9 @@ Jira Cloud REST v3: задача по ключу, поиск по JQL, комм�
 * `jira_api_key` — ключ из «TIER-1635», ветки `fix/TIER-1635-x`, ссылки.
 * `jira_api_request` — запрос с выбором прямого адреса или шлюза.
 * `jira_api_issue` / `jira_api_issue_text` — задача сырым JSON / читаемым текстом.
+* `jira_api_issue_branches` — ветки и PR панели «Development» по всем репозиториям;
+  `jira_api_release_gaps` — что дошло до dev/staging, но ещё не в master;
+  `jira_api_branches_table` — читаемая таблица.
 * `jira_api_issue_qa` — QA задачи для упоминания при выкладке: автор последнего перевода
   в «QA Verified», иначе репортёр (если не владелец токена).
 * `jira_api_issue_move` / `jira_api_issue_transitions` — перевод задачи в соседний
@@ -52,6 +55,8 @@ CLI:
 
     python -m jira_.jira_api issue TIER-1635                 # описание + комментарии
     python -m jira_.jira_api issue TIER3-1637 --json         # сырой JSON
+    python -m jira_.jira_api branches TIER-1632              # куда ушли ветки задачи
+    python -m jira_.jira_api branches TIER-1632 --owner BlackrockM --prefix cashier- --gaps
     python -m jira_.jira_api search 'assignee = currentUser() AND statusCategory != Done'
     python -m jira_.jira_api comment TIER3-1637 'Текст'      # или '-' — текст из stdin
     python -m jira_.jira_api comment TIER3-1637 - --attach a.png b.png   # `!a.png!` в тексте — картинка
@@ -78,6 +83,9 @@ ISSUE_FIELDS = ['summary', 'status', 'assignee', 'reporter', 'priority', 'issuet
                 'created', 'updated', 'description', 'comment', 'labels', 'parent']
 QA_VERIFIED_STATUS = 'QA Verified'
 PROD_PUSHED_TEXT = ' I pushed to Prod'  # командное тело после mention; сверено на CAS-2159, CAS-2193, CAS-2197, TIER3-1606
+BRANCH_STATUS_RANK = {'MERGED': 3, 'OPEN': 2, 'DECLINED': 1}  # «лучший» статус ветки в цель; прочее — как OPEN
+BRANCH_TASK_SUFFIXES = ('-dev', '-staging')  # feature/X-dev — та же задача, что feature/X (проверено на TIER3-1632)
+RELEASE_TARGETS = ('dev', 'staging', 'master')  # колодки таблицы веток и смысл «ещё не выпущено»
 _GATEWAY_CACHE: dict = {}
 
 
@@ -183,6 +191,74 @@ def jira_api_issue_text(issue: dict, base_url: str = '') -> str:
     for c in comments:
         lines += ['', f"— {name(c.get('author'))}, {c.get('created', '')[:16]}:",
                   jira_api_adf_text(c.get('body'))]
+    return '\n'.join(lines)
+
+
+def jira_api_issue_branches(key: str, env: dict | None = None) -> list:
+    """Ветки и PR, привязанные к задаче (панель «Development») — по всем репозиториям сразу.
+
+    Строка на каждую пару (репозиторий, ветка задачи), отсортированы по репо и
+    ветке:
+    `{'repo', 'branch', 'targets': {ветка_цели: лучший_статус}, 'open_prs': [...]}`;
+    в `targets` статус MERGED > OPEN > DECLINED, `open_prs` — живые PR'ы строки
+    (`{'url', 'source', 'target', 'status'}`). Ветки `<name>-dev`/`<name>-staging`
+    того же репозитория — та же ветка задачи (в cashier-service-apm dev и staging
+    сливали именно через них, TIER3-1632), сворачиваются в строку родительской
+    ветки; ветки из данных `branch` без PR'ов дают строку с пустыми `targets`.
+
+    applicationType не захардкожен: какая интеграция подключена — знает summary
+    (`rest/dev-status/latest/issue/summary`); в Cashier GitHub прячется под
+    `oAuth-com.github.integration.production`, а тип «GitHub» не возвращает ничего
+    (сверено живьём 2026-12-02).
+
+    Raises:
+        RuntimeError: id задачи не пришёл — панель не опросить.
+    """
+    env = env or jira_api_env()
+    issue = jira_api_request('GET', f"rest/api/3/issue/{jira_api_key(key, env['aliases'])}",
+                             params={'fields': 'summary'}, env=env) or {}
+    issue_id = issue.get('id')
+    if not issue_id:
+        raise RuntimeError(f'{key}: id задачи не пришёл — панель «Development» не опросить')
+    summary = jira_api_request('GET', 'rest/dev-status/latest/issue/summary',
+                               params={'issueId': issue_id}, env=env) or {}
+    prs = _dev_status_pullrequests(issue_id, summary, env)
+    return _branch_rows(prs, _dev_status_branches(issue_id, summary, env))
+
+
+def jira_api_release_gaps(rows: list, base: str = 'master',
+                          from_: tuple = ('dev', 'staging')) -> list:
+    """Строки веток, дошедших в `from_` (слитых туда), но не в `base` — «ещё не выпущено».
+
+    Ветки, слитые в `base`, и те, что в `from_` не сливались (например, везде
+    DECLINED), в список не попадают.
+    """
+    return [row for row in rows
+            if any(row['targets'].get(t) == 'MERGED' for t in from_)
+            and row['targets'].get(base) != 'MERGED']
+
+
+def jira_api_branches_table(rows: list, owner: str = '', prefix: str = '') -> str:
+    """Читаемая таблица `repo | branch | dev | staging | master`; прочие ветки-цели —
+    колонками правее. Репозитории вне `owner`/`prefix` — чужие, помечаются `*` и
+    остаются видны: к задаче законно привязаны чужие ветки (ng-* другой команды)."""
+    if not rows:
+        return 'нет связанных веток и PR'
+    cols = list(RELEASE_TARGETS) + sorted({t for r in rows for t in r['targets']}
+                                          - set(RELEASE_TARGETS))
+    head = ['repo', 'branch', *cols]
+    table, foreign = [], False
+    for r in rows:
+        own = _repo_home(r['repo'], owner, prefix)
+        foreign = foreign or not own
+        table.append([r['repo'].rpartition('/')[2] + ('' if own else '*'), r['branch'],
+                      *(r['targets'].get(c) or '—' for c in cols)])
+    width = [max(len(str(cells[i])) for cells in [head, *table]) for i in range(len(head))]
+    lines = ['  '.join(str(c).ljust(w) for c, w in zip(cells, width)).rstrip()
+             for cells in [head, *table]]
+    if foreign:
+        lines.append('\n* — репозиторий не под --owner/--prefix: чужая команда, '
+                     'показан для полноты')
     return '\n'.join(lines)
 
 
@@ -601,6 +677,101 @@ def _qa_from_changelog(issue_key: str, env: dict, skip: str | None = None) -> di
     return found
 
 
+def _dev_status_types(summary: dict, kind: str) -> list:
+    """applicationType'ы с данными `kind` (`pullrequest` — PR'ы, `branch` — ветки) из summary
+    панели «Development»: не угадываем, читаем — «GitHub» там живёт под своим id."""
+    # Живой ответ Jira Cloud (2026-12-02): `{"summary": {"pullrequest": {"byInstanceType": …}}}`.
+    for body in (summary.get('summary') or {}, summary.get('response') or summary.get('data') or {},
+                 summary):
+        section = body.get(kind)
+        if isinstance(section, dict) and 'byInstanceType' in section:
+            return list(section['byInstanceType'] or {})
+    return []
+
+
+def _dev_status_pullrequests(issue_id: str, summary: dict, env: dict) -> list:
+    """PR'ы, привязанные к задаче: `detail[].pullRequests[]` каждого applicationType из summary."""
+    prs = []
+    for app_type in _dev_status_types(summary, 'pullrequest'):
+        got = jira_api_request('GET', 'rest/dev-status/latest/issue/detail', env=env,
+                               params={'issueId': issue_id, 'applicationType': app_type,
+                                       'dataType': 'pullrequest'}) or {}
+        for part in got.get('detail') or []:
+            repo = (part.get('repository') or {}).get('name') or ''
+            for pr in part.get('pullRequests') or []:
+                source = (pr.get('source') or {}).get('branch') or ''
+                if source:
+                    prs.append({'repo': pr.get('repositoryName') or repo, 'source': source,
+                                'target': (pr.get('destination') or {}).get('branch') or '',
+                                'status': pr.get('status') or '', 'url': pr.get('url') or ''})
+    return prs
+
+
+def _dev_status_branches(issue_id: str, summary: dict, env: dict) -> list:
+    """Ветки без PR'ов (`dataType=branch`); типы — из секции `branch`, а секции нет —
+    те же, что у PR'ов (иначе ветки панели до нас не дошли бы)."""
+    types = _dev_status_types(summary, 'branch') or _dev_status_types(summary, 'pullrequest')
+    branches = []
+    for app_type in types:
+        got = jira_api_request('GET', 'rest/dev-status/latest/issue/detail', env=env,
+                               params={'issueId': issue_id, 'applicationType': app_type,
+                                       'dataType': 'branch'}) or {}
+        for part in got.get('detail') or []:
+            repo = (part.get('repository') or {}).get('name') or ''
+            for br in part.get('branches') or []:
+                if br.get('name'):
+                    branches.append({'repo': (br.get('repository') or {}).get('name') or repo,
+                                     'name': br['name']})
+    return branches
+
+
+def _branch_rows(prs: list, branches: list) -> list:
+    """Группировка PR'ов и веток в строки (репозиторий, ветка задачи); служебные
+    `<name>-dev`/`<name>-staging` сворачиваются в родителя, когда он есть в данных."""
+    known = {(p['repo'], p['source']) for p in prs} | {(b['repo'], b['name']) for b in branches}
+
+    def canon(repo: str, branch: str) -> str:
+        for suffix in BRANCH_TASK_SUFFIXES:
+            if branch.endswith(suffix) and (repo, branch[:-len(suffix)]) in known:
+                return branch[:-len(suffix)]
+        return branch
+
+    rows: dict = {}
+    listed_open: dict = {}
+
+    def row(repo: str, branch: str) -> dict:
+        key = (repo, branch)
+        if key not in rows:
+            rows[key] = {'repo': repo, 'branch': branch, 'targets': {}, 'open_prs': []}
+            listed_open[key] = set()
+        return rows[key]
+
+    for pr in prs:
+        r = row(pr['repo'], canon(pr['repo'], pr['source']))
+        best = r['targets'].get(pr['target'])
+        if best is None or BRANCH_STATUS_RANK.get(pr['status'], 2) > BRANCH_STATUS_RANK.get(best, 2):
+            r['targets'][pr['target']] = pr['status']
+        if pr['status'] not in ('MERGED', 'DECLINED'):  # живой PR — показываем ссылкой
+            seen = pr['url'] or (pr['source'], pr['target'], pr['status'])
+            if seen not in listed_open[(pr['repo'], r['branch'])]:
+                listed_open[(pr['repo'], r['branch'])].add(seen)
+                r['open_prs'].append({'url': pr['url'], 'source': pr['source'],
+                                      'target': pr['target'], 'status': pr['status']})
+    for br in branches:
+        row(br['repo'], canon(br['repo'], br['name']))
+    return [rows[k] for k in sorted(rows)]
+
+
+def _repo_home(repo: str, owner: str, prefix: str) -> bool:
+    """Свой ли репозиторий: владелец до слэша — `owner`, имя после слэша начинается с
+    `prefix`; непоставленный параметр не ограничивает."""
+    if owner and repo.rpartition('/')[0] != owner:
+        return False
+    if prefix and not repo.rpartition('/')[2].startswith(prefix):
+        return False
+    return True
+
+
 def _user_get_by(account_id: str, env: dict) -> dict:
     """`{accountId, displayName}` человека по accountId (`rest/api/3/user`)."""
     user = jira_api_request('GET', 'rest/api/3/user', params={'accountId': account_id},
@@ -631,6 +802,12 @@ def _jira_main():
     p_pushed.add_argument('--dry', action='store_true',
                           help='показать, кого упомянет и что опубликует, не публикуя')
     sub.add_parser('myself', help='проверка доступа')
+    p_branches = sub.add_parser('branches', help='ветки/PR панели «Development» задачи — по всем репозиториям')
+    p_branches.add_argument('key')
+    p_branches.add_argument('--owner', default='', help='владелец своих репозиториев, напр. BlackrockM')
+    p_branches.add_argument('--prefix', default='', help='префикс имени своих репозиториев, напр. cashier-')
+    p_branches.add_argument('--gaps', action='store_true',
+                            help='только те, что дошли до dev/staging, но ещё не в master')
     args = parser.parse_args()
 
     env = jira_api_env(args.root)
@@ -679,6 +856,11 @@ def _jira_main():
         elif args.cmd == 'myself':
             me = jira_api_request('GET', 'rest/api/3/myself', env=env)
             print(f"{me['displayName']} · {me['emailAddress']} · {me['accountId']}")
+        elif args.cmd == 'branches':
+            rows = jira_api_issue_branches(args.key, env)
+            if args.gaps:
+                rows = jira_api_release_gaps(rows)
+            print(jira_api_branches_table(rows, owner=args.owner, prefix=args.prefix))
     except RuntimeError as err:
         sys.exit(f'jira: {err}')
 
