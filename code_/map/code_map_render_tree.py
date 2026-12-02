@@ -397,16 +397,6 @@ CODE_MAP_RENDER_TREE_JS = '''
   var ICON = {ret: 'output', external: 'external', ext: 'external', db: 'db', queue: 'queue', 'throw': 'throw', drop: 'drop',
     table: 'table', read: 'read', write: 'write', key: 'key', fn: 'function', entry: 'entry', other: 'function',
     'function': 'function', 'class': 'class', file: 'file', dir: 'folder', cond: 'drop'};
-  var TAB = {
-    content: 'Слева — функции файла, справа — что делает выбранная функция, шаг за шагом.',
-    flow: 'Блок-схема функции: шаги по порядку, условия — ромбы с ветками «да» и «нет». Функция — в списке слева.',
-    sequence: 'Как сценарий, проходящий через выбранное, обменивается сообщениями. Сценарий — в списке слева.',
-    classes: 'Классы выбранного: методы (+ публичный, − закрытый) и кто кого зовёт.',
-    calls: 'Граф вызовов: функции выбранного по файлам и кто кого вызывает.'};
-  var TAB_DIR = {
-    content: 'Из чего состоит папка: файлы и вложенные папки с их сутью, стрелки — кто кого вызывает. Клик по блоку — открыть.',
-    classes: 'Классы папки: методы (+ публичный, − закрытый) и кто кого зовёт.',
-    calls: 'Граф вызовов папки: функции по файлам и кто кого вызывает.'};
   var LEVEL = {crit: 'дефект', warn: 'риск', minor: 'мелочь'};
   // Колонка «Расшифровка» выключена (03.12: дублирует описание файла); true — вернуть.
   var EXPLAIN = false;
@@ -581,7 +571,7 @@ CODE_MAP_RENDER_TREE_JS = '''
     var name = state.key || (data.rootName || 'весь код'), mid = middle(it), left = leftList(it);
     view.innerHTML = '<h2>' + ico(state.type === 'dir' ? 'folder-open' : 'file') + esc(name + (state.type === 'dir' ? '/' : '')) +
       '</h2>' + (it.about ? '<p class="about">' + ico('idea') + '<span>' + esc(it.about) + '</span></p>' : '') +
-      '<p class="sub">' + (state.type === 'dir' && TAB_DIR[state.tab] || TAB[state.tab]) + '</p>' +
+
       '<div class="mv-grid' + (left ? '' : ' no-left') + (EXPLAIN ? '' : ' no-right') + '">' +
       (left ? '<nav class="mv-left">' + left + '</nav>' : '') +
       '<div class="mv-mid"><div class="logic"></div></div>' +
