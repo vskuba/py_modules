@@ -47,9 +47,10 @@ def code_map(paths: list, out: str, title: str = '', png: bool = False) -> dict:
     target.mkdir(parents=True, exist_ok=True)
     name = title or Path(paths[0]).resolve().name
     page = target / 'index.html'
-    page.write_text(code_map_render_page(model, findings, f'Схема кода: {name}', root), encoding='utf-8')
+    page.write_text(code_map_render_page(model, findings, f'Схема кода: {name}', root, facts=facts),
+                    encoding='utf-8')
     (target / 'artifact.html').write_text(code_map_render_page(model, findings, f'Схема кода: {name}', root,
-                                                               fragment=True), encoding='utf-8')
+                                                               fragment=True, facts=facts), encoding='utf-8')
     (target / 'model.json').write_text(json.dumps({'model': model, 'findings': findings}, ensure_ascii=False,
                                                   indent=1), encoding='utf-8')
     (target / 'data.mmd').write_text(code_map_render_data(model), encoding='utf-8')

@@ -137,3 +137,18 @@ def test_code_map_writes_page_and_model(php, tmp_path):
     result = code_map([str(php)], str(tmp_path / 'out'))
     assert (tmp_path / 'out' / 'index.html').read_text().count('class="mermaid"') >= 3
     assert result['scenarios'] >= 3 and result['langs'] == ['php']
+
+
+def test_tree_lists_all_files_and_cards_know_actions_and_scenarios(php, tmp_path):
+    from code_.map.code_map_render_tree import code_map_render_tree_html, code_map_render_tree_index
+    (php / 'lib').mkdir()
+    (php / 'lib' / 'Quiet.php').write_text('<?php class Quiet { public function f() { return 1; } }')
+    facts = code_map_parse([str(php)])
+    model = code_map_model(facts)
+    index = code_map_render_tree_index(model, code_map_check(model), facts['funcs'], facts['paths'], str(php))
+    assert set(index['files']) == {'Api.php', 'lib/Quiet.php'}
+    card = index['files']['Api.php']
+    assert {'external', 'db', 'throw', 'drop'} <= {step['kind'] for step in card['steps']}
+    assert card['worst'] == 'crit' and len(card['scenarios']) >= 3
+    tree = code_map_render_tree_html(index, 'proj')
+    assert 'data-file="lib/Quiet.php"' in tree and 'quiet' in tree and 'data-dir' in tree

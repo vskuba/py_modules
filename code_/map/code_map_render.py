@@ -11,9 +11,13 @@ Mermaid — текст, отрисовывает его браузер (арте
 `web_shot`. Подписи чистятся от символов, ломающих разбор Mermaid (`"`, `#`, `;`, `<>`).
 """
 import html
+import json
 import re
 from collections import Counter, OrderedDict
 from pathlib import Path
+
+from code_.map.code_map_render_tree import (CODE_MAP_RENDER_TREE_CSS, CODE_MAP_RENDER_TREE_JS,
+                                             code_map_render_tree_html, code_map_render_tree_index)
 
 # Сколько шагов в ленте одного сценария: длиннее — не читается, хвост сворачивается.
 CODE_MAP_RENDER_STEPS = 40
@@ -109,37 +113,50 @@ def code_map_render_flow(scenario: dict, findings: list, shared: dict) -> str:
     return '\n'.join(lines) + '\n'
 
 
-def code_map_render_page(model: dict, findings: list, title: str, root: str = '', fragment: bool = False) -> str:
-    """Страница HTML: находки, данные, обзор, ленты сценариев — Mermaid рисует браузер.
+def code_map_render_page(model: dict, findings: list, title: str, root: str = '', fragment: bool = False,
+                         facts: dict = None) -> str:
+    """Страница HTML: дерево файлов, находки, данные, обзор, ленты сценариев — Mermaid рисует браузер.
 
     Args:
         fragment: без `<html>`/`<head>` и без своего скрипта Mermaid — для артефакта claude.ai,
             который сам оборачивает страницу и сам рисует `<pre class="mermaid">`.
+        facts: факты разбора (`funcs`, `paths`) — для дерева файлов; без них дерева нет.
     """
     shared = model.get('keys') or {}
     blocks = [('Передача данных между сценариями', 'Слева — кто пишет, в центре — данные, справа — кто читает.',
-               code_map_render_data(model)),
+               code_map_render_data(model), ''),
               ('Сценарии и чужие системы', 'Каждый вход и то, с чем он говорит. Цвет — худшая находка.',
-               code_map_render_overview(model, findings))]
-    for scenario in model['scenarios']:
+               code_map_render_overview(model, findings), '')]
+    for index, scenario in enumerate(model['scenarios']):
         where = f'{_rel(scenario["file"], root)}:{scenario["line"]}'
-        blocks.append((scenario['label'], where, code_map_render_flow(scenario, findings, shared)))
+        blocks.append((scenario['label'], where, code_map_render_flow(scenario, findings, shared),
+                       f' id="sc-{index}" data-sc="{index}"'))
     sections = ''.join(
-        f'<section><h2>{html.escape(head)}</h2><p class="sub">{html.escape(sub)}</p>'
+        f'<section{attrs}><h2>{html.escape(head)}</h2><p class="sub">{html.escape(sub)}</p>'
         f'<div class="dia"><pre class="mermaid">{html.escape(text)}</pre></div></section>'
-        for head, sub, text in blocks if text)
+        for head, sub, text, attrs in blocks if text)
     rows = ''.join(
         f'<tr><td><span class="pill {item["level"]}">{_LEVEL[item["level"]]}</span></td>'
         f'<td>{html.escape(item["text"])}</td><td>{html.escape(item["scenario"])}</td>'
         f'<td class="mono">{html.escape(_rel(item["file"], root))}:{item["line"]}</td></tr>' for item in findings)
-    page = _PAGE.format(title=html.escape(title), count=len(model['scenarios']), found=len(findings),
-                        rows=rows or '<tr><td colspan="4">находок нет</td></tr>', sections=sections,
-                        mermaid=CODE_MAP_RENDER_MERMAID)
-    if not fragment:
-        return page
-    head = re.search(r'<title>.*?</style>', page, re.S).group(0)
-    body = re.search(r'<main>.*?</main>', page, re.S).group(0)
-    return head + '\n' + body + '\n'
+    tree, data = '', ''
+    if facts:
+        index = code_map_render_tree_index(model, findings, facts.get('funcs') or [], facts.get('paths') or [], root)
+        tree = code_map_render_tree_html(index, Path(root).name if root else 'код')
+        data = ('<script type="application/json" id="code-map-data">'
+                + json.dumps(index, ensure_ascii=False).replace('</', '<\\/') + '</script>')
+    body = _BODY.format(title=html.escape(title), count=len(model['scenarios']), found=len(findings),
+                        rows=rows or '<tr><td colspan="4">находок нет</td></tr>', sections=sections, tree=tree,
+                        data=data)
+    style = '<style>' + _STYLE + CODE_MAP_RENDER_TREE_CSS + '</style>'
+    script = f'<script>{CODE_MAP_RENDER_TREE_JS}</script>' if facts else ''
+    if fragment:
+        return f'<title>{html.escape(title)}</title>\n{style}\n{body}\n{script}\n'
+    return (f'<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{html.escape(title)}</title>'
+            f'{style}</head><body>{body}<script src="{CODE_MAP_RENDER_MERMAID}"></script>'
+            f"<script>mermaid.initialize({{startOnLoad:true, securityLevel:'strict'}});</script>{script}"
+            f'</body></html>\n')
 
 
 def _code_map_render_step(step: dict, shared: dict) -> str:
@@ -183,33 +200,40 @@ def _rel(path: str, root: str) -> str:
 
 
 _LEVEL = {'crit': 'дефект', 'warn': 'риск', 'minor': 'мелочь'}
-_PAGE = '''<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
-<style>
-:root {{ --bg:#f6f7f9; --panel:#fff; --fg:#17202b; --muted:#5a6573; --line:#dde2e8;
-  --crit:#c62828; --crit-bg:#fdecec; --warn:#b26a00; --warn-bg:#fff4e0; --minor:#6b6f00; --minor-bg:#f6f6dc; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --bg:#11161d; --panel:#18202a; --fg:#e4e9ef; --muted:#9aa6b4;
-  --line:#2a3441; --crit:#ff7b72; --crit-bg:#3a1d1d; --warn:#f0b75a; --warn-bg:#3a2a12; --minor:#d4d47a;
-  --minor-bg:#2c2c16; color-scheme: dark; }} }}
-body {{ background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; margin:0;
-  padding:24px max(16px, env(safe-area-inset-left)); }}
-main {{ max-width:1200px; margin:0 auto; display:grid; gap:20px; }}
-h1 {{ margin:0; font-size:26px; }} h2 {{ margin:0; font-size:19px; }}
-.sub {{ margin:4px 0 0; color:var(--muted); }}
-section {{ background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:18px; min-width:0; }}
-.dia {{ overflow-x:auto; margin-top:12px; }} .dia pre {{ margin:0; min-width:600px; background:transparent; }}
-table {{ border-collapse:collapse; width:100%; font-size:14px; }}
-td, th {{ text-align:left; padding:8px; border-bottom:1px solid var(--line); vertical-align:top; }}
-.mono {{ font-family:ui-monospace, monospace; font-size:12.5px; }}
-.pill {{ font:600 12px/1 ui-monospace, monospace; padding:4px 7px; border-radius:4px; }}
-.pill.crit {{ background:var(--crit-bg); color:var(--crit); }} .pill.warn {{ background:var(--warn-bg); color:var(--warn); }}
-.pill.minor {{ background:var(--minor-bg); color:var(--minor); }}
-</style></head><body><main>
+_STYLE = '''
+:root { --bg:#f6f7f9; --panel:#fff; --fg:#17202b; --muted:#5a6573; --line:#dde2e8; --accent:#1f5fbf;
+  --hover:#eef2f7; --sel:#dce7f8; --crit:#c62828; --crit-bg:#fdecec; --warn:#b26a00; --warn-bg:#fff4e0;
+  --minor:#6b6f00; --minor-bg:#f6f6dc; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#11161d; --panel:#18202a;
+  --fg:#e4e9ef; --muted:#9aa6b4; --line:#2a3441; --accent:#6ea4f5; --hover:#212b37; --sel:#1d3352;
+  --crit:#ff7b72; --crit-bg:#3a1d1d; --warn:#f0b75a; --warn-bg:#3a2a12; --minor:#d4d47a; --minor-bg:#2c2c16;
+  color-scheme: dark; } }
+:root[data-theme="dark"] { --bg:#11161d; --panel:#18202a; --fg:#e4e9ef; --muted:#9aa6b4; --line:#2a3441;
+  --accent:#6ea4f5; --hover:#212b37; --sel:#1d3352; --crit:#ff7b72; --crit-bg:#3a1d1d; --warn:#f0b75a;
+  --warn-bg:#3a2a12; --minor:#d4d47a; --minor-bg:#2c2c16; color-scheme: dark; }
+body { background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; margin:0;
+  padding-block:24px; padding-left:max(16px, env(safe-area-inset-left, 0px));
+  padding-right:max(16px, env(safe-area-inset-right, 0px)); }
+main { display:grid; gap:20px; min-width:0; }
+h1 { margin:0; font-size:26px; } h2 { margin:0; font-size:19px; }
+.sub { margin:4px 0 0; color:var(--muted); }
+section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:18px; min-width:0;
+  transition:opacity .2s; scroll-margin-top:12px; }
+.dia { overflow-x:auto; margin-top:12px; } .dia pre { margin:0; min-width:600px; background:transparent; }
+table { border-collapse:collapse; width:100%; font-size:14px; }
+td, th { text-align:left; padding:8px; border-bottom:1px solid var(--line); vertical-align:top; }
+.mono { font-family:ui-monospace, monospace; font-size:12.5px; }
+.pill { font:600 12px/1 ui-monospace, monospace; padding:4px 7px; border-radius:4px; }
+.pill.crit { background:var(--crit-bg); color:var(--crit); } .pill.warn { background:var(--warn-bg); color:var(--warn); }
+.pill.minor { background:var(--minor-bg); color:var(--minor); }
+@media (prefers-reduced-motion: reduce) { section { transition:none; } }
+'''
+_BODY = '''<div class="layout">{tree}<main>
 <header><h1>{title}</h1><p class="sub">Сценариев: {count}, находок: {found}. Схема построена по коду
-(<code>code_.map.code_map</code>): каждая стрелка — строка кода, функции свёрнуты в действия.</p></header>
+(<code>code_.map.code_map</code>): каждая стрелка — строка кода, функции свёрнуты в действия.
+Слева — файлы: клик показывает, что файл делает и через какие сценарии проходит.</p></header>
+<section id="file-card" hidden></section>
 <section><h2>Находки</h2><div class="dia"><table><thead><tr><th>Уровень</th><th>Что</th><th>Сценарий</th>
 <th>Где</th></tr></thead><tbody>{rows}</tbody></table></div></section>
 {sections}
-</main><script src="{mermaid}"></script><script>mermaid.initialize({{startOnLoad:true, securityLevel:'strict'}});</script>
-</body></html>
-'''
+</main></div>{data}'''

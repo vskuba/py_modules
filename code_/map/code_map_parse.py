@@ -97,13 +97,14 @@ def code_map_parse(paths: list) -> dict:
         paths: файлы или каталоги; язык — по расширению, неизвестные расширения пропускаются.
 
     Returns:
-        {'funcs': [функция], 'consts': {'Класс::ИМЯ' | 'ИМЯ': значение}, 'files': N, 'langs': [..]}
+        {'funcs': [функция], 'consts': {'Класс::ИМЯ' | 'ИМЯ': значение}, 'files': N, 'paths': [файл],
+         'langs': [..]}
         Функция: {'id', 'name', 'cls', 'file', 'line', 'public', 'returns', 'params', 'events'}.
         Событие: {'kind': call|new|key|throw|ret|catch, 'line', 'conds': [условие, …], …}.
     """
     from tree_sitter_language_pack import get_parser   # тяжёлый: только при разборе
 
-    funcs, consts, langs, files = [], {}, set(), 0
+    funcs, consts, langs, seen = [], {}, set(), []
     for path, lang in _code_map_parse_files(paths):
         source = path.read_bytes()
         tree = get_parser(lang).parse(source)
@@ -112,8 +113,8 @@ def code_map_parse(paths: list) -> dict:
         funcs += walker.funcs
         consts.update(walker.consts)
         langs.add(lang)
-        files += 1
-    return {'funcs': funcs, 'consts': consts, 'files': files, 'langs': sorted(langs)}
+        seen.append(str(path))
+    return {'funcs': funcs, 'consts': consts, 'files': len(seen), 'paths': seen, 'langs': sorted(langs)}
 
 
 def code_map_parse_lang(path) -> str:
