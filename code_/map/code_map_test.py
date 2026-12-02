@@ -210,3 +210,234 @@ def test_describe_uses_cache_and_plain_steps_drive_the_flowchart(php, tmp_path):
     text = code_map_render_flowchart(by_id[handle['id']], by_id, str(php), meta, first[handle['id']])
     assert 'проверяет подпись' in text and 'есть подтверждение?' in text and 'validateNotification' not in text
     assert meta['st']['t'] == 'Принимает уведомление провайдера' and meta['st']['in'] == 'уведомление'
+
+
+# --- правки 02.12: по одному случаю на каждую находку разбора ---
+
+
+def test_fix1_arrow_without_block_still_makes_its_call(tmp_path):
+    """`const send = () => fetch(…)`: телом стрелки является выражение, и вызов в нём терялся."""
+    (tmp_path / 'pay.js').write_text('async function pay(body) {\n'
+                                     "  const send = () => fetch('https://api.example.com/v1/pay');\n"
+                                     '  return send();\n}\n')
+    steps = {(step['kind'], step['label']) for scenario in _model(tmp_path)['scenarios']
+             for step in scenario['steps']}
+    assert ('external', 'pay') in steps
+
+
+def test_fix2_else_and_match_get_their_own_condition(tmp_path):
+    """Шаги `else` наследовали условие `if`, а ветки `match` — его `subject`."""
+    (tmp_path / 'Api.php').write_text('''<?php
+class Holder {
+    public function handle($request) {
+        if ($request['ok'] === 'y') { $this->em->flush(); }
+        else { $this->em->save($request); }
+    }
+}
+''')
+    (tmp_path / 'flow.py').write_text('import requests\n\n'
+                                     'def route(event):\n'
+                                     '    match event:\n'
+                                     "        case 'paid':\n"
+                                     "            return requests.post('https://psp.example/paid')\n"
+                                     "        case 'failed':\n"
+                                     "            return requests.post('https://psp.example/failed')\n")
+    handle = next(func for func in code_map_parse([str(tmp_path / 'Api.php')])['funcs'] if func['name'] == 'handle')
+    saved = [event['conds'][-1] for event in handle['events'] if event.get('name') == 'save']
+    assert saved and saved[0].startswith('else of')          # своя подпись, а не условие `if`
+    route = next(func for func in code_map_parse([str(tmp_path / 'flow.py')])['funcs'] if func['name'] == 'route')
+    conds = {event['conds'][-1] for event in route['events'] if event['kind'] == 'call'}
+    assert conds == {"case 'paid'", "case 'failed'"}         # каждая ветка — своё условие
+
+
+def test_fix3_function_inside_function_is_not_a_neighbour(tmp_path):
+    """`helper()` внутри `run()` разрешался в метод соседнего класса с тем же именем."""
+    (tmp_path / 'flow.py').write_text('import requests\n\n'
+                                      'class Runner:\n'
+                                      '    def run(self, r):\n'
+                                      '        def helper():\n'
+                                      "            return requests.post('https://api.example.com/v1/pay', json=r)\n"
+                                      '        return helper()\n\n'
+                                      'class Other:\n'
+                                      '    def helper(self):\n'
+                                      "        return requests.get('https://other.example/x.do')\n")
+    facts = code_map_parse([str(tmp_path)])
+    inner = next(func for func in facts['funcs'] if func['name'] == 'helper')
+    assert inner['id'] == 'Runner::run::helper' and inner['outer'] == 'Runner::run'
+    model = code_map_model(facts)
+    assert 'Runner::run::helper' not in {scenario['id'] for scenario in model['scenarios']}
+    run = next(scenario for scenario in model['scenarios'] if scenario['label'] == 'Runner.run')
+    assert {step.get('url') for step in run['steps'] if step['kind'] == 'external'} == \
+           {'https://api.example.com/v1/pay'}                # зовёт свою helper, а не соседнюю
+
+
+def test_fix4_class_name_in_two_files_resolves_to_ones_own(tmp_path):
+    """`Api` в двух неймспейсах — два разных класса: `$this->send()` берётся из своего файла."""
+    for name, host in (('a', 'a.example'), ('b', 'b.example')):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / 'Api.php').write_text(f'<?php\nnamespace App\\{name.upper()};\n'
+                                                 f'class Api {{\n'
+                                                 f'    public function entry() {{ return $this->send(); }}\n'
+                                                 f'    public function send() '
+                                                 f'{{ return $this->client->request(\'https://{host}/x.do\'); }}\n'
+                                                 f'}}\n')
+    urls = {frozenset(step['url'] for step in scenario['steps'] if step['kind'] == 'external')
+            for scenario in _model(tmp_path)['scenarios']}
+    assert urls == {frozenset({'https://a.example/x.do'}), frozenset({'https://b.example/x.do'})}
+
+
+def test_fix5_this_call_goes_to_parent_but_not_to_a_namesake(tmp_path):
+    """`$this->token()` у наследника — метод предка; чего нет в классе и у предка — то чужое."""
+    (tmp_path / 'Api.php').write_text('''<?php
+class Base {
+    public function token() { return $this->client->request('https://base.example/token.do'); }
+}
+class Child extends Base {
+    public function entry() { $this->token(); return $this->missing(); }
+}
+class Other {
+    public function token() { return $this->client->request('https://other.example/token.do'); }
+    public function missing() { return $this->client->request('https://other.example/extra.do'); }
+}
+''')
+    child = next(scenario for scenario in _model(tmp_path)['scenarios'] if scenario['label'] == 'Child.entry')
+    urls = {step['url'] for step in child['steps'] if step['kind'] == 'external'}
+    assert urls == {'https://base.example/token.do'}         # предок; `missing()` — чужой код, не сосед
+
+
+def test_fix6_entry_that_reads_input_data_is_kept_but_write_only_builder_is_not(tmp_path):
+    """Сценарий без действий раньше падал со схемы, и находка о непроверенном ключе пропадала."""
+    (tmp_path / 'Api.php').write_text('''<?php
+class RequestBuilder {
+    public function buildRequestData($payment) {
+        $data = [];
+        $data['session_token'] = $payment->getToken();
+        return $data;
+    }
+}
+class PageProcessor {
+    public function page($paymentRequest) { return $paymentRequest['required_fields']; }
+}
+''')
+    model = _model(tmp_path)
+    labels = {scenario['label'] for scenario in model['scenarios']}
+    assert 'PageProcessor.page' in labels                    # только чтение входа — всё равно сценарий
+    assert 'RequestBuilder.buildRequestData' not in labels   # билдер тела запроса — деталь вызова
+    assert any('required_fields' in item['text'] for item in code_map_check(model))
+
+
+def test_fix7_key_is_a_pair_of_family_and_name(tmp_path):
+    """`data['token']` и `response['token']` — разные данные: по одному имени и ключ не делится,
+    и проверка одного семейства не закрывает чтение другого."""
+    (tmp_path / 'Api.php').write_text('''<?php
+class TokenWriter {
+    public function write($payment) { $extra = $payment->getExtra(); $extra['token'] = 'x';
+                                     $this->em->flush(); return $extra; }
+}
+class TokenReader {
+    public function read($payment) { $this->em->flush(); return $payment->getExtra()['token']; }
+}
+class RequestBuilder {
+    public function buildRequestData($payment) { $data = []; $data['token'] = 'x'; return $data; }
+}
+class ResponseParser {
+    public function parse($request, $response) {
+        if (isset($request['token'])) { $token = $request['token']; }
+        return $response['token'];
+    }
+}
+''')
+    model = _model(tmp_path)
+    assert set(model['keys']) == {'token'}                   # только пара (extra, token) и делится
+    assert model['keys']['token']['family'] == 'extra'
+    assert 'RequestBuilder.buildRequestData' not in {scenario['label'] for scenario in model['scenarios']}
+    assert any('token' in item['text'] for item in code_map_check(model))
+
+
+def test_fix8_interpolated_part_of_a_key_stays_visible(tmp_path):
+    """Вставка в строке исчезала, и `\"nuvei_{$suffix}\"` превращался в ключ `nuvei_`."""
+    (tmp_path / 'Api.php').write_text('''<?php
+class Holder {
+    const SUFFIX = "nuvei_{$name}";
+    public function handle($suffix, $data) {
+        $data["nuvei_{$suffix}"] = 1;
+        return $data['nuvei_session_token'];
+    }
+}
+''')
+    facts = code_map_parse([str(tmp_path)])
+    assert facts['consts']['Holder::SUFFIX'] == 'nuvei_{…}'
+    keys = [event['key'] for event in facts['funcs'][0]['events'] if event['kind'] == 'key']
+    assert 'nuvei_{…}' in keys and 'nuvei_session_token' in keys    # не один и тот же ключ
+
+
+def test_fix9_get_of_an_http_client_is_a_request_not_a_key_read(tmp_path):
+    """`requests.get('https://…')` — вызов наружу; ключом он становился наравне с `store.get('k')`."""
+    (tmp_path / 'flow.py').write_text('import requests\n\n'
+                                      'def poll(url):\n'
+                                      "    return requests.get('https://psp.example/status.do')\n\n"
+                                      'def pull(client):\n'
+                                      "    return client.get('profile')\n\n"
+                                      'def take(store):\n'
+                                      "    return store.get('token')\n")
+    facts = code_map_parse([str(tmp_path)])
+    assert {event['key'] for func in facts['funcs'] for event in func['events'] if event['kind'] == 'key'} == \
+           {'token'}                                         # вход клиента адресом не становится
+    steps = {(step['kind'], step['label']) for scenario in code_map_model(facts)['scenarios']
+             for step in scenario['steps']}
+    assert ('external', 'status.do') in steps
+    assert ('external', 'client.get') in steps
+
+
+def test_fix10_class_constant_of_module_language_is_per_class(tmp_path):
+    """`HOST` двух классов хранилась под одним именем — значение бралось не из своего класса."""
+    (tmp_path / 'flow.py').write_text('import requests\n\n'
+                                      'class Api:\n'
+                                      "    URL = 'https://psp.example/status.do'\n"
+                                      '    def status(self): return requests.get(self.URL)\n\n'
+                                      'class Other:\n'
+                                      "    URL = 'https://other.example/thing.do'\n"
+                                      '    def thing(self): return requests.get(self.URL)\n')
+    (tmp_path / 'pay.js').write_text('class Gateway {\n'
+                                     "  static URL = 'https://js.example/pay.do';\n"
+                                     '  pay() { return fetch(Gateway.URL); }\n'
+                                     "  plain = 'https://js.example/plain.do';\n"
+                                     '}\n')
+    facts = code_map_parse([str(tmp_path)])
+    assert facts['consts']['Api.URL'] == 'https://psp.example/status.do'
+    assert facts['consts']['Gateway.URL'] == 'https://js.example/pay.do'
+    assert 'Gateway.plain' not in facts['consts']            # поле экземпляра — не константа класса
+    urls = {step['url'] for scenario in code_map_model(facts)['scenarios'] for step in scenario['steps']
+            if step['kind'] == 'external'}
+    assert urls == {'https://psp.example/status.do', 'https://other.example/thing.do',
+                    'https://js.example/pay.do'}
+
+
+def test_fix11_named_function_expression_is_named_like_an_arrow(tmp_path):
+    """`const post = function (u) {…}` оставалась без имени: её тело разбиралось как чужое."""
+    (tmp_path / 'pay.js').write_text('async function pay(body) {\n'
+                                     "  const post = function (u) { return fetch(u); };\n"
+                                     "  return post('https://api.example.com/v1/pay');\n}\n")
+    facts = code_map_parse([str(tmp_path)])
+    funcs = {func['id']: func for func in facts['funcs']}
+    outer = next(func['id'] for func in facts['funcs'] if func['name'] == 'pay')
+    assert funcs['pay::post']['outer'] == outer              # та же пара имён, что у стрелки
+    steps = {(step['kind'], step['label']) for scenario in code_map_model(facts)['scenarios']
+             for step in scenario['steps']}
+    assert ('external', 'fetch') in steps
+
+
+def test_fix12_else_of_a_try_block_is_not_caught(tmp_path):
+    """В блок `else` исключения уже не долетают, но его шаги числились перехваченными."""
+    (tmp_path / 'flow.py').write_text('def handle(r):\n'
+                                      '    try:\n'
+                                      "        x = r['amount']\n"
+                                      '    except ValueError:\n'
+                                      '        x = 0\n'
+                                      '    else:\n'
+                                      "        if r['mode'] == 'x':\n"
+                                      "            raise ValueError('bad mode')\n")
+    handle = next(func for func in code_map_parse([str(tmp_path)])['funcs'] if func['name'] == 'handle')
+    caught = {(event['kind'], event.get('key', '')): event['caught'] for event in handle['events']
+              if event['kind'] in ('key', 'throw')}
+    assert caught == {('key', 'amount'): True, ('key', 'mode'): False, ('throw', ''): False}
