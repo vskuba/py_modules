@@ -190,7 +190,9 @@ def test_show_header_is_the_line_the_shared_cli_prints(project):
     """Заголовок `Корни поиска:` — строка самого `tool_find`, второго формата тест не терпит."""
     proc = subprocess.run(
         [sys.executable, '-m', 'tool_.tool_find', '--root', 'src', 'какой репозиторий'],
-        cwd=project.parent, env={'PYTHONPATH': str(REPO)},
+        # Чистое окружение без PYTEST_CURRENT_TEST — журнал статистики выключаем явно,
+        # иначе подпроцесс пишет поиск в настоящий `~/.cache/tool_usage`.
+        cwd=project.parent, env={'PYTHONPATH': str(REPO), 'TOOL_USAGE_OFF': '1'},
         capture_output=True, text=True, timeout=120)
 
     assert proc.returncode == 0, proc.stderr

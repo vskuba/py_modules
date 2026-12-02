@@ -143,7 +143,7 @@ def test_contract_cli_from_project_dir(project, tmp_path):
     """Контракт: `cd <project> && PYTHONPATH=src:py_modules python3 -m tool_.tool_find --root src`."""
     proc = subprocess.run(
         [sys.executable, '-m', 'tool_.tool_find', '--root', 'src', 'какой репозиторий'],
-        cwd=project.parent, env={'PYTHONPATH': f'src:{REPO}'},
+        cwd=project.parent, env={'PYTHONPATH': f'src:{REPO}', 'TOOL_USAGE_OFF': '1'},
         capture_output=True, text=True, timeout=120)
 
     assert proc.returncode == 0, proc.stderr
@@ -375,7 +375,7 @@ def test_cli_from_project_without_root_prints_roots_and_weights(project):
     """
     proc = subprocess.run(
         [sys.executable, '-m', 'tool_.tool_find', 'какой репозиторий CI'],
-        cwd=project.parent, env={'PYTHONPATH': str(REPO)},
+        cwd=project.parent, env={'PYTHONPATH': str(REPO), 'TOOL_USAGE_OFF': '1'},
         capture_output=True, text=True, timeout=120)
 
     assert proc.returncode == 0, proc.stderr

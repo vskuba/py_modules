@@ -27,12 +27,15 @@ def tool_usage_session_counts(path: str = '') -> dict:
     """
     Инструменты по сессиям Claude Code: сколько запусков и поисков сделала каждая и чего именно.
 
-    ⚠ Запуск попадает в журнал, только если его пишет обёртка проекта (`bin/cai`), а поиск —
-    если идёт через `ToolFindProject.search` или `tool_find`; прямой `python -m пакет.модуль`
-    журнал не видит. Ошибка чтения — пустой словарь, не исключение: счёт — подсказка.
+    Запуски пишут обёртка проекта (`bin/cai`, с кодом возврата) и хук Bash
+    (`tool_usage_bash`: `python -m`, импорты в скриптах, консольные скрипты — без кода
+    возврата); поиски — `ToolFindProject.search` и `tool_find`. Ошибка чтения — пустой
+    словарь, не исключение: счёт — подсказка.
 
     Returns:
-        `{sessionId: {'runs': N, 'finds': N, 'failed': N, 'tools': {'pkg.mod': N}}}`.
+        `{sessionId: {'runs': N, 'finds': N, 'failed': N, 'tools': {'pkg.mod': N},
+        'projects': {'cai': {'pkg.mod': N}, …, 'py_modules': {…}}}}` — в `projects` общий
+        слой последним.
     """
     out = {}
     for event in _tool_usage_session_tail(path):
@@ -85,21 +88,29 @@ def _tool_usage_session_tail(path: str) -> list:
 
 
 def _tool_usage_session_blank() -> dict:
-    return {'runs': 0, 'finds': 0, 'failed': 0, 'tools': Counter()}
+    return {'runs': 0, 'finds': 0, 'failed': 0, 'tools': Counter(), 'projects': {}}
 
 
 def _tool_usage_session_add(item: dict, event: dict) -> None:
     if event.get('kind') == 'run':
+        name = str(event.get('name') or '?')
         item['runs'] += 1
         item['failed'] += 1 if event.get('rc') else 0
-        item['tools'][str(event.get('name') or '?')] += 1
+        item['tools'][name] += 1
+        # Проект запуска: `cai` (bin/cai), имя проекта или `py_modules` (хук Bash) —
+        # подсказка рисует инструменты проекта сверху, универсальные ниже.
+        item['projects'].setdefault(str(event.get('project') or '?'), Counter())[name] += 1
     elif event.get('kind') == 'find':
         item['finds'] += 1
 
 
 def _tool_usage_session_sorted(item: dict) -> dict:
-    # Инструменты — от самого частого: подсказка показывает верх.
-    return dict(item, tools=dict(item['tools'].most_common()))
+    # Инструменты — от самого частого: подсказка показывает верх. Проекты: общий слой
+    # (`py_modules`) последним, остальные — по числу запусков.
+    projects = sorted(item['projects'].items(),
+                      key=lambda pair: (pair[0] == 'py_modules', -sum(pair[1].values())))
+    return dict(item, tools=dict(item['tools'].most_common()),
+                projects={name: dict(tools.most_common()) for name, tools in projects})
 
 
 if __name__ == '__main__':
