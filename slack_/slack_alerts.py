@@ -222,6 +222,9 @@ def _main() -> None:
     except RuntimeError as exc:
         raise SystemExit(f'ошибка: {exc}')
     events = slack_alerts_events(messages)
+    if not events:  # пустота неотличима от поломки — тишину называем словами
+        print(f'алертов за {args.days:g} дн. нет (канал {channel})')
+        return
     if args.events:
         for ev in events:
             print(f"{slack_alerts_format_ts(ev['ts'])}  {ev['state'] or '-':<8} "
