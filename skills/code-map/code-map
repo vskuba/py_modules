@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Визуализация кода: папка с кодом → HTML-страница со схемами логики для человека, который код не читает.
+#
+#     code-map ~/projects/app/src            # → ~/code-maps/src/index.html
+#     code-map ~/projects/app/src --no-describe   # без описаний моделью: за секунду, подписи из кода
+#     code-map a/ b/ --out /tmp/map --title App
+#
+# Первый прогон новой папки — минуты: локальная модель (gx10) пишет описания функций; повторный —
+# секунды, описания в кеше. Устройство — py_modules/docs/code_map.md.
+set -euo pipefail
+[ $# -gt 0 ] || { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+# Скрипт лежит в py_modules/skills/code-map, ссылка на него — в ~/.local/bin.
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
+PY="$ROOT/.venv/bin/python"
+[ -x "$PY" ] || PY=python3
+
+# Пути — абсолютными: модуль запускается из каталога py_modules.
+# Заголовок (значение `--title`) — не путь, его не трогаем.
+args=(); prev=""
+for arg in "$@"; do
+    if [[ "$arg" == -* || "$prev" == "--title" ]]; then args+=("$arg"); else args+=("$(realpath -m "$arg")"); fi
+    prev="$arg"
+done
+cd "$ROOT"
+PYTHONPATH="$ROOT" exec "$PY" -m code_.map.code_map "${args[@]}"

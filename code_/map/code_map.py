@@ -27,13 +27,30 @@ from code_.map.code_map_render import (code_map_render_data, code_map_render_ove
                                        code_map_render_page)
 
 
-def code_map(paths: list, out: str, title: str = '', png: bool = False, describe: bool = False) -> dict:
+# Куда кладётся страница, если каталог не задан: `~/code-maps/<имя папки>/index.html`.
+CODE_MAP_HOME = Path(os.environ.get('CODE_MAP_HOME') or Path.home() / 'code-maps')
+
+
+def code_map(paths: list, out: str = '', title: str = '', png: bool = False, describe: bool = False) -> dict:
     """
-    Построить схему кода и положить её в каталог.
+    Построить по папке с кодом HTML-страницу, где логика кода видна схемами для человека, который
+    код не читает: дерево файлов, что делает каждая функция простыми словами, шаги со стрелками
+    и ветками «да/нет», проблемы прямо на шагах. Команда — `code-map <папка>` (терминал) или
+    `/code-map <папка>` (Claude Code, с публикацией страницы).
+
+    Ищут словами: визуализация кода; визуализировать логику; блок-схема кода; блок-схема по коду;
+    схема логики кода; схема кода; карта кода; карта проекта; нарисовать код; нарисовать логику;
+    код в картинку; конвертировать код в изображение; код в диаграмму; диаграмма по коду;
+    показать логику кода; покажи логику кода; логика кода в изображениях; логика кода картинкой;
+    что делает код; что делает эта папка; как работает код; объяснить код; объясни код простыми
+    словами; разобраться в чужом коде; понять код без программирования; код для непрограммиста;
+    обзор кода папки; где в коде проблема; проверить логику кода; найти ошибки в логике; против
+    вайбкодинга; проверить код от нейросети; code map; code flowchart; code to diagram; visualize
+    code logic; explain code; logic diagram.
 
     Args:
         paths: файлы или каталоги с кодом.
-        out: каталог результата (создаётся).
+        out: каталог результата (создаётся); пусто — `CODE_MAP_HOME/<имя первого пути>`.
         title: заголовок страницы; пусто — имя первого пути.
         png: снять кадр страницы (`web_shot`, Mermaid с CDN) в `index.png`.
         describe: суть функций, файлов и папок простыми словами локальной моделью (`code_map_describe`,
@@ -48,9 +65,9 @@ def code_map(paths: list, out: str, title: str = '', png: bool = False, describe
     root = os.path.commonpath([str(Path(path).resolve()) for path in paths])
     if describe:
         model['plain'] = code_map_plain(model, facts, root)
-    target = Path(out)
-    target.mkdir(parents=True, exist_ok=True)
     name = title or Path(paths[0]).resolve().name
+    target = Path(out) if out else CODE_MAP_HOME / name
+    target.mkdir(parents=True, exist_ok=True)
     page = target / 'index.html'
     page.write_text(code_map_render_page(model, findings, f'Схема кода: {name}', root, facts=facts),
                     encoding='utf-8')
@@ -198,8 +215,8 @@ def _rel(path: str, root: str) -> str:
 def _main() -> int:
     parser = argparse.ArgumentParser(description='код → схема сущностей и действий (Mermaid + находки)')
     parser.add_argument('paths', nargs='+', help='файлы или каталоги с кодом')
-    parser.add_argument('--out', required=True, help='каталог результата')
-    parser.add_argument('--title', default='')
+    parser.add_argument('--out', default='', help='каталог результата; по умолчанию ~/code-maps/<имя папки>')
+    parser.add_argument('--title', default='', help='заголовок; по умолчанию имя папки')
     parser.add_argument('--png', action='store_true', help='снять кадр страницы в index.png')
     parser.add_argument('--no-describe', action='store_true', help='без сути простыми словами (локальная модель)')
     args = parser.parse_args()

@@ -5,12 +5,33 @@
 и где выбрасывает результат проверки. Функций на схеме нет: свои вызовы раскрыты на месте,
 наружу выходят только действия над сущностями. Любой язык — через tree-sitter.
 
+## Команда: `code-map <папка>`
+
 ```bash
-PYTHONPATH=py_modules python -m code_.map.code_map processors/Nuvei --out /tmp/nuvei_map [--png]
-# index.html — страница (Mermaid с CDN + таблица находок)
-# artifact.html — то же без <html>/<head> и скрипта: для артефакта claude.ai (Mermaid рисует он сам)
-# model.json — сценарии, шаги, ключи, находки; data.mmd, overview.mmd — схемы отдельно
+code-map processors/Nuvei                # → ~/code-maps/Nuvei/index.html (путь — последней строкой)
+code-map processors/Nuvei --no-describe  # без описаний моделью: за секунду, подписи из кода
+code-map a/ b/ --out /tmp/map --title App
 ```
+
+В Claude Code — `/code-map <папка>`: строит, публикует `artifact.html` артефактом и присылает
+ссылку (skill `skills/code-map/SKILL.md`). Команда — `skills/code-map/code-map`, ссылки на неё и
+на skill стоят в `~/.local/bin/code-map` и `~/.claude/skills/code-map`; на новой машине:
+
+```bash
+ln -sfn ~/PycharmProjects/py_modules/skills/code-map/code-map ~/.local/bin/code-map
+ln -sfn ~/PycharmProjects/py_modules/skills/code-map ~/.claude/skills/code-map
+```
+
+⚠ Время — почти всё на описаниях: новая папка — минуты (gx10, ~15 с на функцию, по две
+разом), сама сборка — меньше секунды (Nuvei, 30 файлов: 0,8 с). Описания в кеше по тексту
+функции: после правок модель зовётся только для изменённых. Каталог по умолчанию —
+`CODE_MAP_HOME` (`~/code-maps`).
+
+Что в каталоге: `index.html` — страница (Mermaid с CDN); `artifact.html` — то же без
+`<html>/<head>` для артефакта claude.ai; `model.json` — сценарии, шаги, ключи, находки.
+Видна одна вкладка «Что делает» (`CODE_MAP_RENDER_TABS`); остальные виды
+(`CODE_MAP_RENDER_VIEWS`: последовательность, классы, граф вызовов) не строятся, пока их нет в
+показываемых.
 
 ## Конвейер
 
