@@ -166,7 +166,7 @@ def code_map_render_tree_legend() -> str:
     """Легенда: кнопка у правого края и выезжающая панель — иконки дерева, формы схем, находки."""
     tree_rows = [('folder', 'папка — клик по имени: логика папки, ▾ — свернуть'),
                  ('file', 'файл — клик: логика файла, ▾ — его классы и функции'),
-                 ('class', 'класс'), ('function', 'функция'), ('entry', 'функция-вход')]
+                 ('class', 'класс'), ('function', 'функция')]
     shapes = ''.join(f'<li><svg class="shape" viewBox="0 0 44 22" aria-hidden="true">{_LEGEND_SHAPES[kind]}</svg>'
                      f'<span>{html.escape(row[3])}</span></li>' for kind, row in CODE_MAP_RENDER_TREE_SHAPES.items())
     icons = ''.join(f'<li>{_icon(name)}<span>{html.escape(text)}</span></li>' for name, text in tree_rows)
@@ -180,7 +180,6 @@ def code_map_render_tree_legend() -> str:
             '<li><svg class="shape" viewBox="0 0 44 22" aria-hidden="true"><path d="M3 11h34m-5-4 5 4-5 4" fill="none"'
             ' stroke="currentColor" stroke-dasharray="3 3"/></svg><span>пунктирная стрелка — данные читаются</span></li>'
             '<li><span class="glyph">function</span><span>функция (подпись рамки на схеме файла)</span></li>'
-            '<li><span class="glyph">▶ вход</span><span>функция-вход: её вызывает фреймворк (контроллер, очередь, CLI), с неё начинается сценарий</span></li>'
             '<li><span class="glyph">▤</span><span>файл (на схеме папки)</span></li></ul>'
             '<h3>Находки</h3><ul><li><span class="dot crit"></span><span>дефект</span></li>'
             '<li><span class="dot warn"></span><span>риск</span></li><li><span class="dot minor"></span><span>мелочь</span></li>'
@@ -222,7 +221,7 @@ def _code_map_render_tree_members(funcs: list, path: str) -> str:
     for cls, members in groups.items():
         leaves = ''.join(
             f'<li><button type="button" class="node member" data-file="{html.escape(path)}" data-line="{func["line"]}">'
-            f'{_icon("entry" if func["entry"] else "function")}<span class="name">{html.escape(func["name"])}()</span>'
+            f'{_icon("function")}<span class="name">{html.escape(func["name"])}()</span>'
             f'</button></li>' for func in members)
         if cls:
             rows.append(f'<li><span class="node cls">{_icon("class")}<span class="kw">class</span><span class="name">{html.escape(cls)}</span></span>'
@@ -654,7 +653,7 @@ CODE_MAP_RENDER_TREE_JS = '''
       var f = data.flows[id];
       if (f.cls && f.cls !== cls) { cls = f.cls; rows.push('<li class="grp">' + ico('class') + '<span class="kw">class</span><span>' + esc(cls) + '</span></li>'); }
       rows.push('<li><button type="button" class="pick' + (id === state.fn ? ' on' : '') + (f.cls ? ' in' : '') +
-        '" data-fn="' + esc(id) + '">' + ico(f.entry ? 'entry' : 'function') + '<span>' + esc(f.name) + '()</span></button></li>');
+        '" data-fn="' + esc(id) + '">' + ico('function') + '<span>' + esc(f.name) + '()</span></button></li>');
     });
     return '<h3>' + (cls ? 'Класс и функции' : 'Функции') + '</h3><ul>' + rows.join('') + '</ul>';
   }
