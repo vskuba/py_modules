@@ -39,9 +39,14 @@ def dsh_fanout_log_start(out_dir: str, index: int, row: dict, title: str = '', t
     """Задача номер `index` (с нуля) получила карточку — записать до того, как ждать ответ.
 
     `text` — задание: в журнал идёт его отпечаток (`task`), по нему повторный `fanout`
-    узнаёт ту же раздачу (`dsh_fanout_log_same`).
+    узнаёт ту же раздачу (`dsh_fanout_log_same`). Ставим и флаг `fmt`: требовало ли
+    задание формат «SUMMARY:» — по нему `collect` проверит ответ правилом, даже когда
+    текст задания в журнал не ложится (03.12).
     """
-    _update(out_dir, index, {**row, 'title': title, 'state': 'running', 'task': dsh_fanout_log_print(text)})
+    from dsh_.dsh_board import dsh_board_brief_demanded  # ленивый: dsh_board зовёт этот модуль
+    _update(out_dir, index, {**row, 'title': title, 'state': 'running',
+                             'task': dsh_fanout_log_print(text),
+                             'fmt': 1 if dsh_board_brief_demanded(text) else 0})
 
 
 def dsh_fanout_log_print(text: str) -> str:
@@ -85,9 +90,12 @@ def dsh_fanout_log_collect(out_dir: str, timeout: float = 3600, *,
     """Дособрать раздачу: дождаться недописанных карточек и записать их ответы.
 
     Returns:
-        Строки журнала после сбора; у недождавшихся `state` остаётся `running`.
+        Строки журнала после сбора; у недождавшихся `state` остаётся `running`. Ответ,
+        не прошедший правило `dsh_board_answer_incomplete`, помечен строкой
+        `incomplete` с `reason`: ответ оборвался, а задача требовала формат (03.12).
     """
-    from dsh_.dsh_board import dsh_board_inbox_take, dsh_board_turns, dsh_board_working  # ленивый: dsh_board зовёт этот модуль
+    from dsh_.dsh_board import (DSH_BOARD_BRIEF_ASK, dsh_board_answer_incomplete,  # ленивый: dsh_board зовёт этот модуль
+                                dsh_board_inbox_take, dsh_board_turns, dsh_board_working)
     from dsh_.dsh_session import dsh_session_answer_last, dsh_session_find
     deadline = time.time() + timeout
     while True:
@@ -104,15 +112,42 @@ def dsh_fanout_log_collect(out_dir: str, timeout: float = 3600, *,
                     answer, error = dsh_session_answer_last(session, base=base) or '', ''
                 except DshApiError as failure:
                     answer, error = '', f'{type(failure).__name__}: {failure}'
-                dsh_fanout_log_done(out_dir, index, {**row, 'answer': answer, 'error': error})
+                why = dsh_board_answer_incomplete(answer,
+                                                  DSH_BOARD_BRIEF_ASK if row.get('fmt', 1) else '') if not error else ''
+                dsh_fanout_log_done(out_dir, index, {**row, 'answer': answer, 'error': error,
+                                                     **({'incomplete': True, 'reason': why} if why else {})})
                 if answer:
                     # Ответ забран в файл — во «входящих» его больше нет, как после `ask`.
                     with contextlib.suppress(DshApiError, OSError):
                         dsh_board_inbox_take(session, dsh_board_turns(dsh_session_find(session, base=base)))
                         dsh_wait_done(session)
         if not (pending & busy) or time.time() >= deadline:
+            _flag_done_answers(out_dir)
             return dsh_fanout_log_read(out_dir)
         time.sleep(DSH_FANOUT_LOG_POLL)
+
+
+def _flag_done_answers(out_dir: str) -> None:
+    """Ответы, которые `fanout` дописал сам, — тем же правилом: оборваная строка видна теперь.
+
+    `collect` — последний, кто трогает раздачу, поэтому проверяем тут и строки, закрытые
+    самим `fanout` до правила: в старом журнале флага `fmt` нет — считаем, что формат
+    требовался (`fanout --out-dir` добавляет его к каждому заданию). Строку с ошибкой не
+    трогаем: там виден сбой, а не ответ.
+    """
+    from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, dsh_board_answer_incomplete  # ленивый: dsh_board зовёт этот модуль
+    for index, row in enumerate(dsh_fanout_log_read(out_dir)):
+        if row.get('state') != 'done' or row.get('incomplete'):
+            continue
+        path = row.get('out') or os.path.join(out_dir, f'{index + 1}.md')
+        try:
+            with open(path, encoding='utf-8', errors='replace') as handle:
+                answer = handle.read()
+        except OSError:
+            continue
+        why = dsh_board_answer_incomplete(answer, DSH_BOARD_BRIEF_ASK if row.get('fmt', 1) else '')
+        if why:
+            _update(out_dir, index, {'incomplete': True, 'reason': why})
 
 
 def _update(out_dir: str, index: int, patch: dict) -> None:

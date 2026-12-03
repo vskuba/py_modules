@@ -5,11 +5,12 @@
 """
 import subprocess
 import sys
+import time
 
 import pytest
 
 from claude_.hook import claude_hook_dsh_wait as gate
-from dsh_ import dsh_board, dsh_session, dsh_wait
+from dsh_ import dsh_board, dsh_saving, dsh_session, dsh_wait
 
 OWNER = 'orch-1'
 
@@ -105,10 +106,39 @@ def test_gate_silent_for_cancelled_card(home):
     assert gate.claude_hook_dsh_wait_check({'session_id': OWNER}) == ''
 
 
-def test_gate_silent_for_cancelled_card(home):
-    """Отменённая карточка заставу не занимает: `cancel` снял метку — ждать нечего, ход свободен."""
-    card = 'continuous-cccc0001'
-    dsh_wait.dsh_wait_expect(card, owner=OWNER)
-    assert '1 шт.' in gate.claude_hook_dsh_wait_check({'session_id': OWNER})   # до отмены бдит
-    dsh_wait.dsh_wait_done(card)                       # как это делает `dsh-board cancel <карточка>`
+def _goal_on_board(monkeypatch, card, *, turns, status='active'):
+    """Цель на доске без метки: карточку завела эта сессия, кругов `turns`, ждун не запущен."""
+    dsh_saving.dsh_saving_owner_mark(card, owner=OWNER)
+    monkeypatch.setattr(dsh_board, 'dsh_board_state', lambda session='', **kw:
+                        {'robots': [card], 'archived': [],
+                         'goals': [{'id': 'goal-x', 'session': card,
+                                    'status': status, 'text': 'сверить выгрузку'}]})
+    monkeypatch.setattr(dsh_board, 'dsh_board_working', lambda **kw: [])
+    items = [{'sessionId': card, 'cwd': '/srv/project', 'running': False,
+              'updatedAt': time.time() * 1000,
+              'projections': {'values': {'title': 'сверка',
+                                         'sessionStats': {'turns': turns},
+                                         'inbox': {'next-turn': [], 'next-step': []}}}}]
+    monkeypatch.setattr(dsh_session, 'dsh_session_list', lambda **kw: items)
+    monkeypatch.setattr(dsh_board, 'dsh_session_list', lambda **kw: items)
+
+
+def test_gate_counts_goal_card_answered_without_waiter(home, monkeypatch):
+    """03.12: goal без метки на своей карточке — та же задача сессии: застава ход держит.
+
+    Lead положил три goal'а `--quota 1` на свои карточки — ход отпускался, ждун говорил
+    «ждать было нечего», а ответы не собирались никуда.
+    """
+    _goal_on_board(monkeypatch, 'continuous-goal1111', turns=1)
+
+    text = gate.claude_hook_dsh_wait_check({'session_id': OWNER})
+
+    assert '1 шт. (goal1111)' in text
+    assert 'dsh-board wait' in text
+
+
+def test_gate_silent_for_goal_between_rounds(home, monkeypatch):
+    """Праздная периодическая цель (круг не идёт, ответа непрочитанного нет) `Stop` не цепляет."""
+    _goal_on_board(monkeypatch, 'continuous-goal2222', turns=0)
+
     assert gate.claude_hook_dsh_wait_check({'session_id': OWNER}) == ''

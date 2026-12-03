@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from dsh_ import dsh_board, dsh_session, dsh_wait
+from dsh_ import dsh_board, dsh_saving, dsh_session, dsh_wait
 from dsh_.dsh_api import DshApiUnreachable
 
 
@@ -586,9 +586,22 @@ def test_half_thought_answer_is_flagged_incomplete(home, monkeypatch):
 
     assert row['session'] == 'continuous-half00001'
     assert row.get('incomplete') is True
+    assert row['reason'] == 'нет SUMMARY'                    # причину называет то же правило, что и `revive`
     # ответ при этом забран как обычно: файл на месте, метка снята — ждун не виснет.
     assert (home / 'out' / 'continuous-half00001.md').exists()
     assert dsh_wait.dsh_wait_pending('orch-half') == []
+
+
+def test_answer_ending_on_colon_is_flagged_precisely(home, monkeypatch):
+    """03.12: строка итога есть, но реплика встала на двоеточии — ждун называет причину точнее.
+
+    Именно так выглядит круг, который срезала сетевая ошибка: `turn/end` «completed»,
+    а в ответе «…then commit:» — без `reason` ждун показал бы «ответ без SUMMARY» мимо дела.
+    """
+    row = _half_answer_row(home, monkeypatch, 'continuous-half00004', 'orch-half',
+                           'SUMMARY: обзор готов\n\nFinal diff review, then commit:', fmt=True)
+
+    assert row.get('incomplete') is True and row['reason'] == 'обрван на ":"'
 
 
 def test_answer_with_summary_is_not_flagged(home, monkeypatch):
@@ -605,3 +618,76 @@ def test_half_thought_without_format_demand_is_not_flagged(home, monkeypatch):
                            'Let me re-read `dsh_session_turn_reply` precisely:', fmt=False)
 
     assert not row.get('incomplete')
+
+
+# ── цели на доске без метки: ждун и застава смотрят и на цели (грабель 03.12) ──
+
+def _goal_card(home, monkeypatch, card, owner, *, text='сверить отчёт', answer='готово',
+               status='active', answered_after=0.3):
+    """Карточка с целью `owner` на доске и без метки; через `answered_after` с — круг кончен.
+
+    Так goal'ы выглядят для ждуна, если их кладу не `add`-ом из сессии (из окна доски,
+    или `add`-ом до метки): в `dsh-board.expected.json` пусто, работает реестр заводил.
+    """
+    dsh_saving.dsh_saving_owner_mark(card, owner=owner)
+    goal = {'id': 'goal-' + card[-6:], 'session': card, 'status': status, 'text': text}
+    t0 = time.time()
+    done = lambda: time.time() - t0 > answered_after
+    monkeypatch.setattr(dsh_wait, 'DSH_WAIT_POLL', 0.05)
+    _board(monkeypatch, state={'robots': [card], 'archived': [], 'goals': [goal]},
+           items=lambda: [_item(card, running=not done(), turns=int(done()))],
+           history=lambda session, span=2, **kw: _end(t0 + answered_after) if done() else [])
+    _took_fast(monkeypatch, text=answer)
+
+
+def test_goal_without_mark_wakes_the_waiter(home, monkeypatch):
+    """03.12: цель без метки — задача заводила карточки: ждун ждёт её и забирает ответ.
+
+    Lead завёл три goal'а `--quota 1` и запустил `wait --out-dir` — тот сказал «ждать было
+    нечего», карточки работали, ответы ушли в никуда. Требование формата из текста цели
+    действует тем же правилом неполноценности, что и метка с `fmt`.
+    """
+    _goal_card(home, monkeypatch, 'continuous-goal0001', 'orch-goal',
+               text='сверить выгрузку\n\n' + dsh_board.DSH_BOARD_BRIEF_ASK,
+               answer='SUMMARY: сверка готова\n\nFinal diff review, then commit:')
+
+    rows = dsh_wait.dsh_wait_run('orch-goal', str(home / 'out'), timeout=10)
+
+    assert [row['session'] for row in rows] == ['continuous-goal0001']
+    assert rows[0].get('incomplete') is True and rows[0]['reason'] == 'обрван на ":"'
+    assert (home / 'out' / 'continuous-goal0001.md').exists()
+
+
+def test_goal_of_another_session_is_not_waited(home, monkeypatch):
+    """Цель на чужой карточке — не наша задача: ждун не находит её и выходит сразу."""
+    _goal_card(home, monkeypatch, 'continuous-fore0001', 'chuzhij-lead', answered_after=0)
+
+    started = time.time()
+    assert dsh_wait.dsh_wait_run('orch-svoy', str(home / 'out'), timeout=30) == []
+    assert time.time() - started < 5
+
+
+def test_periodic_goal_delivers_answer_once(home, monkeypatch):
+    """Периодическая цель (всегда `active`) отдаётся один раз: иначе ждун висел бы на ней до `timeout`."""
+    _goal_card(home, monkeypatch, 'continuous-per00001', 'orch-per', answered_after=0)
+
+    started = time.time()
+    rows = dsh_wait.dsh_wait_run('orch-per', str(home / 'out'), timeout=30)
+
+    assert len(rows) == 1 and time.time() - started < 5
+
+
+def test_gap_lists_goal_card_with_unread_answer(home, monkeypatch):
+    """Заставе цели тоже в счёт: goal без метки ответил, живого ждуна нет — ход держать."""
+    _goal_card(home, monkeypatch, 'continuous-gap00001', 'orch-gap', answered_after=0)
+    monkeypatch.setattr(dsh_board, 'dsh_board_working', lambda **kw: [])
+
+    assert dsh_wait.dsh_wait_waiter_gaps('orch-gap') == ['continuous-gap00001']
+
+
+def test_gap_skips_goal_that_is_between_rounds(home, monkeypatch):
+    """Праздная периодическая цель (ни круга, непрочитанного ответа) не цепляет `Stop` вечно."""
+    _goal_card(home, monkeypatch, 'continuous-idle0001', 'orch-idle', answered_after=3600)
+    monkeypatch.setattr(dsh_board, 'dsh_board_working', lambda **kw: [])
+
+    assert dsh_wait.dsh_wait_waiter_gaps('orch-idle') == []

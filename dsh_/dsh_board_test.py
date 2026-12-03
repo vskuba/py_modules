@@ -823,3 +823,296 @@ def test_model_of_with_two_models_is_not_none(monkeypatch):
     monkeypatch.setattr(dsh_board, 'dsh_board_state', lambda *a_, **k: {
         'models': [a, b], 'motors': [], 'chain': [{'model': a}] * 4})
     assert dsh_board.dsh_board_model_of('s') == b
+
+
+# ── оборванный ответ: правило одно на всех, продолжение — через доску (грабель 03.12) ──
+
+def test_answer_rule_names_the_break():
+    """Правило отвечает одной причиной: пусто/без итога — 'нет SUMMARY', хвост на «:» — точнее."""
+    ask = dsh_board.DSH_BOARD_BRIEF_ASK
+    assert dsh_board.dsh_board_answer_incomplete('Fixing a typo in a comment', ask) == 'нет SUMMARY'
+    assert dsh_board.dsh_board_answer_incomplete('Final diff review, then commit:', ask) == 'нет SUMMARY'
+    assert dsh_board.dsh_board_answer_incomplete('', ask) == 'нет SUMMARY'
+    assert dsh_board.dsh_board_answer_incomplete('SUMMARY: обзор готов\n\nCommit:', ask) == 'обрван на ":"'
+    assert dsh_board.dsh_board_answer_incomplete('SUMMARY: обзор**:\n', ask) == 'обрван на ":"'
+    assert not dsh_board.dsh_board_answer_incomplete('SUMMARY: готово\n\nдетали', ask)
+    assert not dsh_board.dsh_board_answer_incomplete('Ничего не нашёл:', '')    # формат не требовали
+    assert not dsh_board.dsh_board_answer_incomplete('', '')                    # ответа и не ждали
+
+
+def _half_answer_board(sandbox, monkeypatch, card='card-1', seq=42, ago=300, kind='error',
+                       answer='Final diff review, then commit:', goals=(), tail=(), events=None,
+                       pairs=None):
+    """Робот-карточка, круг которой кончился причиной `kind`; ответ — половина мысли, его никто не ждёт.
+
+    Хвост журнала — «нормальный» `turn/end` (не `interrupted`): для бокса задача кажется
+    сделанной. Пара кругов подставная: задача-клад доски с требованием формата; вызовы
+    пары считаются в `pairs` — дешёвый фильтр обязан проходить без него.
+    """
+    import time
+    posts = []
+
+    def post(route, body, **_kw):
+        posts.append((route, body))
+        if route == 'continuous-agent.tool':
+            return {'value': {'goals': [{'id': 'goal-9', 'session': card,
+                                         'text': body['args']['text'], 'status': 'active'}]}}
+        return {}
+
+    monkeypatch.delenv('CLAUDE_CODE_SESSION_ID', raising=False)
+    monkeypatch.setattr(dsh_board, 'dsh_api_post', post)
+    monkeypatch.setattr(dsh_board, 'dsh_api_get', lambda route, **kw: {
+        'workspaces': [], 'robots': [card], 'archived': [], 'goals': list(goals),
+        'models': [MODEL], 'sessionModel': MODEL})
+    monkeypatch.setattr(dsh_board, 'dsh_session_list', lambda **kw: [
+        {'sessionId': card, 'running': False, 'updatedAt': (time.time() - ago) * 1000}])
+    end = {'type': 'turn/end', 'seq': seq, 'time': (time.time() - ago) * 1000,
+           'data': {'reason': {'kind': kind}}}
+    history = events if events is not None else [end] + list(tail)
+    monkeypatch.setattr(dsh_board, 'dsh_session_history', lambda s, span=2, **kw: list(history))
+    monkeypatch.setattr(dsh_board, 'dsh_session_cursor', lambda session, **_kw: 11)
+
+    def pair(session, **_kw):
+        if pairs is not None:
+            pairs.append(session)
+        return {'task': 'доведи задачу' + dsh_board.DSH_BOARD_BRIEF_ASK, 'answer': answer, 'via': 'goal'}
+
+    monkeypatch.setattr(dsh_board, 'dsh_session_round_pair', pair)
+    monkeypatch.setattr(dsh_session, 'dsh_api_call',
+                        lambda route, body, **_kw: sandbox.calls.append((route, body)) or {})
+    return posts
+
+
+def test_resume_dry_lists_cut_answer_rounds(sandbox, monkeypatch):
+    """`revive --dry` видит круг, конченный сетевой ошибкой с половинным ответом: строка с причиной.
+
+    03.12: весь ответ — «…then commit:», а прежний `revive` таких не видел вовсе:
+    `turn/end` не `interrupted` — значит, «не оборван». Копия репо — при строке.
+    """
+    posts = _half_answer_board(sandbox, monkeypatch)
+    _dsh_json(sandbox.meta, {'card-1': _tree()})
+
+    rows = dsh_board.dsh_board_resume(dry=True, base='http://h')
+
+    assert len(rows) == 1 and rows[0]['session'] == 'card-1'
+    assert rows[0]['reason'] == 'нет SUMMARY' and rows[0]['worktree'] == COPY
+    assert not posts and not sandbox.calls                    # `--dry` — только посмотреть
+
+
+def test_resume_continues_cut_answer_on_board_not_by_prompt(sandbox, monkeypatch):
+    """Продолжение оборванного ответа — клад в бокс (`quotaRounds: 1`), а не прямой промпт.
+
+    Прямой промпт спящей карточке лёг бы в журнал и круг бы не начал — та чёрная дыра,
+    в которую пропала ручная подсказка 03.12. Ждун заводилы перевзводится с `fmt`.
+    """
+    from dsh_ import dsh_saving, dsh_wait
+    posts = _half_answer_board(sandbox, monkeypatch)
+    dsh_saving.dsh_saving_owner_mark('card-1', owner='orch-7')
+
+    rows = dsh_board.dsh_board_resume(base='http://h')
+
+    adds = [body for route, body in posts if route == 'continuous-agent.tool']
+    assert len(adds) == 1 and adds[0]['name'] == 'continuous_add'
+    assert adds[0]['args']['text'].startswith(dsh_board.DSH_BOARD_CONTINUE_TEXT)
+    assert adds[0]['args']['model'] == MODEL and adds[0]['args']['quotaRounds'] == 1
+    assert not [c for c in sandbox.calls if c[0] == 'session/prompt']     # молчаливой дыры нет
+    assert dsh_wait.dsh_wait_pending('orch-7') == ['card-1']              # ждун вернулся к заводиле
+    assert dsh_board.dsh_board_resume(base='http://h') == []              # второй проход не трогает
+
+
+def test_resume_skips_card_with_live_goal(sandbox, monkeypatch):
+    """На доске незакрытая цель карточки — продолжение поставит очередь, не `revive`."""
+    _half_answer_board(sandbox, monkeypatch,
+                       goals=[{'id': 'g1', 'session': 'card-1', 'status': 'active'}])
+    assert dsh_board.dsh_board_resume(dry=True, base='http://h') == []
+
+
+def test_resume_skips_round_someone_already_continued(sandbox, monkeypatch):
+    """После конца круга карточку уже тронули — репликой человека или кладом доски: обрыв не наш."""
+    _half_answer_board(sandbox, monkeypatch, tail=[
+        {'type': 'user/message', 'seq': 43, 'data': {'source': {'kind': 'user'}}}])
+    assert dsh_board.dsh_board_resume(dry=True, base='http://h') == []
+    _half_answer_board(sandbox, monkeypatch, tail=[
+        {'type': 'agent/inbox/spliced', 'seq': 43, 'data': {'target': 'next-turn', 'text': 'продолжай'}}])
+    assert dsh_board.dsh_board_resume(dry=True, base='http://h') == []
+
+
+def test_resume_does_not_page_completed_round_with_reply(sandbox, monkeypatch):
+    """`completed` с репликой в окне — целый круг: до страницы журнала `revive` не доходит.
+
+    Иначе ручное `--dry` по хосту на 577 карточек было бы по кругу страниц на каждую.
+    """
+    import time
+    pairs = []
+    _half_answer_board(sandbox, monkeypatch, kind='completed', pairs=pairs, events=[
+        {'type': 'assistant/message', 'seq': 40, 'data': {'text': 'SUMMARY: готово'}},
+        {'type': 'turn/end', 'seq': 42, 'time': time.time() * 1000,
+         'data': {'reason': {'kind': 'completed'}}}])
+
+    assert dsh_board.dsh_board_resume(dry=True, base='http://h') == []
+    assert not pairs                                          # и пару кругов не собирали
+
+
+def test_resume_reports_refused_place_instead_of_swallowing(sandbox, monkeypatch):
+    """Клад не лёг (карточка не жива) — `revive` называет причину с подсказкой, а не молчит.
+
+    Прежний тихий промпт в этом месте и был чёрной дырой; теперь строка с `error`,
+    метка не снята — следующий вызов попробует снова.
+    """
+    _half_answer_board(sandbox, monkeypatch)
+
+    def tool(session, name, args, *, base=None):
+        raise dsh_board.DshApiError(f'robot {session} is not live')
+
+    monkeypatch.setattr(dsh_board, 'dsh_board_tool', tool)
+
+    rows = dsh_board.dsh_board_resume(base='http://h')
+
+    assert '--model' in rows[0]['error'] and 'не жива' in rows[0]['error']
+    assert dsh_board.dsh_board_resume(base='http://h') != []  # обрыв не снят — попробует снова
+
+
+def test_box_place_refuses_when_model_not_named(sandbox, monkeypatch):
+    """Модель карточки не названа — цель шла бы «неположенной»: громкий отказ с подсказкой `add`."""
+    monkeypatch.setattr(dsh_board, 'dsh_board_model_of', lambda session, **kw: None)
+    monkeypatch.setattr(dsh_board, 'dsh_session_cursor', lambda session, **_kw: 11)
+
+    with pytest.raises(dsh_board.DshBoardError, match='--model'):
+        dsh_board.dsh_board_ask('card-1', 'задача', timeout=5)
+    assert not sandbox.calls                                  # прямого промпта вместо клада нет
+
+
+def test_box_place_refuses_when_card_not_live(sandbox, monkeypatch):
+    """Доска не принимает задачу от мёртвого агента (`not live`) — отказ с подсказкой, не промпт."""
+    monkeypatch.setattr(dsh_board, 'dsh_board_model_of', lambda session, **kw: MODEL)
+    monkeypatch.setattr(dsh_board, 'dsh_session_cursor', lambda session, **_kw: 11)
+    monkeypatch.setattr(dsh_session, 'dsh_api_call',
+                        lambda route, body, **_kw: sandbox.calls.append((route, body)) or {})
+
+    def tool(session, name, args, *, base=None):
+        raise dsh_board.DshApiError(f'robot {session} is not live')
+
+    monkeypatch.setattr(dsh_board, 'dsh_board_tool', tool)
+
+    with pytest.raises(dsh_board.DshBoardError, match='не жива'):
+        dsh_board.dsh_board_ask('card-1', 'задача', timeout=5)
+    assert not [c for c in sandbox.calls if c[0] == 'session/prompt']
+
+
+def test_fanout_flags_half_answer_in_results(sandbox, monkeypatch):
+    """`fanout` сам замечает половину мысли в ответе: строка с `incomplete` и причиной."""
+    ask = dsh_board.DSH_BOARD_BRIEF_ASK
+    _box(monkeypatch, sandbox, {'первая' + ask: 'SUMMARY: ровно\n\nCommit:',
+                               'вторая' + ask: 'SUMMARY: ок\n\nготово'})
+    rows = dsh_board.dsh_board_fanout([{'cwd': '/p/1', 'text': 'первая' + ask},
+                                       {'cwd': '/p/2', 'text': 'вторая' + ask}], 5)
+    assert rows[0].get('incomplete') and rows[0]['reason'] == 'обрван на ":"'
+    assert not rows[1].get('incomplete')
+
+
+def test_cli_fanout_with_out_dir_exits_5_on_cut_answer(sandbox, monkeypatch, capsys):
+    """CLI `fanout --out-dir`: оборванный ответ — ⚠ с подсказкой в сводке, файл цел, выход 5."""
+    tasks = sandbox.tmp / 'tasks.json'
+    tasks.write_text(json.dumps([{'text': 'раз'}, {'text': 'два'}]), encoding='utf-8')
+    monkeypatch.setattr(dsh_board_cli, 'dsh_fanout_log_same', lambda *a, **kw: False)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_fanout',
+                        lambda task_list, timeout, on_start=None, on_done=None, **kw: [
+                            {'session': 'card-1', 'error': '', 'answer': 'SUMMARY: ок\n\nготово'},
+                            {'session': 'card-2', 'error': '', 'answer': 'SUMMARY: ок\n\nCommit:',
+                             'incomplete': True, 'reason': 'обрван на ":"'}])
+
+    rc = dsh_board_cli_main(['fanout', str(tasks), '--out-dir', str(sandbox.tmp / 'out'), '--timeout', '5'])
+
+    out = capsys.readouterr().out
+    assert rc == 5
+    assert '⚠ card-2 — ответ оборван на ":"' in out
+    assert 'dsh-board ask card-2 "continue the task to completion"' in out
+    assert 'полный ответ' in out                              # файл с тем, что пришло, — на месте
+
+
+def test_cli_collect_flags_cut_answer_with_exit_5(sandbox, monkeypatch, capsys):
+    """CLI `collect`: дописанный без итога ответ — ⚠ в сводке раздачи, выход 5.
+
+    Журнал настоящий: строки закрыты `fanout`-ом до правки (`_flag_done_answers` их
+    добирает правилом), хост трогать нечего — все карточки уже `done`."""
+    from dsh_ import dsh_fanout_log
+    out_dir = str(sandbox.tmp / 'out')
+    answers = ['Fixing a typo in a comment:Final diff review, then commit:', 'SUMMARY: мало\n\nдетали']
+    for n, answer in enumerate(answers):
+        dsh_fanout_log.dsh_fanout_log_start(
+            out_dir, n, {'session': f'card-{n + 1}'}, 'а' if n == 0 else 'б',
+            ('раз' if n else 'два') + dsh_board.DSH_BOARD_BRIEF_ASK)
+        dsh_fanout_log.dsh_fanout_log_done(out_dir, n, {'answer': answer})
+    monkeypatch.setattr(dsh_board, 'dsh_board_working', lambda **kw: [])
+
+    rc = dsh_board_cli_main(['collect', out_dir])
+
+    out = capsys.readouterr().out
+    assert rc == 5
+    assert '⚠ а — ответ без SUMMARY' in out
+    assert '⚠ б —' not in out                                # годный ответ — без пометки
+
+
+def test_cli_wait_names_colon_break(sandbox, monkeypatch, capsys):
+    """CLI `wait` с `reason` от правила: подсказка говорит про «:», а не про отсутствующий итог."""
+    monkeypatch.setattr(dsh_board_cli, 'dsh_wait_run', lambda *a, **kw: [
+        {'session': 'card-9', 'title': 'обзор', 'out': str(sandbox.tmp / 'c9.md'),
+         'brief': 'Commit:', 'incomplete': True, 'reason': 'обрван на ":"'}])
+
+    rc = dsh_board_cli_main(['wait', '--out-dir', str(sandbox.tmp / 'out'), '--session', 'o1'])
+
+    assert rc == 5
+    assert '⚠ обзор — ответ оборван на ":"' in capsys.readouterr().out
+
+
+def test_cli_revive_names_reason_and_dirty_copy(sandbox, monkeypatch, capsys):
+    """CLI `revive --dry`: строка карточки — с причиной обрыва; у worktree-карточки — грязь копии."""
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_resume', lambda dry=False, **kw: [
+        {'session': 'card-1', 'title': 'обзор', 'reason': 'нет SUMMARY', 'worktree': COPY},
+        {'session': 'card-2', 'title': 'сборка', 'reason': 'interrupted'}])
+    _dsh_json(sandbox.meta, {'card-1': _tree()})
+    monkeypatch.setattr(dsh_board_cli, 'dsh_worktree_dirt', lambda path: ['a.py', 'b.py'])
+
+    rc = dsh_board_cli_main(['revive', '--dry'])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert '🤖 обзор — ответ оборван: нет SUMMARY, продолжим' in out
+    assert f'в копии {COPY}: незакоммиченных файлов: 2' in out
+    assert '🤖 сборка — круг оборван перезапуском хоста, продолжим' in out
+
+
+def test_cli_add_marks_wait_like_ask(sandbox, monkeypatch, capsys):
+    """03.12: `add` из сессии Claude Code ставит метку «ждём ответ», как `ask`.
+
+    Lead положил goal'ы через `add`, запустил `wait --out-dir` — тот сказал «ждать было
+    нечего»: ждун видел только метки, а целей он не знал. Теперь у цели та же метка,
+    `fmt` — по требованию формата в её тексте.
+    """
+    from dsh_ import dsh_wait
+    monkeypatch.setenv('CLAUDE_CODE_SESSION_ID', 'orch-add')
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_model_of', lambda session, **kw: MODEL)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_tool',
+                        lambda session, name, args, **kw: {'goals': [{'id': 'goal-9'}]})
+
+    rc = dsh_board_cli_main(['add', 'card-1', 'сверить выгрузку\n\n' + dsh_board.DSH_BOARD_BRIEF_ASK])
+
+    assert rc == 0
+    marks = json.loads((sandbox.home / dsh_wait.DSH_WAIT_FILE).read_text(encoding='utf-8'))
+    assert marks['card-1']['owner'] == 'orch-add' and marks['card-1'].get('fmt')
+    capsys.readouterr()
+
+
+def test_cli_add_from_terminal_leaves_no_mark(sandbox, monkeypatch, capsys):
+    """Человеческий `add` из терминала (без `CLAUDE_CODE_SESSION_ID`) — ждать некому, метки нет."""
+    from dsh_ import dsh_wait
+    monkeypatch.delenv('CLAUDE_CODE_SESSION_ID', raising=False)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_model_of', lambda session, **kw: MODEL)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_tool',
+                        lambda session, name, args, **kw: {'goals': [{'id': 'goal-9'}]})
+
+    rc = dsh_board_cli_main(['add', 'card-1', 'проверить сборку'])
+
+    assert rc == 0
+    assert not (sandbox.home / dsh_wait.DSH_WAIT_FILE).exists()
+    capsys.readouterr()

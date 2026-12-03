@@ -24,10 +24,11 @@ import sys
 import time
 
 from dsh_.dsh_api import DSH_API_ADDR_DEFAULT, DshApiError
-from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_GC_DAYS, dsh_board_brief_demanded, \
-    dsh_board_brief_missing, dsh_board_gc_auto, \
+from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_CONTINUE_TEXT, DSH_BOARD_GC_DAYS, \
+    dsh_board_answer_incomplete, dsh_board_gc_auto, \
     dsh_board_revive_auto, DSH_BOARD_WAIT_TIMEOUT, DshBoardDead, DshBoardError, DshBoardPending, \
-    dsh_board_ask, dsh_board_archive, dsh_board_brief, dsh_board_cancel, dsh_board_inbox, \
+    dsh_board_ask, dsh_board_archive, dsh_board_brief, dsh_board_brief_demanded, \
+    dsh_board_cancel, dsh_board_inbox, \
     dsh_board_inbox_count, dsh_board_inbox_take, \
     dsh_board_resume, dsh_board_turns, dsh_board_workspace_drop, \
     dsh_board_gc, dsh_board_eta, dsh_board_stats, dsh_board_verify, \
@@ -38,7 +39,8 @@ from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_GC_DAYS, dsh_board_bri
     dsh_board_worktree_test_ask
 from dsh_.dsh_fanout_log import (dsh_fanout_log_collect, dsh_fanout_log_done, dsh_fanout_log_same,
                                  dsh_fanout_log_start)
-from dsh_.dsh_wait import DSH_WAIT_OWNER_ENV, dsh_wait_done, dsh_wait_key, dsh_wait_run
+from dsh_.dsh_wait import DSH_WAIT_OWNER_ENV, dsh_wait_done, dsh_wait_expect, \
+    dsh_wait_key, dsh_wait_run
 from dsh_.dsh_mode import DSH_MODE_ALL, dsh_mode_get, dsh_mode_set
 from dsh_.dsh_saving import DSH_SAVING_OWNER_ENV, dsh_saving_badge, dsh_saving_report
 from dsh_.dsh_session import dsh_session_answer_last, dsh_session_asking, \
@@ -76,7 +78,7 @@ def dsh_board_cli_main(argv: list = None, prog: str = 'dsh-board') -> int:
     except DshBoardDead as dead:
         # Круг оборван и revive его не поднял: не «ещё работает» — ответа не будет,
         # карточку поднимает человек. Код отдельный, чтобы оркестратор не спутал с паузой.
-        print(f'{prog}: 💀 {dead}' + _dead_note(dead.session))
+        print(f'{prog}: 💀 {dead}' + _worktree_note(dead.session))
         return DSH_BOARD_EXIT_DEAD
     except DshBoardPending as pending:
         # Срок нашего ожидания вышел, субагент работает: не ошибка (код 0, не stderr).
@@ -130,14 +132,16 @@ def _run(args) -> int:
         if not isinstance(tasks, list):
             raise ValueError('fanout ждёт JSON-список задач')
         if not args.out_dir:
-            return _print(args, dsh_board_fanout(tasks, args.timeout, base=base), _fanout_text)
+            rows = dsh_board_fanout(tasks, args.timeout, base=base)
+            return _incomplete_exit(rows, _print(args, rows, _fanout_text))
         tasks = [{**task, 'text': task['text'] + DSH_BOARD_BRIEF_ASK} for task in tasks]
         # Та же раздача уже шла в этот каталог (перезапуск оркестратора убил прошлый fanout,
         # а не карточки) — подключиться и дождаться их, а не заводить копии.
         if not args.fresh and dsh_fanout_log_same(args.out_dir, tasks):
             print(f'та же раздача уже идёт в {args.out_dir} — жду её карточки, новых не завожу '
                   f'(--fresh — раздать заново)', file=sys.stderr)
-            return _print(args, dsh_fanout_log_collect(args.out_dir, args.timeout, base=base), _collect_text)
+            rows = dsh_fanout_log_collect(args.out_dir, args.timeout, base=base)
+            return _incomplete_exit(rows, _print(args, rows, _collect_text))
         # Журнал раздачи на диске — карточка сразу, ответ сразу: оборванный fanout
         # дособирается `collect`, а не теряет готовое.
         rows = dsh_board_fanout(
@@ -148,7 +152,7 @@ def _run(args) -> int:
         for index, row in enumerate(rows):
             row.update(out=os.path.join(args.out_dir, f'{index + 1}.md'), brief=dsh_board_brief(row['answer']))
             row.pop('answer')
-        return _print(args, rows, _fanout_text)
+        return _incomplete_exit(rows, _print(args, rows, _fanout_text))
 
     if command == 'wait':
         owner = args.session or os.environ.get(DSH_WAIT_OWNER_ENV) or ''
@@ -169,7 +173,7 @@ def _run(args) -> int:
 
     if command == 'collect':
         rows = dsh_fanout_log_collect(args.out_dir, args.timeout, base=base)
-        return _print(args, rows, _collect_text)
+        return _incomplete_exit(rows, _print(args, rows, _collect_text))
 
     if command == 'working':
         status = dsh_board_motors_busy(base=base)
@@ -270,9 +274,7 @@ def _run(args) -> int:
 
     if command == 'revive':
         rows = dsh_board_revive_auto(base=base) if args.auto else dsh_board_resume(args.dry, base=base)
-        verb = 'оборван' if args.dry else 'продолжен'
-        return _print(args, rows, lambda v: '\n'.join(f"🤖 {r['title'] or r['session']} — {verb}" for r in v)
-                      or 'оборванных агентских кругов нет')
+        return _print(args, rows, lambda v: _revive_text(v, args.dry))
 
     if command == 'answer':
         answer = dsh_session_answer_last(args.session, base=base)
@@ -312,8 +314,14 @@ def _run(args) -> int:
             model = dsh_board_model_of(args.session, base=base)
             if model:
                 facets['model'] = model
+        text = _text(args.text)
         value = dsh_board_tool(args.session, 'continuous_add',
-                               {'text': _text(args.text), **facets}, base=base)
+                               {'text': text, **facets}, base=base)
+        # Цель, заведённая из сессии Claude Code, — та же отдача задачи, что `ask`:
+        # без метки ждун на трёх goal'ах `--quota 1` сказал «ждать было нечего», карточки
+        # работали, ответы ушли в никуда (03.12). Метка — как у `ask`, `fmt` — по тексту
+        # цели; у человека без `CLAUDE_CODE_SESSION_ID` метка не ставится.
+        dsh_wait_expect(args.session, fmt=dsh_board_brief_demanded(text))
         return _print(args, value, lambda v: _goal_added_text(v, args.session))
 
     if command == 'edit':
@@ -592,18 +600,6 @@ def _working_line(status: dict) -> str:
     return f"{head}: {' · '.join(parts)}"
 
 
-def _collect_text(rows: list) -> str:
-    if not rows:
-        return 'журнала раздачи нет'
-    lines = []
-    for index, row in enumerate(rows, 1):
-        mark = {'done': '✓', 'error': '✗', 'running': '…'}.get(row.get('state'), '?')
-        lines.append(f"{mark} #{index} {row.get('title') or row.get('session') or '—'}"
-                     + (f"\n{dsh_board_brief(_read(row['out']))}\n(полный ответ: {row['out']})"
-                        if row.get('state') == 'done' and row.get('out') else ''))
-    return '\n'.join(lines)
-
-
 def _read(path: str) -> str:
     try:
         with open(path, encoding='utf-8') as handle:
@@ -633,7 +629,7 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
-def _dead_note(session: str) -> str:
+def _worktree_note(session: str) -> str:
     """Для worktree-карточки — состояние копии репозитория: обрыв мог оставить в ней
     незакоммиченную работу, и человеку решать — поднимать круг или выбрасывать копию."""
     path = dsh_board_worktree_row(session).get('path') or ''
@@ -652,10 +648,10 @@ def _wait_line(row: dict) -> str:
     """Строка ждуна: ответ, мёртвая карточка или полумысль — каждая со своей подсказкой дальше."""
     if row.get('dead'):
         return (f"💀 {row['title'] or 'карточка'} — {row['session']} — круг оборвался, "
-                f"ответа не будет: dsh-board revive" + _dead_note(row['session']))
+                f"ответа не будет: dsh-board revive" + _worktree_note(row['session']))
     if row.get('incomplete'):
         # Ответ забран, файл на месте — не хватает только итога: карточку надо допросить.
-        return (_incomplete_note(row['title'] or 'карточка', row['session'])
+        return (_incomplete_note(row['title'] or 'карточка', row['session'], row.get('reason') or '')
                 + f"\n{row['brief']}\n(полный ответ: {row['out']})")
     return f"🤖 {row['title'] or 'карточка'} — {row['session']}\n{row['brief']}\n(полный ответ: {row['out']})"
 
@@ -669,11 +665,32 @@ def _fanout_text(rows: list) -> str:
                           f"(`dsh-board wait` / `inbox` / `collect <каталог>`)")
         elif row['error']:
             blocks.append(f"{head}  ✗ {row['error']}")
+        elif row.get('incomplete'):
+            # Раздача дошла, а ответ — половина мысли: файл на месте, карточку надо допросить.
+            blocks.append(f"{head}\n"
+                          + _incomplete_note(row.get('title') or row['session'] or 'карточка',
+                                             row['session'], row.get('reason') or '')
+                          + (f"\n(полный ответ: {row['out']})" if 'out' in row else f"\n{row['answer']}"))
         elif 'out' in row:
             blocks.append(f"{head}\n{row['brief']}\n(полный ответ: {row['out']})")
         else:
             blocks.append(f"{head}\n{row['answer']}")
     return '\n\n'.join(blocks)
+
+
+def _collect_text(rows: list) -> str:
+    if not rows:
+        return 'журнала раздачи нет'
+    lines = []
+    for index, row in enumerate(rows, 1):
+        mark = {'done': '✓', 'error': '✗', 'running': '…'}.get(row.get('state'), '?')
+        lines.append(f"{mark} #{index} {row.get('title') or row.get('session') or '—'}"
+                     + (f"\n{dsh_board_brief(_read(row['out']))}\n(полный ответ: {row['out']})"
+                        if row.get('state') == 'done' and row.get('out') else '')
+                     + (f"\n" + _incomplete_note(row.get('title') or row.get('session') or 'карточка',
+                                                 row.get('session') or '', row.get('reason') or '')
+                        if row.get('incomplete') else ''))
+    return '\n'.join(lines)
 
 
 def _stats_text(stats: dict) -> str:
@@ -703,11 +720,12 @@ def _asked(args, value: str) -> str:
 def _answer_row(args, session: str, answer: str, prompt: str = '') -> dict:
     """Строка ответа; с `--out` полный ответ уходит в файл, в строке — итог и путь.
 
-    С `prompt` — метка `incomplete`, когда промпт требовал формат «SUMMARY:», а ответа
-    без итога: ход оборван на полумысли, карточку надо допросить (02.12).
+    С `prompt` — метка `incomplete` с `reason`, когда промпт требовал формат «SUMMARY:»,
+    а ответ — не ответ по правилу `dsh_board_answer_incomplete`: ход оборван на
+    полумысли, карточку надо допросить (02.12, 03.12).
     """
-    incomplete = (bool(answer) and dsh_board_brief_demanded(prompt) and dsh_board_brief_missing(answer))
-    note = {'incomplete': True} if incomplete else {}
+    why = dsh_board_answer_incomplete(answer, prompt) if answer else ''
+    note = {'incomplete': True, 'reason': why} if why else {}
     if not getattr(args, 'out', None) or not answer:
         return {'session': session, 'answer': answer, **note}
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -723,14 +741,49 @@ def _answer_exit(args, session: str, answer: str, prompt: str, render) -> int:
     return DSH_BOARD_EXIT_INCOMPLETE if row.get('incomplete') else code
 
 
-def _incomplete_note(card: str, session: str) -> str:
-    """Полумысль вместо ответа — одна подсказка для `wait` и `ask`: как допросить карточку до конца."""
-    return (f'⚠ {card} — ответ без SUMMARY, похоже ход оборван на полумысли: '
-            f'dsh-board ask {session} "continue the task to completion"')
+def _incomplete_note(card: str, session: str, reason: str = '') -> str:
+    """Полумысль вместо ответа — одна подсказка для `wait`, `ask` и `fanout`: как допросить карточку.
+
+    `reason` — от `dsh_board_answer_incomplete`: без SUMMARY прежняя формулировка (она в
+    скриптах и подсказках), висячее «:» — прямо про оборванную строку."""
+    ask = f'dsh-board ask {session} "{DSH_BOARD_CONTINUE_TEXT}"'
+    if reason == 'обрван на ":"':
+        return (f'⚠ {card} — ответ оборван на ":": круг кончился на полумысли, итог не записан — '
+                f'{ask}')
+    return f'⚠ {card} — ответ без SUMMARY, похоже ход оборван на полумысли: {ask}'
+
+
+def _incomplete_exit(rows: list, code: int = 0) -> int:
+    """Код выхода партии с оборванным ответом: 5 — оркестратор не проглядит её молча."""
+    return DSH_BOARD_EXIT_INCOMPLETE if any(row.get('incomplete') for row in rows) else code
+
+
+def _revive_text(rows: list, dry: bool) -> str:
+    """Строка на карточку: какой обрыв найден, чем продолжен, а не вышло — почему.
+
+    `interrupted` — от перезапуска хоста, его продолжает сам прямой промпт; прочие причины —
+    от `dsh_board_answer_incomplete`, ответ в них половина мысли, и продолжение ложится
+    задачей в бокс доски. С `error` — цель не легла, в строке причина с подсказкой `add`.
+    У карточки с копией репо — недоработанная кругом работа в этой копии."""
+    if not rows:
+        return 'оборванных агентских кругов нет'
+    lines = []
+    for row in rows:
+        why = row.get('reason') or ''
+        what = ('круг оборван перезапуском хоста' if why == 'interrupted'
+                else f'ответ оборван: {why}' if why else 'оборван')
+        line = f"🤖 {row['title'] or row['session']} — {what}, {'продолжим' if dry else 'продолжен'}"
+        if row.get('error'):
+            line += f'\nне продолжен: {row["error"]}'
+        if row.get('worktree'):
+            line += _worktree_note(row['session'])
+        lines.append(line)
+    return '\n'.join(lines)
 
 
 def _answer_text(row: dict) -> str:
-    note = _incomplete_note(row['session'], row['session']) + '\n' if row.get('incomplete') else ''
+    note = _incomplete_note(row['session'], row['session'], row.get('reason') or '') + '\n' \
+        if row.get('incomplete') else ''
     if 'out' in row:
         return note + f"{row['brief']}\n(полный ответ: {row['out']})"
     return note + (row.get('answer') or '')
