@@ -119,7 +119,7 @@ def _code_map_model_digest(func, resolve, entries) -> dict:
             acts.append(dict(here, kind='throw', label=event['name'] or 'исключение'))
         elif kind == 'ret' and event.get('items'):
             acts.append(dict(here, kind='table', label=str(event['items'])))
-    return {'id': func['id'], 'name': func['name'], 'cls': func['cls'], 'file': func['file'], 'line': func['line'],
+    return {'id': func['id'], 'name': func['name'], 'cls': func['cls'], 'kw': func.get('kw') or 'class', 'file': func['file'], 'line': func['line'],
             'entry': func['id'] in entries, 'public': func['public'], 'acts': acts,
             'end': func.get('end') or func['line']}
 

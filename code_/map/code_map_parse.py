@@ -15,6 +15,8 @@ import re
 import sys
 from pathlib import Path
 
+# Слова вида «класса» в разборе: объявление трейта или интерфейса так и называется на схеме.
+CODE_MAP_PARSE_CLASS_WORDS = ('class', 'interface', 'trait', 'enum', 'struct', 'protocol')
 # Типы узлов tree-sitter по языкам. Ключи:
 #   func — объявления функций/методов; cls — классы; namespace — неймспейс файла; heritage — чем
 #   класс наследуется (то, что стоит за `extends` или в скобках класса); call — вызовы; new — создание
@@ -156,7 +158,7 @@ class _Walker:
         self.src, self.file, self.spec = source, file, CODE_MAP_PARSE_LANGS[lang]
         self.lang = lang
         self.funcs, self.consts, self.bases = [], {}, {}
-        self.cls, self.ns = '', ''
+        self.cls, self.ns, self.cls_kw = '', '', ''
 
     def visit(self, node, func=None, conds=(), tries=0):
         spec, kind = self.spec, node.type
@@ -171,12 +173,14 @@ class _Walker:
             return
         if kind in spec['cls']:
             outer, self.cls = self.cls, self._name(node)
+            # Слово вида — из типа узла: `trait_declaration` → trait, `interface_declaration` → interface.
+            outer_kw, self.cls_kw = self.cls_kw, kind.split('_')[0] if kind.split('_')[0] in CODE_MAP_PARSE_CLASS_WORDS else 'class'
             if self.cls:
                 # Имена предков: `$this->x()` может быть унаследовано, а не объявлено здесь.
                 self.bases[self.cls] = self._bases(node)
             for child in node.children:
                 self.visit(child, func, conds, tries)
-            self.cls = outer
+            self.cls, self.cls_kw = outer, outer_kw
             return
         if kind in spec['func'] and self._name(node):
             func = self._func(node, func)
@@ -285,7 +289,8 @@ class _Walker:
             # Имя той, что её объявила: по нему вызов внутри неё и находится, а не у соседа по имени.
             head = outer['id'] if outer['cls'] or outer['outer'] else outer['name']
             ident = f'{head}::{name}'
-        return {'id': ident, 'name': name, 'cls': cls, 'ns': self.ns,
+        kw = (self.cls_kw if outer is None else outer.get('kw', '')) if cls else ''
+        return {'id': ident, 'name': name, 'cls': cls, 'kw': kw or ('class' if cls else ''), 'ns': self.ns,
                 'outer': outer['id'] if outer else '', 'file': self.file, 'line': node.start_point[0] + 1,
                 'end': node.end_point[0] + 1,
                 'public': public, 'returns': self._text(ret).lstrip(':').strip() if ret else '',

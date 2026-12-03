@@ -363,6 +363,8 @@ def code_map_render_classes(funcs: list, by_id: dict, root: str = '', meta: dict
         lines.append(f'  class {node}["{_clean(name, 60)}"] {{')
         if not cls:
             lines.append('    <<модуль>>')
+        elif members[0].get('kw', 'class') != 'class':
+            lines.append(f'    <<{members[0]["kw"]}>>')         # трейт и интерфейс — своим словом
         for func in members[:CODE_MAP_RENDER_MEMBERS]:
             mark = '+' if func['public'] else '-'
             lines.append(f'    {mark}{_code_map_render_member(func["name"])}()')
@@ -492,7 +494,7 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
             lane_meta = {}
             lane = code_map_render_file(model, _rel(func['file'], root), root, lane_meta, only=func['id'])
             index['flows'][func['id']] = {'text': text, 'meta': meta, 'label': f'{who}()', 'entry': func['entry'],
-                                          'name': func['name'], 'cls': func['cls'], 'file': _rel(func['file'], root),
+                                          'name': func['name'], 'cls': func['cls'], 'kw': func.get('kw') or 'class', 'file': _rel(func['file'], root),
                                           'line': func['line'], 'lane': {'text': lane, 'meta': lane_meta},
                                           'worst': _code_map_render_worst(func, findings, root)}
     # Имена сценариев для человека — суть входа словами, где она есть (имя метода — только без неё).

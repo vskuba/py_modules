@@ -99,7 +99,7 @@ def code_map_render_tree_index(model: dict, findings: list, funcs: list, files: 
         card = cards.setdefault(_rel(func['file'], root), _blank())
         if func['id'] not in busy:
             continue
-        card['funcs'].append({'name': func['name'], 'cls': func['cls'], 'line': func['line'],
+        card['funcs'].append({'name': func['name'], 'cls': func['cls'], 'kw': func.get('kw') or 'class', 'line': func['line'],
                               'entry': func['id'] in entries})
     for index, scenario in enumerate(model['scenarios']):
         seen = set()
@@ -222,8 +222,10 @@ def _code_map_render_tree_members(funcs: list, path: str) -> str:
     if not funcs:
         return ''
     groups = {}
+    words = {}
     for func in funcs:
         groups.setdefault(func['cls'], []).append(func)
+        words[func['cls']] = func.get('kw') or 'class'
     rows = []
     for cls, members in groups.items():
         leaves = ''.join(
@@ -231,7 +233,7 @@ def _code_map_render_tree_members(funcs: list, path: str) -> str:
             f'{_icon("function")}<span class="name">{html.escape(func["name"])}()</span>'
             f'</button></li>' for func in members)
         if cls:
-            rows.append(f'<li><span class="node cls">{_icon("class")}<span class="kw">class</span><span class="name">{html.escape(cls)}</span></span>'
+            rows.append(f'<li><span class="node cls">{_icon("class")}<span class="kw">{words[cls]}</span><span class="name">{html.escape(cls)}</span></span>'
                         f'<ul>{leaves}</ul></li>')
         else:
             rows.append(leaves)
@@ -663,7 +665,7 @@ CODE_MAP_RENDER_TREE_JS = '''
     var fns = it.fns, rows = [], cls = null;
     fns.forEach(function (id) {
       var f = data.flows[id];
-      if (f.cls && f.cls !== cls) { cls = f.cls; rows.push('<li class="grp">' + ico('class') + '<span class="kw">class</span><span>' + esc(cls) + '</span></li>'); }
+      if (f.cls && f.cls !== cls) { cls = f.cls; rows.push('<li class="grp">' + ico('class') + '<span class="kw">' + esc(f.kw || 'class') + '</span><span>' + esc(cls) + '</span></li>'); }
       rows.push('<li><button type="button" class="pick' + (id === state.fn ? ' on' : '') + (f.cls ? ' in' : '') +
         '" data-fn="' + esc(id) + '">' + ico('function') + '<span>' + esc(f.name) + '()</span>' +
         (f.worst ? '<i class="dot ' + f.worst + '" title="здесь находка"></i>' : '') + '</button></li>');

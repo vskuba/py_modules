@@ -442,3 +442,12 @@ def test_fix12_else_of_a_try_block_is_not_caught(tmp_path):
     caught = {(event['kind'], event.get('key', '')): event['caught'] for event in handle['events']
               if event['kind'] in ('key', 'throw')}
     assert caught == {('key', 'amount'): True, ('key', 'mode'): False, ('throw', ''): False}
+
+
+def test_trait_and_interface_keep_their_word(tmp_path):
+    """Трейт на схеме — trait, а не class: человек ищет в коде то слово, что видит."""
+    path = tmp_path / 'T.php'
+    path.write_text('<?php\ntrait Recipient { public function build() { return 1; } }\n'
+                    'interface Sender { public function send(); }\nclass Box { public function put() { return 2; } }\n')
+    words = {func['name']: func['kw'] for func in code_map_parse([str(path)])['funcs']}
+    assert words['build'] == 'trait' and words['put'] == 'class'
