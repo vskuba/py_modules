@@ -56,6 +56,12 @@ DSH_BOARD_EXIT_DEAD = 4
 # реплика половина мысли, а задача формата требовала. Карточку допрашивает оркестратор по
 # подсказке (`ask … "continue the task to completion"`); 0 — ответ годен, 4 — круг мёртв.
 DSH_BOARD_EXIT_INCOMPLETE = 5
+# Строка «DSH N/M: …» статусной строки — общий бюджет клеток на подписи задач: Claude Code
+# обрезает строку по ширине экрана, и при шести моторах по 28 знаков шестой уходил за край.
+# Подпись получает бюджет поровну, но не длиннее 28 и не короче 10 знаков.
+DSH_BOARD_LINE_LABELS = 78
+DSH_BOARD_LINE_LABEL_MAX = 28
+DSH_BOARD_LINE_LABEL_MIN = 10
 
 
 def dsh_board_cli_main(argv: list = None, prog: str = 'dsh-board') -> int:
@@ -574,7 +580,8 @@ def _working_line(status: dict) -> str:
     if not rows:
         return head
     links = status.get('links') or {}
-    parts = [_short(row['goal'] or row['title'] or row['session'], 28) for row in rows]
+    limit = max(DSH_BOARD_LINE_LABEL_MIN, min(DSH_BOARD_LINE_LABEL_MAX, DSH_BOARD_LINE_LABELS // len(rows)))
+    parts = [_short(row['goal'] or row['title'] or row['session'], limit) for row in rows]
     parts = [dsh_working_log_link(links[row['session']], part) if row['session'] in links else part
              for row, part in zip(rows, parts)]
     # Номер мотора — значком перед подписью: тот же значок стоит в таблице сессий Claude
