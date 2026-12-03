@@ -517,3 +517,34 @@ def test_cli_branches_gaps_lists_only_unreleased(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert out.count('tempStagingS-2097') == 2
     assert 'CAS-2097' not in out
+
+
+def test_issue_describe_embeds_attachments_as_media(monkeypatch):
+    """`!имя!` описания — узел mediaSingle с uuid вложения, а не текст."""
+    calls = []
+    monkeypatch.setattr(jira_api, 'jira_api_attachments_media', lambda key, env=None: {'shot.png': 'uuid-1'})
+    monkeypatch.setattr(jira_api, 'jira_api_request', lambda method, path, body=None, env=None, **kw: calls.append((method, path, body)))
+    jira_api.jira_api_issue_describe('CAS-1', 'Error below.\n\n!shot.png!', env=ENV)
+    method, path, body = calls[0]
+    assert (method, path) == ('PUT', 'rest/api/3/issue/CAS-1')
+    assert '"uuid-1"' in str(body).replace("'", '"') and '!shot.png!' not in str(body)
+
+
+def test_issue_describe_fails_on_missing_attachment(monkeypatch):
+    monkeypatch.setattr(jira_api, 'jira_api_attachments_media', lambda key, env=None: {})
+    monkeypatch.setattr(jira_api, 'jira_api_request', lambda *a, **kw: pytest.fail('не должно писать'))
+    with pytest.raises(RuntimeError, match='shot.png'):
+        jira_api.jira_api_issue_describe('CAS-1', '!shot.png!', env=ENV)
+
+
+def test_issue_create_with_attach_describes_with_images(monkeypatch):
+    order = []
+    def request(method, path, body=None, env=None, **kw):
+        order.append((method, path))
+        return {'accountId': 'me'} if path.endswith('myself') else {'key': 'CAS-9', 'id': '9'}
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_attach', lambda key, paths, env=None: order.append(('attach', key)))
+    monkeypatch.setattr(jira_api, 'jira_api_issue_describe', lambda key, text, env=None: order.append(('describe', key)))
+    created = jira_api.jira_api_issue_create('CAS', 'S', 'text\n\n!a.png!', env=ENV, attach=['/tmp/a.png'])
+    assert created['key'] == 'CAS-9'
+    assert order[-2:] == [('attach', 'CAS-9'), ('describe', 'CAS-9')]

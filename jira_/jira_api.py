@@ -402,12 +402,17 @@ def jira_api_prod_pushed(key: str, mention: dict | str | None = None, env: dict 
 
 def jira_api_issue_create(project: str, summary: str, description: str = '',
                           issue_type: str = 'Task', assign_me: bool = True,
-                          fields: dict | None = None, env: dict | None = None) -> dict:
+                          fields: dict | None = None, env: dict | None = None,
+                          attach: list | None = None) -> dict:
     """Завести задачу; вернёт `{'id', 'key', 'self'}` созданной.
 
-    `description` — обычный текст (абзацы через пустую строку, `!имя!` не поддерживается:
-    вложения крепятся после создания `jira_api_attach`). `assign_me` — исполнитель =
-    владелец токена; `fields` — дополнительные поля как есть (`priority`, `labels`, …).
+    `description` — обычный текст (абзацы через пустую строку, разметка `jira_api_text_adf`).
+    `attach` — пути картинок: крепятся к задаче, и строки `!имя файла!` описания становятся
+    картинками **в самом описании** (`jira_api_issue_describe`) — просто приложенные файлы в
+    описании не видны (CAS-2214, 03.12). `assign_me` — исполнитель = владелец токена;
+    `fields` — дополнительные поля как есть (`priority`, `labels`, …).
+
+    Ищут словами: завести задачу в jira со скриншотами; баг с картинками в описании.
 
     ⚠ Публикация от имени владельца токена — звать только по прямой просьбе.
     """
@@ -418,7 +423,34 @@ def jira_api_issue_create(project: str, summary: str, description: str = '',
     if assign_me:
         body['assignee'] = {'accountId': jira_api_request('GET', 'rest/api/3/myself', env=env)['accountId']}
     body.update(fields or {})
-    return jira_api_request('POST', 'rest/api/3/issue', body={'fields': body}, env=env)
+    created = jira_api_request('POST', 'rest/api/3/issue', body={'fields': body}, env=env)
+    if attach:
+        jira_api_attach(created['key'], attach, env=env)
+        if description:
+            jira_api_issue_describe(created['key'], description, env=env)
+    return created
+
+
+def jira_api_issue_describe(key: str, text: str, env: dict | None = None) -> dict:
+    """Заменить описание задачи; строки `!имя файла!` — картинки из вложений задачи.
+
+    Описание хранится в ADF: картинка там — узел `media` с media-uuid вложения, а не имя
+    файла, поэтому сначала крепят (`jira_api_attach`), потом описывают. Имени нет среди
+    вложений — ошибка, а не тихая строка `!имя!` в тексте.
+
+    Ищут словами: вставить картинки в описание задачи jira; скриншоты в description;
+    поправить описание задачи.
+
+    ⚠ Публикация от имени владельца токена — звать только по прямой просьбе.
+    """
+    env = env or jira_api_env()
+    names = set(re.findall(r'^\s*!([^!\n]+)!\s*$', text, re.M))
+    media = jira_api_attachments_media(key, env) if names else {}
+    missing = sorted(names - set(media))
+    if missing:
+        raise RuntimeError(f'{key}: нет вложений {", ".join(missing)} — сначала jira_api_attach')
+    return jira_api_request('PUT', f"rest/api/3/issue/{jira_api_key(key, env['aliases'])}",
+                            body={'fields': {'description': jira_api_text_adf(text, media)}}, env=env)
 
 
 def jira_api_attachments_media(key: str, env: dict | None = None) -> dict:
