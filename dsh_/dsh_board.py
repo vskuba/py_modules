@@ -230,12 +230,42 @@ def dsh_board_model_of(session: str, *, base: str = DSH_API_ADDR_DEFAULT):
     карточки выбора ещё нет. Тогда берётся включённая модель доски, если она одна, — ту
     же модель карточка и получит на первом круге. Промпт без модели лёг бы вне бокса
     («неположенным») и не пошёл бы нигде.
+
+    Моделей несколько — та, у которой больше свободных моторов (её моторы минус её занятые и
+    ждущие кирпичики цепочки). Раньше здесь был None: промпт уходил карточке напрямую, хост
+    отдавал его первой модели, и шесть задач `fanout` встали в очередь к 4 моторам gx10-2,
+    пока 2 мотора gx10-1 простаивали (03.12).
     """
     state = dsh_board_state(session, base=base)
     if state.get('sessionModel'):
         return state['sessionModel']
     models = state.get('models') or []
-    return models[0] if len(models) == 1 else None
+    if len(models) <= 1:
+        return models[0] if models else None
+    return dsh_board_model_freest(state)
+
+
+def dsh_board_model_freest(state: dict) -> dict:
+    """Включённая модель доски с наибольшим числом свободных моторов; поровну — первая в списке.
+
+    Свободно = моторы модели (`motors` настроек, иначе `DSH_BOARD_MOTORS_DEFAULT`) минус кирпичики
+    цепочки на этой модели — и идущие, и ждущие: ждущий уже занял место в её очереди.
+
+    Ищут словами: на какой модели свободные моторы; раскидать задачи субагентам по фермам.
+    """
+    motors = {(row.get('provider'), row.get('model')): row.get('motors') for row in state.get('motors') or []}
+    load: dict = {}
+    for brick in state.get('chain') or []:
+        pair = brick.get('model') or {}
+        key = (pair.get('provider'), pair.get('model'))
+        load[key] = load.get(key, 0) + 1
+
+    def free(pair: dict) -> int:
+        key = (pair.get('provider'), pair.get('model'))
+        return int(motors.get(key) or DSH_BOARD_MOTORS_DEFAULT) - load.get(key, 0)
+
+    models = state.get('models') or []
+    return max(models, key=lambda pair: (free(pair), -models.index(pair)))
 
 
 def dsh_board_working(*, base: str = DSH_API_ADDR_DEFAULT) -> list:
