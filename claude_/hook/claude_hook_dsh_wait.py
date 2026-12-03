@@ -21,7 +21,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from claude_.hook.claude_hook import claude_hook_stop_run  # noqa: E402
-from dsh_.dsh_wait import dsh_wait_waiter_gaps  # noqa: E402
+from dsh_.dsh_wait import dsh_wait_dir, dsh_wait_waiter_gaps  # noqa: E402
 
 CLAUDE_HOOK_DSH_WAIT_TEXT = (
     'У этой сессии субагенты DSH ещё работают, и их ответа никто не ждёт: {count} шт. ({names}). '
@@ -43,7 +43,7 @@ def claude_hook_dsh_wait_check(data: dict) -> str:
     gaps = dsh_wait_waiter_gaps(owner)
     if not gaps:
         return ''
-    out = os.path.join(os.environ.get('TMPDIR') or '/tmp', f'dsh-wait-{owner[:8]}')
+    out = dsh_wait_dir(owner)       # то же имя каталога, что перечитывает хук `SessionStart`
     names = ', '.join(key.replace('continuous-', '')[:8] for key in gaps[:5])
     return CLAUDE_HOOK_DSH_WAIT_TEXT.format(count=len(gaps), names=names, out=out)
 

@@ -10,8 +10,9 @@ import time
 
 import pytest
 
-from dsh_ import dsh_board, dsh_saving, dsh_session, dsh_wait
+from dsh_ import dsh_board, dsh_board_cli, dsh_saving, dsh_session, dsh_wait
 from dsh_.dsh_api import DshApiUnreachable
+from dsh_.dsh_board_cli import dsh_board_cli_main
 
 
 @pytest.fixture
@@ -691,3 +692,79 @@ def test_gap_skips_goal_that_is_between_rounds(home, monkeypatch):
     monkeypatch.setattr(dsh_board, 'dsh_board_working', lambda **kw: [])
 
     assert dsh_wait.dsh_wait_waiter_gaps('orch-idle') == []
+
+
+# ── файл карточки держит ПОСЛЕДНИЙ круг, а не тот, что ждун собрал первым (грабель 03.12) ──
+
+FULL_2 = 'SUMMARY: задача доделана\n\nвторой круг: тесты прогнаны, коммит собран'
+
+
+def _second_round(home, monkeypatch, card, owner, *, answer=FULL_2, turns=2):
+    """Круг 2 той же карточки: метка от `add … --quota 1`, ответ `answer`, у карточки `turns` кругов."""
+    dsh_wait.dsh_wait_expect(card, owner=owner, fmt=True)
+    t0 = time.time()
+    _board(monkeypatch, state={'robots': [card], 'archived': [], 'goals': []},
+           items=[_item(card, turns=turns)],
+           history=lambda session, span=2, **kw: _end(t0))
+    _took_fast(monkeypatch, text=answer)
+
+
+def test_second_round_answer_replaces_the_collected_file(home, monkeypatch):
+    """03.12: файл карточки — про последний круг, и реестр знает, какой именно это круг.
+
+    Lead положил `add … --quota 1` («continue the task to completion»), карточка ответила
+    полным SUMMARY, а застава `SessionStart` после сжатия всё ещё звала файл первого,
+    срезанного круга: файла, который ждун обновляет, мало — хуку нужно знать, что в нём
+    теперь круг 2 и он полноценный (`dsh_wait_answer_rows`).
+    """
+    card, owner = 'continuous-rnd2card1', 'orch-rnd2a'
+    _half_answer_row(home, monkeypatch, card, owner,
+                     'SUMMARY: обзор\n\nFinal diff review, then commit:', fmt=True)
+    path = home / 'out' / f'{card}.md'
+    assert path.read_text().endswith(':')                      # файл срезанного круга 1
+
+    _second_round(home, monkeypatch, card, owner)
+    rows = dsh_wait.dsh_wait_run(owner, str(home / 'out'), timeout=10)
+
+    assert rows and rows[0]['out'] == str(path)
+    assert path.read_text() == FULL_2                          # файл заменён, а не дополнен
+    assert not rows[0].get('incomplete')
+    assert dsh_wait.dsh_wait_answer_rows()[card]['turns'] == 2
+    assert dsh_wait.dsh_wait_answer_rows()[card]['complete'] is True
+
+
+def test_answer_taken_by_hand_refreshes_the_collected_file(home, monkeypatch):
+    """Ответ забрал `dsh-board answer`, а не ждун, — файл карточки всё равно становится свежим.
+
+    Так и было 03.12: ждун умер со своим кругом, полный ответ второго круга прочитали через
+    `answer`, а хук `SessionStart` после сжатия перечислил старые файлы как «ready answers».
+    """
+    card, owner = 'continuous-rnd2card2', 'orch-rnd2b'
+    _half_answer_row(home, monkeypatch, card, owner, 'SUMMARY: обзор\n\nthen commit:', fmt=True)
+    _second_round(home, monkeypatch, card, owner)              # ответ лежит непрочитанным
+    monkeypatch.setattr(dsh_board_cli, 'dsh_session_answer_last', lambda session, **kw: FULL_2)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_session_find', lambda session, **kw: _item(card, turns=2))
+
+    assert dsh_board_cli_main(['answer', card]) == 0
+
+    assert (home / 'out' / f'{card}.md').read_text() == FULL_2
+    assert dsh_wait.dsh_wait_pending(owner) == []
+
+
+def test_empty_answer_is_not_written_as_a_ready_answer(home, monkeypatch):
+    """Круг кончился пустой репликой — файла нет, строка помечена `empty`: 0 байт ≠ ответ."""
+    card, owner = 'continuous-rnd2card3', 'orch-rnd2c'
+
+    row = _half_answer_row(home, monkeypatch, card, owner, '', fmt=True)
+
+    assert row.get('empty') is True and row.get('incomplete') is True
+    assert not (home / 'out' / f'{card}.md').exists()
+    assert dsh_wait.dsh_wait_answer_rows()[card]['empty'] is True
+
+
+def test_wait_line_names_an_empty_answer_plainly(home):
+    """Строка `wait` про пустой круг не врал «полный ответ: …» и не звал в несуществующий файл."""
+    line = dsh_board_cli._wait_line({'session': 'continuous-rnd2card4', 'title': '',
+                                     'brief': '', 'empty': True})
+
+    assert 'continuous-rnd2card4' in line and 'полный ответ' not in line
