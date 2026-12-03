@@ -332,7 +332,7 @@ text.clickable:hover { text-decoration:underline; }
 #explain .ex-head .ico { width:18px; height:18px; } #explain .where { margin:6px 0; }
 .io { display:flex; gap:6px; align-items:flex-start; margin:6px 0; font-size:13px; } .io .ico { margin-top:2px; flex:none; }
 .model { display:flex; gap:6px; align-items:center; font-size:11.5px; color:var(--muted); margin-top:10px; }
-.about { display:flex; gap:8px; align-items:flex-start; margin:6px 0 0; font-size:15px; max-width:90ch; }
+.about { display:flex; gap:8px; align-items:flex-start; margin:8px 0 0; font-size:17px; line-height:1.5; max-width:95ch; }
 .about .ico { width:18px; height:18px; margin-top:2px; flex:none; }
 #explain ul { margin:8px 0 0; padding-left:18px; } #explain .grid ul { padding-left:0; list-style:none; }
 #explain .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:14px; margin-top:10px; }
