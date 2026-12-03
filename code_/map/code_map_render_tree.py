@@ -290,6 +290,7 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .tree .member:has(.ico-entry) .name { color:var(--hl-entry); } .tree .quiet .name { opacity:.75; }
 .hl { font-weight:inherit; }   /* жирный шире, чем мерил Mermaid, — подпись обрезалась */ .hl-file { color:var(--hl-file) !important; } .hl-dir { color:var(--hl-dir) !important; }
 .hl-fn { color:var(--hl-fn) !important; } .hl-entry { color:var(--hl-entry) !important; } .hl-class { color:var(--hl-class) !important; }
+.hl-kw { color:var(--hl-kw) !important; } .hl-punct { color:var(--hl-punct) !important; }
 .mv-left .pick span { color:var(--hl-fn); } .mv-left .pick:has(.ico-entry) span { color:var(--hl-entry); }
 .mv-left .grp span { color:var(--hl-class); }
 #main-view h2 { color:var(--hl-file); } #main-view h2:has(.ico-folder-open) { color:var(--hl-dir); }
@@ -521,15 +522,28 @@ CODE_MAP_RENDER_TREE_JS = '''
         // ⚠ Скрипт — в обычной строке Python: обратные косые здесь удвоены.
         var m = /^(\\s*)([▤▣ƒ▶→↗])([\\s\\u00a0]+)(\\S.*?)(?=$|\\s\\s)/.exec(node.nodeValue);
         if (!m || node.parentNode.classList && node.parentNode.classList.contains('hl')) { return; }
-        var span = document.createElement('span');
-        span.className = 'hl ' + HL[m[2]];
-        // ⚠ Правило Mermaid «#id .класс * { color … !important }» сильнее класса — цвет прямо на элемент.
-        span.style.setProperty('color', 'var(--' + HL[m[2]] + ')', 'important');
-        span.textContent = m[2] + m[3] + m[4];          // значок того же цвета, что и имя
-        var rest = node.nodeValue.slice(m[0].length);
+        // Токены, как в редакторе (One Dark / One Light): значок функции — ключевое слово, имя — цветом
+        // функции (вход — своим), «(…)» — пунктуация; файл и папка — одним цветом с их значком.
+        var parts = [[m[2] + m[3], HL[m[2]]]];
+        if ('ƒ▶→↗'.indexOf(m[2]) >= 0) {
+          var call = /^(.*?)(\\(.*\\))?$/.exec(m[4]);
+          parts = [[m[2] + m[3], 'hl-kw'], [call[1], m[2] === '▶' ? 'hl-entry' : 'hl-fn']];
+          if (call[2]) { parts.push([call[2], 'hl-punct']); }
+        } else {
+          parts[0][0] += m[4];
+        }
+        var rest = node.nodeValue.slice(m[0].length), anchor = node;
         node.nodeValue = m[1];
-        node.parentNode.insertBefore(span, node.nextSibling);
-        if (rest) { node.parentNode.insertBefore(document.createTextNode(rest), span.nextSibling); }
+        parts.forEach(function (part) {
+          var span = document.createElement('span');
+          span.className = 'hl ' + part[1];
+          // ⚠ Правило Mermaid «#id .класс * { color … !important }» сильнее класса — цвет прямо на элемент.
+          span.style.setProperty('color', 'var(--' + part[1] + ')', 'important');
+          span.textContent = part[0];
+          anchor.parentNode.insertBefore(span, anchor.nextSibling);
+          anchor = span;
+        });
+        if (rest) { anchor.parentNode.insertBefore(document.createTextNode(rest), anchor.nextSibling); }
       });
     });
   }
