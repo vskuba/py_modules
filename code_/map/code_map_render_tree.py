@@ -496,7 +496,9 @@ CODE_MAP_RENDER_TREE_JS = '''
   function fit(svg, vb, room) {
     var scale = Math.min(1.15, room / vb.width), wide = room / scale;
     if (wide > vb.width) {
-      var x = vb.x - (wide - vb.width) / 2;
+      // Без рамок (блоки папки, классы) — по левому краю колонки; с рамками — по центру: рамки и так
+      // тянутся на всю ширину.
+      var x = svg.querySelector('g.cluster') ? vb.x - (wide - vb.width) / 2 : vb.x - 8;
       svg.setAttribute('viewBox', [x, vb.y, wide, vb.height].join(' '));
       svg.querySelectorAll('g.cluster > rect').forEach(function (rect) {
         rect.setAttribute('x', x + 6); rect.setAttribute('width', wide - 12);
