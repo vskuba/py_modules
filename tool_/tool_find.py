@@ -50,7 +50,7 @@ if __package__ in (None, ''):
     sys.path[:] = [item for item in sys.path if item not in ('', '.', _here)]
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tool_.tool_catalog import TOOL_CATALOG_ROOT, tool_catalog
+from tool_.tool_catalog import TOOL_CATALOG_ROOT, tool_catalog, tool_catalog_cli_mark
 
 TOOL_FIND_LIMIT = 12
 TOOL_FIND_ROOTS_ENV = 'TOOL_FIND_ROOTS'  # дополнительные корни, os.pathsep
@@ -314,7 +314,7 @@ def tool_find_text(found: list[dict]) -> str:
     for item in found:
         if item['kind'] == 'func':
             head = f"🔧 {item['where']}:{item['name']}"
-            head += '  [CLI]' if item['cli'] else ''
+            head += tool_catalog_cli_mark(item)
         else:
             head = f"📄 {item['where']}"
 
@@ -337,7 +337,7 @@ def tool_find_map_text(chart: dict) -> str:
     lines = []
 
     for part in parts:
-        title = '📦 NAMESPACE (функций / из них модулей с CLI)'
+        title = '📦 NAMESPACE (функций / из них исполняет CLI)'
         lines.append(f'{title} — [{part["tag"]}]' if multi else title)
         for space, total, cli in part['namespaces']:
             lines.append(f'  {space:<22} {total:>3} / {cli}')

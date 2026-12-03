@@ -8,6 +8,10 @@
 Две половины описи отвечают на разные вопросы. Функция говорит «чем это делают»
 (`uvicorn_panel_request`), тема из `docs/readme.md` — «как это устроено и обо что уже
 спотыкались». Ищут обычно второе, а зовут первое, поэтому в описи лежат обе.
+
+Метка `[CLI]` считается по функции, а не по модулю: функция достижима из CLI модуля —
+вызвана (прямо или через помощников) из блока `__main__`, либо названа так же, как одна
+из объявленных подкоманд. Модуль с `__main__`, но без вызова функции эту метку не даёт.
 """
 import ast
 import re
@@ -34,6 +38,9 @@ TOOL_CATALOG_TOPIC_ROW = re.compile(r'^\|\s*`([\w./-]+\.md)`\s*\|\s*(.+?)\s*\|\s
 # В выдаче строка не показывается: она индексируется `tool_find` под большим весом.
 TOOL_CATALOG_SEARCH_ROW = re.compile(r'^\s*Ищут словами:\s*(.+?)\s*\.?\s*$')
 
+# Подкоманд, показываемых у находки, чьё имя не совпало ни с одной: дальше — «+N».
+TOOL_CATALOG_SUBS_SHOWN = 6
+
 
 def tool_catalog(root=None) -> list[dict]:
     """Опись библиотеки одним списком — публичные функции и темы документации.
@@ -45,8 +52,9 @@ def tool_catalog(root=None) -> list[dict]:
         list[dict]: записи с полями `kind` (`func` или `topic`), `where` (путь от
         корня), `name`, `summary` (первая строка докстринга либо строка индекса),
         `text` (докстринг целиком — для поиска по мелочи), `search` (фразы из строки
-        «Ищут словами: …» — как задачу формулируют живыми словами), `cli` (у модуля
-        есть `__main__`), `line`.
+        «Ищут словами: …» — как задачу формулируют живыми словами), `cli` (функцию
+        исполняет CLI модуля: она вызвана из `__main__` или названа, как объявленная
+        подкоманда), `subs` (объявленные подкоманды модуля), `line`.
 
     ⚠ Обход разбирает синтаксическое дерево, а не импортирует модули: тяжёлые
     зависимости не поднимаются и код файлов не исполняется. Цена — видны только
@@ -60,6 +68,59 @@ def tool_catalog(root=None) -> list[dict]:
     """
     base = Path(root) if root else TOOL_CATALOG_ROOT
     return _functions(base) + _topics(base)
+
+
+def tool_catalog_subcommand(where: str, name: str, subs) -> str:
+    """Объявленная подкоманда с тем же именем, что у функции, или '' если такой нет.
+
+    Функции в этом слое называют по модулю (`code_rules`, §7), поэтому и argparse
+    зовёт их тем же именем, только с `-` вместо `_`: `jira_api_issue_text` →
+    `issue-text`. Если команда названа иначе (`branches` для `jira_api_issue_branches`)
+    — '': её ловит граф вызовов из блока `__main__`.
+
+    Args:
+        where: путь модуля от корня, `jira_/jira_api.py`.
+        name: имя функции, `jira_api_issue_text`.
+        subs: объявленные подкоманды модуля (поле `subs` записи).
+
+    Returns:
+        str: имя подкоманды из `subs` либо ''.
+    """
+    stem = Path(where).stem.rstrip('_')  # `font_/font_.py`: префикс — `font_`, не `font__`
+    forms = {name.replace('-', '_')}
+    if stem and name.startswith(stem + '_'):
+        forms.add(name[len(stem) + 1:].replace('-', '_'))
+    return next((sub for sub in subs if sub.replace('-', '_') in forms), '')
+
+
+def tool_catalog_cli_mark(record: dict) -> str:
+    """Метка `[CLI]` для печати: с точным именем команды либо со словарём модуля.
+
+    `[CLI]` означает «запуск CLI модуля исполняет эту функцию». Когда функция названа
+    как команда — показывают её имя (`[CLI: issue-text]`); когда до неё доезжают
+    чужой командой (помощник, команда с другим именем) — подкоманды модуля, чтобы
+    метка не выглядела приглашением угадывать имя.
+
+    Args:
+        record: запись описи (`func`; поля `cli` и `subs`).
+
+    Returns:
+        str: суффикс строки — `'  [CLI: issue-text]'`, `'  [CLI]'` либо ''.
+    """
+    if not record.get('cli'):
+        return ''
+
+    subs = record.get('subs') or ()
+    if not subs:
+        return '  [CLI]'
+
+    own = tool_catalog_subcommand(record['where'], record['name'], subs)
+    if own:
+        return f'  [CLI: {own}]'
+
+    extra = len(subs) - TOOL_CATALOG_SUBS_SHOWN
+    return '  [CLI: ' + ', '.join(subs[:TOOL_CATALOG_SUBS_SHOWN]) + \
+        (f' +{extra}' if extra > 0 else '') + ']'
 
 
 def _functions(base: Path) -> list[dict]:
@@ -76,7 +137,7 @@ def _functions(base: Path) -> list[dict]:
             continue
 
         where = path.relative_to(base).as_posix()
-        cli = '__main__' in source
+        guard, subs, called = _cli_map(tree)
 
         for node in tree.body:
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -85,6 +146,10 @@ def _functions(base: Path) -> list[dict]:
                 continue
 
             doc = (ast.get_docstring(node) or '').strip()
+            # «Доступна из CLI» — не «у модуля есть __main__»: функция либо доезжается
+            # из блока `__main__`, либо названа так же, как объявленная подкоманда.
+            cli = guard and (node.name in called
+                             or bool(tool_catalog_subcommand(where, node.name, subs)))
             out.append({
                 'kind': 'func',
                 'where': where,
@@ -93,6 +158,7 @@ def _functions(base: Path) -> list[dict]:
                 'text': doc,
                 'search': _search(doc),
                 'cli': cli,
+                'subs': subs,
                 'line': node.lineno,
             })
 
@@ -127,6 +193,7 @@ def _topics(base: Path) -> list[dict]:
             'text': about,
             'search': '',
             'cli': False,
+            'subs': (),
             'line': number,
         })
 
@@ -145,7 +212,8 @@ def _main() -> None:
                     help='только функции или только темы')
     ap.add_argument('--namespace', default='',
                     help='только этот namespace (`adb_`, `image_`)')
-    ap.add_argument('--cli', action='store_true', help='только то, у чего есть CLI')
+    ap.add_argument('--cli', action='store_true',
+                    help='только то, что исполняет CLI модуля')
     ap.add_argument('--json', action='store_true', help='машинный вывод')
     ns = ap.parse_args()
 
@@ -158,7 +226,7 @@ def _main() -> None:
         return
     for r in rows:
         mark = '🔧' if r['kind'] == 'func' else '📄'
-        print(f"{mark} {r['where']}:{r['name']}{'  [CLI]' if r['cli'] else ''}")
+        print(f"{mark} {r['where']}:{r['name']}{tool_catalog_cli_mark(r)}")
         if r['summary']:
             print(f"      {r['summary']}")
     print(f'\nвсего: {len(rows)}')
@@ -201,6 +269,56 @@ def _summary(doc: str) -> str:
         first = rest[0].strip() if rest else ''
 
     return first
+
+
+def _cli_map(tree: ast.Module) -> tuple:
+    """CLI модуля: есть ли сторож `__main__`, какие подкоманды объявлены, кто доезжается.
+
+    Доезжается — значит вызывается из блока `if __name__ == '__main__'` прямо или через
+    помощников (в т. ч. приватных), транзитивно по функциям уровня модуля. Имена,
+    которые argparse собирает на лету (`getattr`), обходу не видны — их ловит
+    `tool_catalog_subcommand` по имени.
+    """
+    funcs = {node.name: node for node in tree.body
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    subs: list[str] = []
+    guard = False
+    seeds: set[str] = set()
+
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'add_parser' and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            subs.append(node.args[0].value)
+        if isinstance(node, ast.If) and _main_guard(node.test):
+            guard = True
+            seeds |= _loads(node)
+
+    called: set[str] = set()
+    stack = [name for name in seeds if name in funcs]
+    while stack:
+        name = stack.pop()
+        if name in called:
+            continue
+        called.add(name)
+        stack += [item for item in _loads(funcs[name])
+                  if item in funcs and item not in called]
+
+    return guard, tuple(sorted(set(subs))), called
+
+
+def _main_guard(test: ast.expr) -> bool:
+    """Сторож `if __name__ == '__main__':` — в любом порядке операндов и кавычек."""
+    return (isinstance(test, ast.Compare)
+            and any(isinstance(c, ast.Constant) and c.value == '__main__'
+                    for c in [test.left, *test.comparators]))
+
+
+def _loads(node) -> set[str]:
+    """Имена, которые поддерево использует: вызовы, `func=…` в add_parser, ссылки на функции."""
+    return {item.id for item in ast.walk(node) if isinstance(item, ast.Name)
+            and isinstance(item.ctx, ast.Load)}
 
 
 if __name__ == '__main__':
