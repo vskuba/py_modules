@@ -12,6 +12,7 @@ import time
 import pytest
 
 from claude_.hook import claude_hook_dsh_rearm as hook
+from dsh_ import dsh_wait
 
 SID = 'e1b5b2cc-09f8-40e2-9295-fd8893da7643'
 CARD = 'continuous-aaaa1111-2222-3333-4444-555566667777'
@@ -51,8 +52,14 @@ def stage(tmp_path, monkeypatch):
         os.utime(path, (stamp, stamp))
         return str(path)
 
+    def collect(card=CARD, text='answer body', where=None, **meta):
+        """Ответ карточки забран ЖДУНОМ: файл и строка реестра — тем же кодом, что в бою."""
+        seat = where or (tmp / f'dsh-wait-{SID[:8]}')
+        return dsh_wait.dsh_wait_answer_save(card, text, out_dir=str(seat), **meta)
+
     out['arm'] = arm
     out['file'] = answer_file
+    out['collect'] = collect
     return out
 
 
@@ -195,6 +202,53 @@ def test_main_prints_json_and_echoes_event(stage, capsys, monkeypatch):
     monkeypatch.setattr(hook, 'dsh_wait_pending', lambda owner: [])
     assert hook.main() == 0
     assert capsys.readouterr().out == ''
+
+
+def test_zero_byte_answer_is_never_ready(stage):
+    """0-байтовый файл — не «ready answer»: пустой круг назван пустым, путь к нему не зовётся."""
+    stage['arm'](alive=True)
+    path = stage['file']()
+    (stage['tmp'] / f'dsh-wait-{SID[:8]}' / f'{CARD}.md').write_text('', encoding='utf-8')
+
+    text = hook.claude_hook_dsh_rearm_context(data())
+
+    assert 'answer(s) ready' not in text and 'NOT a complete answer' in text
+    assert 'no text at all' in text and path not in text
+
+
+def test_cut_off_answer_named_cut_off(stage):
+    """03.12: файл 73 Б «…then commit:» — не ответ; хук обязан сказать «cut off» и дать путь."""
+    stage['arm'](alive=True)
+    path = stage['collect'](text='SUMMARY: обзор\n\nFinal diff review, then commit:',
+                            turns=1, complete=False, reason='обрван на ":"')
+
+    text = hook.claude_hook_dsh_rearm_context(data())
+
+    assert 'answer(s) ready' not in text and 'cut off' in text and path in text
+    assert 'обрван' in text
+
+
+def test_answer_with_a_newer_round_reported_against_the_inbox(stage):
+    """Круг 2 лёг во «входящие», а файл — от круга 1: сказано про новый круг, а не «готово»."""
+    stage['arm'](pending=[CARD], answered=[{'session': CARD, 'title': 'log analysis', 'turns': 2,
+                                            'brief': 'второй круг'}])
+    stage['collect'](text='SUMMARY: half a thought', turns=1)
+
+    text = hook.claude_hook_dsh_rearm_context(data())
+
+    assert 'NEWER round' in text and 'answer(s) ready' not in text
+    assert f'dsh-board answer {CARD}' in text
+
+
+def test_empty_round_without_a_file_is_still_reported(stage):
+    """Круг без текста файла не создаёт — хук всё равно про него говорит, и прямо."""
+    stage['arm'](alive=True)
+    (stage['tmp'] / f'dsh-wait-{SID[:8]}').mkdir(parents=True, exist_ok=True)
+    stage['collect'](text='', turns=2)
+
+    text = hook.claude_hook_dsh_rearm_context(data())
+
+    assert 'no text at all' in text and 'answer(s) ready' not in text
 
 
 def test_main_swallows_its_own_breakage(stage, capsys, monkeypatch):

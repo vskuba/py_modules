@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from claude_.hook.claude_hook import claude_hook_input, claude_hook_is_tool, claude_hook_wanted  # noqa: E402
 from claude_.hook.claude_hook_dsh_nudge import claude_hook_dsh_nudge_is_read  # noqa: E402
 from claude_.hook.gate.claude_gate import claude_gate_off  # noqa: E402
-from dsh_.dsh_wait import dsh_wait_answered, dsh_wait_key, dsh_wait_marks  # noqa: E402
+from dsh_.dsh_wait import dsh_wait_answered, dsh_wait_dir, dsh_wait_key, dsh_wait_marks  # noqa: E402
 
 # Инструменты, на которые поставлена застава; судит по ним `…_is_read`, а не регистр имён.
 CLAUDE_GATE_DSH_ALIVE_TOOLS = ('Read', 'Grep', 'Glob', 'Bash')
@@ -136,7 +136,7 @@ def claude_gate_dsh_alive_format(verdict: dict) -> str:
     cards = ', '.join(f"«{row['title'] or row['key'][:8]}» ({row['key'][:8]}, ждём {_human(row['age'])})"
                       for row in verdict['cards'])
     waited = _human(max((row['age'] for row in verdict['cards']), default=0))
-    out = os.path.join(os.environ.get('TMPDIR') or '/tmp', f"dsh-wait-{str(verdict.get('session'))[:8]}")
+    out = dsh_wait_dir(str(verdict.get('session') or ''))   # то же имя каталога, что у ждуна и хука
     text = CLAUDE_GATE_DSH_ALIVE_WAIT_TEXT if verdict['mode'] == 'wait' else CLAUDE_GATE_DSH_ALIVE_TAKE_TEXT
 
     return text.format(cards=cards, waited=waited, out=out)

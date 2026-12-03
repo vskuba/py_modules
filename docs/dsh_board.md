@@ -99,7 +99,7 @@ PYTHONPATH=. python -m dsh_.dsh_board history <session> -n 5     # промпт�
 PYTHONPATH=. python -m dsh_.dsh_board cancel <session>           # прервать круг, снять задачи с доски и очередь
 PYTHONPATH=. python -m dsh_.dsh_board archive <session>
 PYTHONPATH=. python -m dsh_.dsh_board working [--line] [--eta]   # кто работает сейчас
-PYTHONPATH=. python -m dsh_.dsh_board wait --out-dir <каталог> [карточка …]  # фоновый ждун: метки и цели своих карточек; код 4 — круг мёртв (💀), код 5 — ответ не по правилу (⚠)
+PYTHONPATH=. python -m dsh_.dsh_board wait --out-dir <каталог> [карточка …]  # фоновый ждун: метки и цели своих карточек; `<карточка>.md` — всегда последний её круг, пустой ответ файла не создаёт; код 4 — круг мёртв (💀), код 5 — ответ не по правилу (⚠), пустой (💤)
 # доска
 PYTHONPATH=. python -m dsh_.dsh_board board [--session <session>]
 PYTHONPATH=. python -m dsh_.dsh_board add <session> "сверяй логи" --every 60  # из сессии Claude — метка «ждём ответ», как у `ask` (03.12)
@@ -142,6 +142,13 @@ PYTHONPATH=. python -m dsh_.dsh_board pause | resume              # рубиль
   (`sessionStats.turns`), не по журналу: служебные записи после ответа журнал сдвигают, а
   круг — нет; итог берётся из `turnOutline` без загрузки журнала. Отметки —
   `~/.dsh/dsh-board.inbox-turns.json`. `inbox --count` — число для статусной строки («📥 N»).
+- **Файл ответа — про последний круг карточки.** Ждун пишет `<КАТАЛОГ>/<карточка>.md` заново
+  на каждом заборе (`dsh_wait_answer_save`, tmp+`replace`), а забор **не** ждуном — `answer` и
+  `inbox --take` — обновляет тот же файл (`dsh_wait_answer_taken`); пустая реплика файла не
+  создаёт вовсе. Реестр `~/.dsh/dsh-board.answered.json` (`dsh_wait_answer_rows`) держит по
+  карточке номер круга (`turns`) и признаки `complete`/`reason`/`empty`: по ним хук
+  `SessionStart` (`claude_hook_dsh_rearm`) отличает готовый ответ от полумысли, круга без
+  текста и прошлого круга — и говорит об этом прямо, а не «ready answers» (грабель 03.12).
 
 Хост на старте отвечает `gateway/service-unavailable` (`DshApiUnavailable`): вызов
 точно не исполнен, и слой повторяет его до 120 с — и засечку, и промпт, и заведение
@@ -469,6 +476,17 @@ dsh-board fanout tasks.json --out-dir <каталог>        # независи
   `goal id`: периодическая цель, оставшаяся `active` после захода, не вешала бы ждун
   до `--timeout`; в простое (между заходами, без непрочитанного ответа) застава такую
   не держит — иначе цепляла бы `Stop` вечно.
+  ⚠⚠ Файл карточки в каталоге ждуна — про **последний** её круг, а не про тот, что ждун собрал
+  первым. 03.12 после сжатия контекста хук `SessionStart` перечислил «3 answer(s) ready» —
+  файлы 73 Б, 31 Б и 0 Б, — а полные SUMMARY второго круга (7,7 КИБ, 4,6 КИБ, 4 КИБ) жили
+  только на доске: карточка ответила вторым кругом на `add … --quota 1` («continue the task to
+  completion»), его забрали не ждуном, и каталог остался с полумыслью первого; 0-байтовый файл
+  — из пустой реплики (`dsh_session_answer_last` видит только 8 последних записей журнала).
+  Теперь файл пишет `dsh_wait_answer_save` (перезапись tmp+`replace`, пустая реплика файла не
+  создаёт), забор **не** ждуном обновляет тот же файл (`dsh_wait_answer_taken` в `answer` и
+  `inbox --take`), а реестр `~/.dsh/dsh-board.answered.json` (`dsh_wait_answer_rows`) держит по
+  карточке круг (`turns`) и признаки `complete`/`reason`/`empty` — по ним хук и говорит
+  «cut off», «no text at all» или «NEWER round», а не «ready».
   ⚠⚠ Партию ждун `wait --out-dir <каталог>` отдаёт **последней** карточкой: четыре задачи с
   кругами 12, 20, 40 и 60 мин будили оркестратора один раз, на 60-й минуте, и три готовых
   ответа пролежали ещё 8, 40 и 48 мин (замер 24–27.11: 18,6 ч такой выдержки на 107

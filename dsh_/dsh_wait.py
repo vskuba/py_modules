@@ -64,6 +64,14 @@ re-read `x` precisely:»), правок ноль, итога нет (грабе�
 у карточки мог лежать непрочитанным ответ прошлого круга, и ждун, забрав его по новой
 метке, ещё и снял бы её — новый круг остался бы без watchdog'а, а сессия слышала бы
 «ждать было нечего» при работающем субагенте (грабель 27.11, `ask` репликой).
+⚠ Файл `<карточка>.md` — про **последний** круг, а не про тот, что ждун собрал первым:
+каждый забор пишет его заново (`dsh_wait_answer_save`), и забор ответа **не** ждуном
+(`dsh-board answer`, `inbox --take`) обязан обновить тот же файл (`dsh_wait_answer_taken`) —
+иначе после сжатия контекста хук `SessionStart` перечислит полумысль первого круга как
+«ready answers», а полный SUMMARY второго круга будет жить только на доске (грабель 03.12:
+файлы 73 Б, 31 Б и 0 Б против ответов 7,7 КИБ, 4,6 КИБ и 4 КИБ). Пустая реплика файла не
+создаёт: 0-байтовый файл — не ответ; про такой круг говорит запись `empty` в реестре
+`dsh-board.answered.json`, по ней хук и называет пустой ответ пустым.
 """
 import fcntl
 import json
@@ -76,7 +84,13 @@ from dsh_.dsh_api import (DSH_API_ADDR_DEFAULT, DSH_API_HOME_DEFAULT, DshApiErro
                           DshApiUnavailable, DshApiUnreachable)
 
 DSH_WAIT_FILE = 'dsh-board.expected.json'
+# Реестр собранных ответов: {карточка: {'path', 'at', 'turns', 'complete', 'reason', 'empty'}}.
+# Файл ответа оркестратор читает руками, а смотрит на него хук — ему нужно знать, какой это
+# круг и можно ли ему верить (03.12: полумысль первого круга висела «готовым ответом»).
+DSH_WAIT_ANSWERED = 'dsh-board.answered.json'
 DSH_WAIT_OWNER_ENV = 'CLAUDE_CODE_SESSION_ID'
+# Префикс каталога ждуна (`dsh-wait-<id8>`): им же пользуются его суффиксные копии.
+DSH_WAIT_DIR_PREFIX = 'dsh-wait'
 DSH_WAIT_POLL = 20.0
 # Метка старше — субагент или хост пропали насовсем; ждать её вечно нельзя.
 DSH_WAIT_MAX_AGE = 12 * 3600
@@ -192,6 +206,89 @@ def dsh_wait_key(session: str) -> str:
     та же нормализация инлайном живёт в `dsh_board.py`.
     """
     return _key(session)
+
+
+def dsh_wait_dir(owner: str) -> str:
+    """Каталог, куда ждун этой сессии кладёт полные ответы: `<TMPDIR>/dsh-wait-<id8>`.
+
+    Одно имя на троих: застава `Stop` подставляет его в подсказку `wait --out-dir`, хук
+    `SessionStart` перечитывает его же, `dsh_wait_answer_taken` обновляет в нём файл
+    карточки. Разъезд был бы в том, что застава звала в один каталог, а отчёт шёл по другому.
+    """
+    tag = str(owner or '')[:8]
+    return os.path.join(os.environ.get('TMPDIR') or '/tmp', f'{DSH_WAIT_DIR_PREFIX}-{tag}')
+
+
+def dsh_wait_answer_save(session: str, answer: str, *, out_dir: str, turns: int = None,
+                         complete: bool = True, reason: str = '') -> str:
+    """Заменить собранный ответ карточки на этот; вернуть путь файла ('' — писать нечего).
+
+    Файл карточки держит **последний** круг: каждый забор пишет его заново (tmp + `replace`),
+    а не дополняет. Иначе хук `SessionStart` после сжатия перечисляет файл первого, срезанного
+    круга как «ready answers», а полный ответ второго круга лежит только на доске (03.12:
+    73 байта «…then commit:» вместо 7,7 КИБа SUMMARY).
+    ⚠ Пустая реплика — не ответ: файла не будет (0-байтовый ждун выдавал за готовый ответ,
+    застава звала читать нечего), но в реестре останется строка `empty` — по ней хук скажет
+    про пустой круг прямо, а не промолчит.
+    """
+    key = _key(session)
+    text = answer or ''
+    path = os.path.join(out_dir, f'{key}.md')
+    empty = not text.strip()
+    if not empty:
+        os.makedirs(out_dir, exist_ok=True)
+        tmp = f'{path}.{os.getpid()}.tmp'
+        with open(tmp, 'w', encoding='utf-8', errors='replace') as handle:
+            handle.write(text)
+        os.replace(tmp, path)                        # читатель не видит полутакого файла
+    _answers_edit(key, {'path': path, 'at': time.time(),
+                        **({} if turns is None else {'turns': int(turns)}),
+                        'empty': empty, 'complete': bool(complete and not empty),
+                        'reason': '' if empty else reason})
+    return '' if empty else path
+
+
+def dsh_wait_answer_taken(session: str, answer: str = None, turns: int = None, owner: str = None,
+                          *, base: str = DSH_API_ADDR_DEFAULT) -> str:
+    """Ответ карточки забран НЕ ждуном (`answer`, `inbox --take`) — обновить его файл у ждуна.
+
+    Файл, написанный первым кругом, иначе остаётся «готовым ответом» навечно: полный текст
+    ушёл в консоль и на доску, а застава `SessionStart` зовёт прежнюю полумысль (03.12).
+    Каталог не создаём: его заводит ждун, а где его нет — обновлять нечего и в хост не лезем
+    (`answer is None` — ответ дочитывается с хоста только когда есть что обновлять).
+    """
+    from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, dsh_board_answer_incomplete, \
+        dsh_board_inbox_taken                                # ленивый: цикл импорта
+    from dsh_.dsh_session import dsh_session_answer_last
+    key = _key(session)
+    out_dir = _answer_seat(key, owner)
+    if not out_dir:
+        return ''
+    if answer is None:
+        try:
+            answer = dsh_session_answer_last(key, base=base) or ''
+        except DSH_WAIT_TRANSIENT:
+            return ''                                        # хост молчит — файл не обновим
+    if turns is None:
+        turns = dsh_board_inbox_taken([key]).get(key)        # круг, который как раз и забрали
+    mark = _read().get(key)
+    why = dsh_board_answer_incomplete(answer, DSH_BOARD_BRIEF_ASK
+                                      if isinstance(mark, dict) and mark.get('fmt') else '')
+    return dsh_wait_answer_save(key, answer, out_dir=out_dir, turns=turns, complete=not why,
+                                reason=why)
+
+
+def dsh_wait_answer_rows() -> dict:
+    """Реестр собранных ответов: `{карточка: {'path', 'at', 'turns', 'complete', 'reason', 'empty'}}`.
+
+    Нужен тому, кто в каталог ждуна **смотрит**, а не собирает: по `complete`/`empty`/`turns`
+    хук `SessionStart` решает, что файлу верить — готовый это ответ, полумысль, круг без
+    текста или прошлый круг, поверх которого карточка уже ответила заново.
+    """
+    rows = _answers_read()
+    edge = time.time() - DSH_WAIT_MAX_AGE
+    return {key: row for key, row in rows.items()
+            if isinstance(row, dict) and row.get('at', 0) > edge}
 
 
 def dsh_wait_waiter_alive(owner: str) -> bool:
@@ -494,8 +591,10 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
 
     Returns:
         `[{session, title, out, brief}]` — забранные ответы; пусто — ждать было нечего
-        или вышел срок (тогда метки остаются). Карточка с не поднятым после обрыва кругом
-        приходит рядом `{'session', 'title', 'dead': True}` — ответа по ней не будет,
+        или вышел срок (тогда метки остаются). `out` — файл карточки, где лежит **последний**
+        её ответ; у круга без текста (`empty`) файла нет — читать нечего, а не «файл пустой».
+        Карточка с не поднятым после обрыва кругом приходит рядом
+        `{'session', 'title', 'dead': True}` — ответа по ней не будет,
         метка снята, круг поднимает `dsh-board revive`. Ответ карточки, где задача требовала
         формат «SUMMARY:» (флаг `fmt` на метке), а сам — не ответ по правилу
         `dsh_board_answer_incomplete`, — рядом `{'incomplete': True, 'reason': …}`: круг
@@ -549,19 +648,22 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
                 session = row['session']
                 try:
                     answer = dsh_session_answer_last(session, base=base) or ''
-                    path = os.path.join(out_dir, f'{dsh_wait_key(session)}.md')
-                    with open(path, 'w', encoding='utf-8', errors='replace') as out:
-                        out.write(answer)
+                    why = dsh_board_answer_incomplete(answer, DSH_BOARD_BRIEF_ASK
+                                                      if dsh_wait_key(session) in marked_fmt else '')
+                    # Файл карточки — про ПОСЛЕДНИЙ круг: второй забор пишет его заново, пустая
+                    # реплика файла не создаёт (`dsh_wait_answer_save`, 03.12).
+                    path = dsh_wait_answer_save(session, answer, out_dir=out_dir, turns=row['turns'],
+                                                complete=not why, reason=why)
                     dsh_board_inbox_take(session, row['turns'])  # снимает и метку
                     dsh_board_box_clear(session, base=base)
                 except DSH_WAIT_TRANSIENT as error:
                     _host_silent(error)              # ответ не забран — забор повторится на витке
                     continue
-                why = dsh_board_answer_incomplete(answer, DSH_BOARD_BRIEF_ASK
-                                                  if dsh_wait_key(session) in marked_fmt else '')
-                taken.append({'session': session, 'title': row['title'], 'out': path,
+                taken.append({'session': session, 'title': row['title'],
                               'brief': dsh_board_brief(answer),
-                              **({'incomplete': True, 'reason': why} if why else {})})
+                              **({'out': path} if path else {}),
+                              **({'incomplete': True, 'reason': why} if why else {}),
+                              **({'empty': True} if not answer.strip() else {})})
                 got.add(dsh_wait_key(session))
                 goal = (goal_marks.get(dsh_wait_key(session)) or {}).get('goal')
                 if goal:
@@ -760,6 +862,44 @@ def _edit(change) -> None:
         for key in [key for key, row in rows.items()
                     if not isinstance(row, dict) or row.get('at', 0) <= edge]:
             rows.pop(key)
+        tmp = f'{path}.{os.getpid()}.tmp'
+        with open(tmp, 'w', encoding='utf-8') as handle:
+            json.dump(rows, handle)
+        os.replace(tmp, path)
+
+
+def _answer_seat(key: str, owner: str = None) -> str:
+    """Каталог, где лежит файл ответа этой карточки: по реестру, а нет его — каталог ждущей сессии."""
+    seen = dsh_wait_answer_rows().get(key)
+    path = str(seen.get('path') or '') if isinstance(seen, dict) else ''
+    if path:
+        return os.path.dirname(path)
+    owner = owner or dsh_wait_owner_of(key) or os.environ.get(DSH_WAIT_OWNER_ENV) or ''
+    seat = dsh_wait_dir(owner) if owner else ''
+    return seat if seat and os.path.isdir(seat) else ''
+def _answers_read() -> dict:
+    try:
+        with open(_home(DSH_WAIT_ANSWERED), encoding='utf-8') as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
+def _answers_edit(key: str, row: dict) -> None:
+    """Записать карточку в реестр ответов под замком: забор идёт из `fanout`-потоков и ждунов разом."""
+    path = _home(DSH_WAIT_ANSWERED)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = _answers_read()
+        held = rows.get(key) if isinstance(rows.get(key), dict) else {}
+        # Круг без числа (`turns is None`) не уточняет прежнего: иначе карточка выглядела бы
+        # отстающей от доски, хотя её просто забрали другим способом.
+        rows[key] = {**held, **{k: v for k, v in row.items() if v is not None}}
+        edge = time.time() - DSH_WAIT_MAX_AGE
+        for stale in [stale for stale, held in rows.items()
+                      if not isinstance(held, dict) or held.get('at', 0) <= edge]:
+            rows.pop(stale)
         tmp = f'{path}.{os.getpid()}.tmp'
         with open(tmp, 'w', encoding='utf-8') as handle:
             json.dump(rows, handle)

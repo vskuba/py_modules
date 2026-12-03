@@ -39,8 +39,8 @@ from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_CONTINUE_TEXT, DSH_BOA
     dsh_board_worktree_test_ask
 from dsh_.dsh_fanout_log import (dsh_fanout_log_collect, dsh_fanout_log_done, dsh_fanout_log_same,
                                  dsh_fanout_log_start)
-from dsh_.dsh_wait import DSH_WAIT_OWNER_ENV, dsh_wait_done, dsh_wait_expect, \
-    dsh_wait_key, dsh_wait_run
+from dsh_.dsh_wait import DSH_WAIT_OWNER_ENV, dsh_wait_answer_taken, dsh_wait_done, \
+    dsh_wait_expect, dsh_wait_key, dsh_wait_run
 from dsh_.dsh_mode import DSH_MODE_ALL, dsh_mode_get, dsh_mode_set
 from dsh_.dsh_saving import DSH_SAVING_OWNER_ENV, dsh_saving_badge, dsh_saving_report
 from dsh_.dsh_session import dsh_session_answer_last, dsh_session_asking, \
@@ -202,6 +202,9 @@ def _run(args) -> int:
         rows = dsh_board_inbox(base=base)
         if args.take:
             for row in rows:
+                # Файл ждущей сессии держит прошлый круг — забор `--take` обязан его обновить;
+                # `dsh_wait_answer_taken` сам решит, есть ли что обновлять, и сам дочитает ответ.
+                dsh_wait_answer_taken(row['session'], turns=row['turns'], base=base)
                 dsh_board_inbox_take(row['session'], row['turns'])
         return _print(args, rows, _inbox_text)
 
@@ -278,7 +281,11 @@ def _run(args) -> int:
 
     if command == 'answer':
         answer = dsh_session_answer_last(args.session, base=base)
-        dsh_board_inbox_take(args.session, dsh_board_turns(dsh_session_find(args.session, base=base)))
+        turns = dsh_board_turns(dsh_session_find(args.session, base=base))
+        # Пока ждём ответ, он живёт файлом в каталоге ждуна; забор вне ждуна обязан обновить
+        # этот файл, иначе застава `SessionStart` после сжатия зовёт прошлый круг (03.12).
+        dsh_wait_answer_taken(args.session, answer, turns=turns)
+        dsh_board_inbox_take(args.session, turns)
         return _print(args, {'session': args.session, 'answer': answer}, lambda v: v['answer'])
 
     if command == 'history':
@@ -649,6 +656,10 @@ def _wait_line(row: dict) -> str:
     if row.get('dead'):
         return (f"💀 {row['title'] or 'карточка'} — {row['session']} — круг оборвался, "
                 f"ответа не будет: dsh-board revive" + _worktree_note(row['session']))
+    if row.get('empty'):
+        # Круг кончился репликой без текста: файла нет, и «полный ответ: …» наврать нечем.
+        return (f"💤 {row['title'] or 'карточка'} — {row['session']} — круг кончился без текста, "
+                f"читать нечего: dsh-board history {row['session']}")
     if row.get('incomplete'):
         # Ответ забран, файл на месте — не хватает только итога: карточку надо допросить.
         return (_incomplete_note(row['title'] or 'карточка', row['session'], row.get('reason') or '')
