@@ -202,7 +202,10 @@ def _code_map_render_tree_ul(node: dict, cards: dict, prefix: str) -> str:
         card = cards[path]
         acts = len(card['steps'])
         dot = f'<span class="dot {card["worst"]}"></span>' if card['worst'] else ''
-        badge = f'<span class="acts">{acts}</span>' if acts else ''
+        # Цифра у файла — сколько в нём функций с логикой: у всех файлов одна мера (раньше — шаги
+        # сценариев через файл, и цифра стояла только у файлов на их пути — непонятно, 03.12).
+        count = len(card['funcs'])
+        badge = f'<span class="acts" title="функций: {count}">{count}</span>' if count else ''
         quiet = '' if acts or card['findings'] else ' quiet'
         inner = _code_map_render_tree_members(card['funcs'], path)
         twisty = '<span class="twisty" data-toggle aria-label="развернуть">▸</span>' if inner else '<span class="twisty"></span>'
