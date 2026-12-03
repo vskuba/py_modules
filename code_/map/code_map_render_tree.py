@@ -179,7 +179,7 @@ def code_map_render_tree_legend() -> str:
             ' fill="none" stroke="currentColor" stroke-dasharray="4 3"/></svg><span>пунктир — шаг выполняется по условию</span></li>'
             '<li><svg class="shape" viewBox="0 0 44 22" aria-hidden="true"><path d="M3 11h34m-5-4 5 4-5 4" fill="none"'
             ' stroke="currentColor" stroke-dasharray="3 3"/></svg><span>пунктирная стрелка — данные читаются</span></li>'
-            '<li><span class="glyph">ƒ</span><span>функция (подпись полосы на схеме файла)</span></li>'
+            '<li><span class="glyph">function</span><span>функция (подпись рамки на схеме файла)</span></li>'
             '<li><span class="glyph">▶</span><span>функция-вход</span></li>'
             '<li><span class="glyph">▤</span><span>файл (на схеме папки)</span></li></ul>'
             '<h3>Находки</h3><ul><li><span class="dot crit"></span><span>дефект</span></li>'
@@ -374,6 +374,7 @@ text.clickable:hover { text-decoration:underline; }
 .legend li { display:flex; align-items:center; gap:10px; font-size:13px; }
 .legend .shape { width:44px; height:22px; flex:none; }
 .legend .glyph { width:44px; text-align:center; flex:none; font-size:15px; }
+.legend li .glyph { font-size:11px; color:var(--hl-kw); }
 .ico-external, .ico-db, .ico-queue { color:#2e7d32; } .ico-read, .ico-write, .ico-table, .ico-key { color:var(--accent); }
 .ico-throw { color:var(--warn); } .ico-drop { color:var(--crit); }
 .ico-input { color:#1a7f37; } .ico-cond { color:#b26a00; } .ico-output { color:#8250df; } .ico-idea { color:#b26a00; }
@@ -511,21 +512,21 @@ CODE_MAP_RENDER_TREE_JS = '''
     svg.setAttribute('width', room); svg.style.width = room + 'px'; svg.style.maxWidth = '100%';
     svg.setAttribute('height', vb.height * scale); svg.style.height = 'auto';
   }
-  // Подсветка имён как в редакторе: имя за значком (▤ файл, ▣ папка, ƒ функция, ▶ вход, → ↗ вызов)
+  // Подсветка имён как в редакторе: имя за значком (▤ файл, ▣ папка, function — функция, ▶ вход, → ↗ вызов)
   // красится своим цветом, описание остаётся цветом текста — имена видны на его фоне.
-  var HL = {'▤': 'hl-file', '▣': 'hl-dir', 'ƒ': 'hl-fn', '▶': 'hl-entry', '→': 'hl-fn', '↗': 'hl-fn'};
+  var HL = {'▤': 'hl-file', '▣': 'hl-dir', 'function': 'hl-fn', '▶': 'hl-entry', '→': 'hl-fn', '↗': 'hl-fn'};
   function highlight(svg) {
     svg.querySelectorAll('.nodeLabel, .cluster-label .nodeLabel, .cluster-label span, .messageText, .actor tspan').forEach(function (el) {
       var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), nodes = [];
       while (walker.nextNode()) { nodes.push(walker.currentNode); }
       nodes.forEach(function (node) {
         // ⚠ Скрипт — в обычной строке Python: обратные косые здесь удвоены.
-        var m = /^(\\s*)([▤▣ƒ▶→↗])([\\s\\u00a0]+)(\\S.*?)(?=$|\\s\\s)/.exec(node.nodeValue);
+        var m = /^(\\s*)(function|[▤▣▶→↗])([\\s\\u00a0]+)(\\S.*?)(?=$|\\s\\s)/.exec(node.nodeValue);
         if (!m || node.parentNode.classList && node.parentNode.classList.contains('hl')) { return; }
         // Токены, как в редакторе (One Dark / One Light): значок функции — ключевое слово, имя — цветом
         // функции (вход — своим), «(…)» — пунктуация; файл и папка — одним цветом с их значком.
         var parts = [[m[2] + m[3], HL[m[2]]]];
-        if ('ƒ▶→↗'.indexOf(m[2]) >= 0) {
+        if (m[2] === 'function' || '▶→↗'.indexOf(m[2]) >= 0) {
           var call = /^(.*?)(\\(.*\\))?$/.exec(m[4]);
           parts = [[m[2] + m[3], 'hl-kw'], [call[1], m[2] === '▶' ? 'hl-entry' : 'hl-fn']];
           if (call[2]) { parts.push([call[2], 'hl-punct']); }

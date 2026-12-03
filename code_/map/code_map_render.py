@@ -185,7 +185,7 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
         rows = [steps]
         for number, row in enumerate(rows):
             lane = ids.get('lane', f'{func["id"]}#{number}')
-            title = f'{"▶" if func["entry"] else "ƒ"}\u00a0{_clean(func["name"])}()' if not number else '…'
+            title = f'{"▶" if func["entry"] else "function"}\u00a0{_clean(func["name"])}()' if not number else '…'
             meta[lane] = _code_map_render_func_meta(func, by_id, root, plain)
             lines += [f'  subgraph {lane}["{title}"]', '    direction TB']
             chain = []
