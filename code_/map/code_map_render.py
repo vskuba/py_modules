@@ -287,7 +287,7 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
     steps = (_code_map_render_plain_steps(plain) if plain
              else _code_map_render_steps(func, by_id, path, root, helpers=True))[:CODE_MAP_RENDER_FLOW]
     ids, lines = _Ids(), [_COMPACT, 'flowchart TB']
-    lines.append(f'  st(["{"▶" if func["entry"] else "ƒ"} {_clean(func["name"])}()"]):::entry')
+    lines.append(f'  st(["{"▶" if func["entry"] else "function"} {_clean(func["name"])}()"]):::entry')
     meta['st'] = _code_map_render_func_meta(func, by_id, root, plain)
     stack, tails = [], [('st', '')]
     for index, step in enumerate(steps):
@@ -417,7 +417,7 @@ def code_map_render_calls(funcs: list, by_id: dict, root: str = '', meta: dict =
         meta[group] = _code_map_render_file_meta(rel, members)
         for func in members[:CODE_MAP_RENDER_GRAPH]:
             node = ids.get('f', func['id'])
-            lines.append(f'    {node}("{"▶" if func["entry"] else "ƒ"} {_clean(func["name"])}()")'
+            lines.append(f'    {node}("{"▶" if func["entry"] else "function"} {_clean(func["name"])}()")'
                          f':::{"entry" if func["entry"] else "fn"}')
             meta[node] = _code_map_render_func_meta(func, by_id, root)
         lines.append('  end')
