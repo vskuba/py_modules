@@ -206,6 +206,11 @@ def _code_map_render_tree_ul(node: dict, cards: dict, prefix: str) -> str:
         quiet = '' if acts or card['findings'] else ' quiet'
         inner = _code_map_render_tree_members(card['funcs'], path)
         twisty = '<span class="twisty" data-toggle aria-label="развернуть">▸</span>' if inner else '<span class="twisty"></span>'
+        # Пустой файл (нет ни одной функции с логикой) — серым и без клика: показывать нечего.
+        if not card['funcs']:
+            items.append(f'<li class="leaf"><span class="node file empty" title="{html.escape(path)} — логики нет">'
+                         f'{twisty}{_icon("file")}<span class="name">{html.escape(key)}</span></span></li>')
+            continue
         items.append(f'<li class="leaf closed"><button type="button" class="node file{quiet}" data-file="{html.escape(path)}" '
                      f'title="{html.escape(path)}">{twisty}{_icon("file")}<span class="name">{html.escape(key)}</span>'
                      f'{badge}{dot}</button>{inner}</li>')
@@ -286,6 +291,8 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .logic svg { display:block; margin:0 auto; }
 
 .tree .quiet { color:var(--muted); }
+.tree .empty, .tree .empty .name, .tree .empty .ico { color:var(--muted) !important; opacity:.55; cursor:default; }
+.tree .empty:hover { background:none; }
 .tree .file .name { color:var(--hl-file); } .tree .dir > .node .name, .tree-root .name { color:var(--hl-dir); }
 .tree .cls .name { color:var(--hl-class); } .tree .member .name { color:var(--hl-fn); }
 .tree .member:has(.ico-entry) .name { color:var(--hl-entry); } .tree .quiet .name { opacity:.75; }

@@ -170,7 +170,8 @@ def test_tree_lists_all_files_and_cards_know_actions_and_scenarios(php, tmp_path
     assert {'external', 'db', 'throw', 'drop'} <= {step['kind'] for step in card['steps']}
     assert card['worst'] == 'crit' and len(card['scenarios']) >= 3
     tree = code_map_render_tree_html(index, 'proj')
-    assert 'data-file="lib/Quiet.php"' in tree and 'quiet' in tree and 'data-dir' in tree
+    # Файл без логики — серым и без клика (нет data-file), но в дереве есть.
+    assert 'Quiet.php' in tree and 'data-file="lib/Quiet.php"' not in tree and 'file empty' in tree and 'data-dir' in tree
 
 
 def test_describe_keeps_only_steps_grounded_in_function_lines():
