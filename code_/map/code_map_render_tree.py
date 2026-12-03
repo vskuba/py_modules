@@ -557,6 +557,14 @@ CODE_MAP_RENDER_TREE_JS = '''
     svg.querySelectorAll('g.node').forEach(function (g) {
       var key = (g.id || '').split('-').filter(function (part) { return meta[part]; })[0];
       var kind = key && meta[key].k, name = ICON[kind];
+      // Блок с находкой: наведение — сама проблема (дефект, риск), а не только вид блока.
+      var problems = key ? (meta[key].d || []).filter(function (row) { return row.indexOf('⚠') === 0; }) : [];
+      if (problems.length) {
+        var tip = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+        tip.textContent = problems.join('\\n');
+        g.insertBefore(tip, g.firstChild);
+        g.querySelectorAll('foreignObject div').forEach(function (div) { div.title = problems.join('\\n'); });
+      }
       if (!name || !data.icons[name]) { return; }
       var walker = document.createTreeWalker(g, NodeFilter.SHOW_TEXT), node;
       while ((node = walker.nextNode())) {
@@ -574,7 +582,8 @@ CODE_MAP_RENDER_TREE_JS = '''
           shape.style.setProperty('fill', shape.getAttribute('fill') || 'none', 'important');
           shape.style.setProperty('stroke', shape.getAttribute('stroke') || 'none', 'important');
         });
-        span.title = (KIND[kind] || kind) + (data.kinds[kind] ? ' — ' + data.kinds[kind].replace(/^[▶→↗✖⚠↩ ]+/, '') : '');
+        span.title = (KIND[kind] || kind) + (data.kinds[kind] ? ' — ' + data.kinds[kind].replace(/^[▶→↗✖⚠↩ ]+/, '') : '') +
+          (problems.length ? '\\n' + problems.join('\\n') : '');
         var after = node.splitText(at);
         after.nodeValue = after.nodeValue.slice(3);    // «■■» и пробел — место под иконку в рамке
         node.parentNode.insertBefore(span, after);
