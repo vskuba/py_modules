@@ -37,7 +37,7 @@ CODE_MAP_RENDER_MEMBERS = 14
 # Больше классов — на диаграмме только связанные, остальные заметкой.
 CODE_MAP_RENDER_CLASSES = 8
 # Длина условия в ромбе блок-схемы: длиннее — ромб раздувается на пол-листа.
-CODE_MAP_RENDER_DIAMOND = 40
+CODE_MAP_RENDER_DIAMOND = 120
 CODE_MAP_RENDER_GRAPH = 30
 CODE_MAP_RENDER_MERMAID ='https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js'
 _CLASSES = ('  classDef crit fill:#fdecec,stroke:#c62828,color:#5c0f0f,stroke-width:2px\n'
@@ -297,7 +297,7 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
             while stack:
                 tails.append((stack.pop()[1], 'нет'))
             decision = ids.get('d', f'{index}|check')
-            lines.append(f'  {decision}{{"{CODE_MAP_RENDER_ICON_SLOT}{_clean(step["conds"][0], CODE_MAP_RENDER_DIAMOND)}?"}}:::cond')
+            lines.append(f'  {decision}{{{{"{CODE_MAP_RENDER_ICON_SLOT}{_clean(step["conds"][0], CODE_MAP_RENDER_DIAMOND)}?"}}}}:::cond')
             meta[decision] = _code_map_render_step_meta(step, func, path)
             lines += _code_map_render_mark(decision, step, path, marks, meta[decision], steps)
             lines += _code_map_render_edges(tails, decision)
@@ -311,7 +311,7 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
             tails.append((stack.pop()[1], 'нет'))
         for cond in conds[common:]:
             decision = ids.get('d', f'{index}|{cond}')
-            lines.append(f'  {decision}{{"{cond}?"}}:::cond')
+            lines.append(f'  {decision}{{{{"{CODE_MAP_RENDER_ICON_SLOT}{cond}?"}}}}:::cond')
             full = step['conds'][len(stack)] if len(stack) < len(step['conds']) else cond
             meta[decision] = _meta(_clean(full, 300), 'cond', path, step['line'], ['да — идём по стрелке «да»', 'нет — пропускаем ветку'])
             lines += _code_map_render_edges(tails, decision)
