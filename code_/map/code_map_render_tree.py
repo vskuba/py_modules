@@ -334,6 +334,7 @@ text.clickable:hover { text-decoration:underline; }
 #explain .ex-head .ico { width:18px; height:18px; } #explain .where { margin:6px 0; }
 .io { display:flex; gap:6px; align-items:flex-start; margin:6px 0; font-size:13px; } .io .ico { margin-top:2px; flex:none; }
 .model { display:flex; gap:6px; align-items:center; font-size:11.5px; color:var(--muted); margin-top:10px; }
+g.fnabout .nodeLabel { text-align:left; font-size:13px; line-height:1.45; }
 .about { display:flex; gap:8px; align-items:flex-start; margin:8px 0 0; font-size:17px; line-height:1.5; max-width:95ch; }
 .about .ico { width:18px; height:18px; margin-top:2px; flex:none; }
 #explain ul { margin:8px 0 0; padding-left:18px; } #explain .grid ul { padding-left:0; list-style:none; }
@@ -414,7 +415,7 @@ CODE_MAP_RENDER_TREE_JS = '''
   var EXPLAIN = false;
   var NODE_FILL = [['hotcrit', '--n-crit'], ['hotwarn', '--n-warn'], ['hotminor', '--n-minor'], ['crit', '--n-crit'],
     ['warn', '--n-warn'], ['cond', '--n-cond'], ['entry', '--n-entry'], ['ext', '--n-ext'], ['data', '--n-data'],
-    ['other', '--n-other'], ['fn', '--n-fn']];
+    ['other', '--n-other'], ['fn', '--n-fn'], ['fnabout', '--n-about']];
   function esc(text) { var d = document.createElement('div'); d.textContent = String(text); return d.innerHTML; }
   function ico(name) { return data.icons[name] || ''; }
   function link(path, line) {
