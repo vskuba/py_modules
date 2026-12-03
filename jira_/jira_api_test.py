@@ -572,3 +572,33 @@ def test_attach_sends_one_request_per_file(monkeypatch, tmp_path):
     monkeypatch.setattr(jira_api, 'jira_api_request', request)
     got = jira_api.jira_api_attach('CAS-1', files, env=ENV)
     assert calls == [1, 1, 1] and [a['id'] for a in got] == ['1', '2', '3']
+
+
+# ── текст задачи по CLI ───────────────────────────────────────────────────────
+
+ISSUE_TEXT = {'key': 'TIER3-1635', 'fields': {
+    'summary': 'Отваливается платёж', 'issuetype': {'name': 'Story'},
+    'status': {'name': 'In Progress'}, 'assignee': {'displayName': 'Ваня'},
+    'reporter': {'displayName': 'Оля'}, 'priority': {'name': 'High'},
+    'created': '2026-11-28T09:00:00.000+0000', 'updated': '2026-11-30T10:00:00.000+0000',
+    'description': {'content': [
+        {'type': 'paragraph', 'content': [{'type': 'text', 'text': 'Шлюз отвечает 502.'}]}]},
+    'comment': {'comments': [
+        {'author': {'displayName': 'QA Person'}, 'created': '2026-11-30T10:00:00.000+0000',
+         'body': {'content': [
+             {'type': 'paragraph', 'content': [{'type': 'text', 'text': 'Проверил, работает.'}]}]}}]},
+}}
+
+
+def test_cli_issue_text_prints_task_as_text(monkeypatch, capsys):
+    """CLI `issue-text KEY` — читаемый текст: шапка, описание, комментарии; ключ — через алиасы."""
+    monkeypatch.setattr(jira_api, 'jira_api_request', lambda *a, **kw: ISSUE_TEXT)
+    monkeypatch.setattr(jira_api, 'jira_api_env', lambda root='.': ENV)
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'issue-text', 'TIER-1635'])
+
+    jira_api._jira_main()
+
+    out = capsys.readouterr().out
+    assert 'TIER3-1635' in out and '[Story]' in out and 'Отваливается платёж' in out
+    assert '## Описание' in out and 'Шлюз отвечает 502.' in out
+    assert '## Комментарии (1)' in out and 'Проверил, работает.' in out

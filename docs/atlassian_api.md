@@ -19,6 +19,7 @@
 
 ```bash
 python -m jira_.jira_api issue TIER-1637
+python -m jira_.jira_api issue-text TIER-1637        # шапка, описание, комментарии читаемым текстом
 python -m jira_.jira_api branches TIER-1632 --owner BlackrockM --prefix cashier-
 python -m jira_.jira_api branches TIER-1632 --gaps  # дошло до dev/staging, но ещё не в master
 python -m jira_.jira_api search 'assignee = currentUser() AND statusCategory != Done'

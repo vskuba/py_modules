@@ -35,7 +35,8 @@ Jira Cloud REST v3: задача по ключу, поиск по JQL, комм�
 * `jira_api_env` — url/email/token и псевдонимы ключей из `.env.local`.
 * `jira_api_key` — ключ из «TIER-1635», ветки `fix/TIER-1635-x`, ссылки.
 * `jira_api_request` — запрос с выбором прямого адреса или шлюза.
-* `jira_api_issue` / `jira_api_issue_text` — задача сырым JSON / читаемым текстом.
+* `jira_api_issue` / `jira_api_issue_text` — задача сырым JSON / читаемым текстом;
+  в CLI — `issue` и `issue-text` (второе — то же без `--json`, но явно текстом).
 * `jira_api_issue_branches` — ветки и PR панели «Development» по всем репозиториям;
   `jira_api_release_gaps` — что дошло до dev/staging, но ещё не в master;
   `jira_api_branches_table` — читаемая таблица.
@@ -55,6 +56,7 @@ CLI:
 
     python -m jira_.jira_api issue TIER-1635                 # описание + комментарии
     python -m jira_.jira_api issue TIER3-1637 --json         # сырой JSON
+    python -m jira_.jira_api issue-text TIER3-1637           # то же читаемым текстом, без --json
     python -m jira_.jira_api branches TIER-1632              # куда ушли ветки задачи
     python -m jira_.jira_api branches TIER-1632 --owner BlackrockM --prefix cashier- --gaps
     python -m jira_.jira_api search 'assignee = currentUser() AND statusCategory != Done'
@@ -830,6 +832,8 @@ def _jira_main():
     p_issue = sub.add_parser('issue', help='задача по ключу')
     p_issue.add_argument('key')
     p_issue.add_argument('--json', action='store_true', help='сырой JSON')
+    p_issue_text = sub.add_parser('issue-text', help='задача читаемым текстом: шапка, описание, комментарии')
+    p_issue_text.add_argument('key')
     p_search = sub.add_parser('search', help='задачи по JQL')
     p_search.add_argument('jql')
     p_search.add_argument('--limit', type=int, default=50)
@@ -860,6 +864,8 @@ def _jira_main():
             issue = jira_api_issue(args.key, env)
             print(json.dumps(issue, ensure_ascii=False, indent=2) if args.json
                   else jira_api_issue_text(issue, env['url']))
+        elif args.cmd == 'issue-text':
+            print(jira_api_issue_text(jira_api_issue(args.key, env), env['url']))
         elif args.cmd == 'search':
             for it in jira_api_search(args.jql, limit=args.limit, env=env):
                 f = it['fields']
