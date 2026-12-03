@@ -461,8 +461,8 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
                 + json.dumps(index, ensure_ascii=False).replace('</', '<\\/') + '</script>')
     tabs = ''.join(f'<button type="button" role="tab" data-tab="{key}" '
                    f'aria-selected="{"true" if not number else "false"}">{html.escape(label)}</button>'
-                   for number, (key, label) in enumerate(CODE_MAP_RENDER_TABS))
-    body = _BODY.format(tabs=tabs, 
+                   for number, (key, label) in enumerate(CODE_MAP_RENDER_TABS)) if len(CODE_MAP_RENDER_TABS) > 1 else ''
+    body = _BODY.format(tabs=tabs, hidden='' if tabs else ' hidden', 
                         tree=tree, data=data)
     style = '<style>' + _STYLE + CODE_MAP_RENDER_TREE_CSS + '</style>'
     script = f'<script>{CODE_MAP_RENDER_TREE_JS}</script>' if facts else ''
@@ -505,7 +505,8 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
     index['scenarios'] = [(described.get(scenario['id']) or {}).get('summary') or scenario['label']
                           for scenario in model['scenarios']]
     index['seqs'] = []
-    for scenario in model['scenarios']:
+    shown = {key for key, _ in CODE_MAP_RENDER_TABS}
+    for scenario in model['scenarios'] if 'sequence' in shown else ():
         meta = []
         text = code_map_render_flow(scenario, findings, shared, root, meta)
         index['seqs'].append({'text': text, 'meta': meta,
@@ -513,10 +514,14 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
                               'file': _rel(scenario['file'], root), 'line': scenario['line']})
 
     def views(own, content):
-        content_meta, classes_meta, calls_meta = {}, {}, {}
-        return {'content': {'text': content(content_meta), 'meta': content_meta},
-                'classes': {'text': code_map_render_classes(own, by_id, root, classes_meta), 'meta': classes_meta},
-                'calls': {'text': code_map_render_calls(own, by_id, root, calls_meta), 'meta': calls_meta}}
+        build = {'content': lambda meta: content(meta),
+                 'classes': lambda meta: code_map_render_classes(own, by_id, root, meta),
+                 'calls': lambda meta: code_map_render_calls(own, by_id, root, meta)}
+        out = {}
+        for key in shown & set(build):
+            meta = {}
+            out[key] = {'text': build[key](meta), 'meta': meta}
+        return out
 
     for path, card in index['files'].items():
         own = [func for func in funcs if _rel(func['file'], root) == path]
@@ -837,10 +842,13 @@ td .ico, .sub .ico { margin-right:5px; vertical-align:-3px; }
 .tabs [role=tab][aria-selected=true] { color:var(--fg); border-bottom-color:var(--accent); }
 '''
 _BODY = '''<div class="layout">{tree}<div class="mv-split" role="separator" aria-orientation="vertical" title="потяните, чтобы изменить ширину"></div><main>
-<nav class="tabs" role="tablist" aria-label="Виды схем">{tabs}</nav>
+<nav class="tabs" role="tablist" aria-label="Виды схем"{hidden}>{tabs}</nav>
 <section id="main-view" class="main-view" role="tabpanel"></section>
 </main></div>{data}'''
 # Вкладки — виды схем для главного блока: (id, подпись). Схему вида строит `_code_map_render_views`.
-CODE_MAP_RENDER_TABS = (('content', 'Что делает'), ('sequence', 'Последовательность'),
-                        ('classes', 'Классы'), ('calls', 'Граф вызовов'))
+CODE_MAP_RENDER_VIEWS = (('content', 'Что делает'), ('sequence', 'Последовательность'),
+                         ('classes', 'Классы'), ('calls', 'Граф вызовов'))
+# Показываемые вкладки. Человеку хватает «Что делает» (03.12): остальные — для разработчика, их
+# схемы и не строятся, пока вида нет здесь. Вкладка одна — полосы вкладок на странице нет.
+CODE_MAP_RENDER_TABS = CODE_MAP_RENDER_VIEWS[:1]
 

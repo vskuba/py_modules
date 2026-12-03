@@ -138,12 +138,12 @@ def test_code_map_writes_page_and_model(php, tmp_path):
     import re
     result = code_map([str(php)], str(tmp_path / 'out'))
     page = (tmp_path / 'out' / 'index.html').read_text()
-    assert page.count('class="mermaid"') == 0 and 'data-tab="flow"' not in page and 'data-tab="classes"' in page
+    assert page.count('class="mermaid"') == 0 and 'data-tab=' not in page and 'tablist' in page
     data = json.loads(re.search(r'id="code-map-data">(.*?)</script>', page, re.S).group(1).replace('<\\/', '</'))
     root = data['dirs']['']
-    assert {'content', 'classes', 'calls'} <= set(root['views']) and root['views']['classes']['text'].startswith('classDiagram')
+    # Показывается только «Что делает» — схемы скрытых видов не строятся (страница меньше).
+    assert set(root['views']) == {'content'} and data['seqs'] == []
     assert data['flows'] and all(flow['text'].count('flowchart TB') == 1 for flow in data['flows'].values())
-    assert len(data['seqs']) == result['scenarios'] and all(isinstance(seq['meta'], list) for seq in data['seqs'])
     assert result['scenarios'] >= 3 and result['langs'] == ['php']
 
 

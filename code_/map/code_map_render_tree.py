@@ -277,6 +277,7 @@ def _rel(path: str, root: str) -> str:
 
 
 CODE_MAP_RENDER_TREE_CSS = '''
+.tabs[hidden] { display:none !important; }
 .layout { display:grid; grid-template-columns:var(--tree-w, 300px) 8px minmax(0, 1fr); gap:20px; column-gap:6px; width:100%;
   align-items:start; }
 .tree { position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; background:var(--panel);
