@@ -561,13 +561,20 @@ CODE_MAP_RENDER_TREE_JS = '''
     svg.querySelectorAll('g.node').forEach(function (g) {
       var key = (g.id || '').split('-').filter(function (part) { return meta[part]; })[0];
       var kind = key && meta[key].k, name = ICON[kind];
-      // Блок с находкой: наведение — сама проблема (дефект, риск), а не только вид блока.
-      var problems = key ? (meta[key].d || []).filter(function (row) { return row.indexOf('⚠') === 0; }) : [];
-      if (problems.length) {
+      // Подсказка у каждого блока: что за вид (цвет и форма), при каком условии выполняется (пунктир),
+      // и проблема, если есть (дефект, риск).
+      var rows = key ? (meta[key].d || []) : [];
+      var problems = rows.filter(function (row) { return row.indexOf('⚠') === 0; });
+      if (key) {
+        var lines = [(KIND[kind] || kind) + (data.kinds[kind] ? ' — ' + data.kinds[kind].replace(/^[▶→↗✖⚠↩ ]+/, '') : '')];
+        rows.filter(function (row) { return row.indexOf('если ') === 0; }).forEach(function (row) {
+          lines.push(kind === 'cond' ? 'проверяется: ' + row.slice(5) : 'выполняется, только ' + row);   // у ромба условие — это сама проверка
+        });
+        lines = lines.concat(problems);
         var tip = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-        tip.textContent = problems.join('\\n');
+        tip.textContent = lines.join('\\n');
         g.insertBefore(tip, g.firstChild);
-        g.querySelectorAll('foreignObject div').forEach(function (div) { div.title = problems.join('\\n'); });
+        g.querySelectorAll('foreignObject div').forEach(function (div) { div.title = lines.join('\\n'); });
       }
       if (!name || !data.icons[name]) { return; }
       var walker = document.createTreeWalker(g, NodeFilter.SHOW_TEXT), node;
