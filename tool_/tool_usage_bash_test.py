@@ -77,3 +77,12 @@ def test_log_writes_runs_with_session_of_the_hook(tmp_path):
 
 def _keys(runs):
     return sorted((run['name'], run.get('func', ''), run['via']) for run in runs)
+
+
+def test_worktree_runs_count_for_its_project(tmp_path):
+    """Запуск из `<проект>/.claude/worktrees/<копия>` — проект владельца, а не имя копии."""
+    from tool_.tool_usage_bash import tool_usage_bash_owner
+    copy = tmp_path / 'cashier-service-ai' / '.claude' / 'worktrees' / 'retro-integration'
+    assert tool_usage_bash_owner(copy) == 'cashier-service-ai'
+    assert tool_usage_bash_owner(copy / 'src') == 'cashier-service-ai'
+    assert tool_usage_bash_owner(tmp_path / 'cashier-service-ai') == 'cashier-service-ai'

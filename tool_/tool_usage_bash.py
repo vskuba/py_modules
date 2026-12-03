@@ -146,10 +146,26 @@ def _tool_usage_bash_bases(roots: list, cds: list) -> list:
         if root.resolve() == TOOL_USAGE_BASH_SHARED:
             bases.append((root.resolve(), 'py_modules'))
             continue
-        for sub, project in ((root / 'src', root.name), (root / 'py_modules', 'py_modules'), (root, root.name)):
+        name = tool_usage_bash_owner(root)
+        for sub, project in ((root / 'src', name), (root / 'py_modules', 'py_modules'), (root, name)):
             if sub.is_dir():
                 bases.append((sub.resolve(), project))
     return bases
+
+
+def tool_usage_bash_owner(root: Path) -> str:
+    """Имя проекта по каталогу; копия репозитория (`<проект>/.claude/worktrees/<имя>`) — её проекта.
+
+    Иначе каждая копия становилась в статистике своим «проектом»: `retro-integration`,
+    `dsh-retro-5-cai-doctor-…` вместо `cashier-service-ai` (03.12).
+
+    Ищут словами: чей проект у worktree; запуск из копии репозитория в статистике.
+    """
+    parts = Path(root).parts
+    for index in range(len(parts) - 2, 0, -1):
+        if parts[index] == '.claude' and parts[index + 1] == 'worktrees':
+            return parts[index - 1]
+    return Path(root).name
 
 
 def _tool_usage_bash_project(module: str, bases: list) -> str:
@@ -189,4 +205,4 @@ def _tool_usage_bash_script(word: str) -> str:
     if not first.startswith('#!') or 'python' not in first or not _SCRIPT_IMPORT.search(head):
         return ''
     venv = re.search(r'#!\s*(\S+?)/\.?venv/bin/', first)
-    return Path(venv.group(1)).name if venv else ''
+    return tool_usage_bash_owner(Path(venv.group(1))) if venv else ''
