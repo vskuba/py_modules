@@ -435,11 +435,12 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
         или вышел срок (тогда метки остаются). Карточка с не поднятым после обрыва кругом
         приходит рядом `{'session', 'title', 'dead': True}` — ответа по ней не будет,
         метка снята, круг поднимает `dsh-board revive`. Ответ карточки, где задача требовала
-        формат «SUMMARY:» (флаг `fmt` на метке), а итога в ответе нет, — рядом
-        `{'incomplete': True}`: круг кончился нормально, но реплика — половина мысли (02.12).
+        формат «SUMMARY:» (флаг `fmt` на метке), а сам — не ответ по правилу
+        `dsh_board_answer_incomplete`, — рядом `{'incomplete': True, 'reason': …}`: круг
+        кончился нормально, но реплика — половина мысли (02.12, 03.12).
     """
-    from dsh_.dsh_board import (dsh_board_brief, dsh_board_brief_missing, dsh_board_box_clear,  # ленивый: цикл импорта
-                                dsh_board_inbox_take)
+    from dsh_.dsh_board import (DSH_BOARD_BRIEF_ASK, dsh_board_answer_incomplete,  # ленивый: цикл импорта
+                                dsh_board_brief, dsh_board_box_clear, dsh_board_inbox_take)
     from dsh_.dsh_session import dsh_session_answer_last
     os.makedirs(out_dir, exist_ok=True)
     _waiter_replace(owner, slot)
@@ -485,11 +486,11 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
                 except DSH_WAIT_TRANSIENT as error:
                     _host_silent(error)              # ответ не забран — забор повторится на витке
                     continue
+                why = dsh_board_answer_incomplete(answer, DSH_BOARD_BRIEF_ASK
+                                                  if dsh_wait_key(session) in marked_fmt else '')
                 taken.append({'session': session, 'title': row['title'], 'out': path,
                               'brief': dsh_board_brief(answer),
-                              **({'incomplete': True}
-                                 if dsh_wait_key(session) in marked_fmt and dsh_board_brief_missing(answer)
-                                 else {})})
+                              **({'incomplete': True, 'reason': why} if why else {})})
                 got.add(dsh_wait_key(session))
                 if first:
                     break

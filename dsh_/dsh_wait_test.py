@@ -586,9 +586,22 @@ def test_half_thought_answer_is_flagged_incomplete(home, monkeypatch):
 
     assert row['session'] == 'continuous-half00001'
     assert row.get('incomplete') is True
+    assert row['reason'] == 'нет SUMMARY'                    # причину называет то же правило, что и `revive`
     # ответ при этом забран как обычно: файл на месте, метка снята — ждун не виснет.
     assert (home / 'out' / 'continuous-half00001.md').exists()
     assert dsh_wait.dsh_wait_pending('orch-half') == []
+
+
+def test_answer_ending_on_colon_is_flagged_precisely(home, monkeypatch):
+    """03.12: строка итога есть, но реплика встала на двоеточии — ждун называет причину точнее.
+
+    Именно так выглядит круг, который срезала сетевая ошибка: `turn/end` «completed»,
+    а в ответе «…then commit:» — без `reason` ждун показал бы «ответ без SUMMARY» мимо дела.
+    """
+    row = _half_answer_row(home, monkeypatch, 'continuous-half00004', 'orch-half',
+                           'SUMMARY: обзор готов\n\nFinal diff review, then commit:', fmt=True)
+
+    assert row.get('incomplete') is True and row['reason'] == 'обрван на ":"'
 
 
 def test_answer_with_summary_is_not_flagged(home, monkeypatch):

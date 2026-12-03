@@ -531,6 +531,8 @@ def dsh_board_ask(session: str, text: str, wait: bool = False,
         DshBoardPending: круг не кончился за `timeout` — он жив, это не ошибка.
         DshBoardDead: круг оборван перезапуском хоста и не поднялся — ответа не будет,
             нужен `dsh-board revive`.
+        DshBoardError: задача не легла на доску — карточка не жива на хосте или модель
+            нечем назвать; в подсказке — `dsh-board add` с явной моделью.
 
     ⚠ Два одинаковых текста в одну карточку неразличимы: ни боксом, ни журналом.
     """
@@ -689,15 +691,26 @@ def dsh_board_inbox_count(*, base: str = DSH_API_ADDR_DEFAULT) -> int:
 
 
 def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH_API_ADDR_DEFAULT) -> list:
-    """Продолжить агентские круги, оборванные перезапуском хоста, — у карточек, которых никто не ждёт.
+    """Продолжить агентские круги, оборванные на середине, — у карточек, которых никто не ждёт.
 
-    Перезапуск хоста закрывает идущий круг записью `turn/end` с причиной `interrupted`.
-    Карточку, которую ждёт `dsh_board_ask`, он продолжит сам; здесь — остальные: агентская
-    карточка, не в архиве, круг не идёт, и последний конец круга в журнале — оборванный.
+    Обрывы бывают двух родов.
 
-    Каждый обрыв продолжается **один раз**: номер его `turn/end` запоминается
-    (`DSH_BOARD_REVIVED`), второй вызов его не тронет. Карточку, которую сейчас ждёт
-    `dsh_board_ask` (`_waiting`), пропускаем — он продолжит её сам, иначе ушло бы два промпта.
+    * `turn/end` с причиной `interrupted` — перезапуск хоста. Продолжение как раньше —
+      прямой промпт (`DSH_BOARD_RESUME_TEXT`): после перезапуска он и будит карточку,
+      и круг начинает сам (обкатанный путь 02.12).
+    * Круг кончился, а ответ — не ответ по правилу `dsh_board_answer_incomplete`:
+      сетевая ошибка обрывает реплику посреди круга, `turn/end` выходит с причиной
+      `error`, и для бокса с ждуном задача кажется сделанной (03.12: весь ответ —
+      «…then commit:»). Такого круга никто не ждал — продолжение, как и любая задача,
+      ложится в бокс доски (`DSH_BOARD_CONTINUE_TEXT` с требованием формата): прямой
+      промпт спящей карточке лёг бы в журнал и круг не начал бы.
+
+    Только карточки, которых не ждёт `dsh_board_ask`: он продолжит свою сам. Карточку
+    с незакрытой целью на доске тоже пропускаем — за неё доска поставит продолжение в
+    очередь сама, двойного промпта не надо. Каждый обрыв продолжается **один раз**: номер
+    его `turn/end` запоминается (`DSH_BOARD_REVIVED`), второй вызов его не тронет.
+    Карточку, которую сейчас ждёт `dsh_board_ask` (`_waiting`), пропускаем — он продолжит
+    её сам, иначе ушло бы два промпта.
 
     Возобновлённый круг ответит **той же** сессии, что ждала прежний: метку `dsh_wait` мог
     снять оборванный `ask --wait` или забор ответа — без перевзвода (`dsh_wait_expect`,
@@ -710,11 +723,16 @@ def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH
             бросить сознательно. None — все.
 
     Returns:
-        `[{session, title}]` — продолженные (или найденные, при `dry`).
+        `[{session, title, reason}]` — продолженные (или найденные, при `dry`); в `reason`
+        — `interrupted` или причина обрыва от правила ('нет SUMMARY', 'обрван на ":"');
+        у карточки с копией репо — ещё `worktree` (её путь, грязь считает CLI).
     """
     state = dsh_board_state(base=base)
     robots = set(state.get('robots') or [])
     archived = set(state.get('archived') or [])
+    # Карточка с незакрытой целью — доска сама поставит продолжение в очередь.
+    queued = {_key(goal.get('session') or '') for goal in state.get('goals') or []
+              if goal.get('status') in ('active', 'paused', 'blocked')}
     edge = (time.time() - recent) * 1000 if recent else 0
     waited = dsh_board_waited()
     revived = dsh_board_revived()
@@ -726,19 +744,72 @@ def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH
             continue
         if (item.get('updatedAt') or 0) < edge:
             continue
-        ends = [event for event in dsh_session_history(session, 2, base=base)
-                if event.get('type') == 'turn/end']
-        reason = (((ends[-1].get('data') or {}).get('reason')) or {}).get('kind') if ends else ''
-        if reason != 'interrupted' or revived.get(key) == ends[-1].get('seq'):
+        events = dsh_session_history(session, 2, base=base)
+        ends = [event for event in events if event.get('type') == 'turn/end']
+        if not ends or revived.get(key) == ends[-1].get('seq'):
             continue
+        end = ends[-1]
+        reason = (((end.get('data') or {}).get('reason')) or {}).get('kind') or ''
+        if reason == 'interrupted':
+            if not dry:
+                dsh_session_prompt(session, DSH_BOARD_RESUME_TEXT, base=base)
+                revived[key] = end.get('seq')
+                _json_write(_home_path(DSH_BOARD_REVIVED), revived)
+                owner = dsh_wait_owner_of(session) or dsh_saving_owner_of(session)
+                dsh_wait_expect(key, owner)   # без заводилы — мимо: чей будильник, того и карточка
+            rows.append({'session': key, 'title': dsh_session_title(item), 'reason': 'interrupted'})
+            continue
+        # Круг кончился «нормально» — посмотрим, не половина ли мысли в нём ответом.
+        # Ход дорогой (пара кругов доходит до страницы журнала), поэтому не на всякий
+        # конец: `completed` с репликой в окне считаем целым — требовательные ответы на
+        # нём уже проверили ждун и `collect`; к паре идём, когда реплики в окне нет или
+        # круг кончился не «completed» (03.12: `error` посреди реплики).
+        tail = [event for event in events if (event.get('seq') or 0) > (end.get('seq') or 0)]
+        if key in queued or _revive_touched(tail):
+            continue
+        head = [event for event in events if (event.get('seq') or 0) < (end.get('seq') or 0)]
+        if reason == 'completed' and any(event.get('type') == 'assistant/message' for event in head):
+            continue
+        pair = dsh_session_round_pair(session, base=base)
+        why = dsh_board_answer_incomplete(pair.get('answer') or '', pair.get('task') or '')
+        if not why:
+            continue
+        row = {'session': key, 'title': dsh_session_title(item), 'reason': why}
+        path = dsh_board_worktree_row(key).get('path') or ''
+        if path:
+            row['worktree'] = path
         if not dry:
-            dsh_session_prompt(session, DSH_BOARD_RESUME_TEXT, base=base)
-            revived[key] = ends[-1].get('seq')
+            try:
+                _box_place(session, DSH_BOARD_CONTINUE_TEXT + DSH_BOARD_BRIEF_ASK,
+                           deadline=time.time() + 60, base=base)
+            except (DshApiError, DshBoardError) as error:
+                # Цель не легла (карточка не жива, модель не названа) — обрыв не снят,
+                # метку не трогаем; человек увидит причину в строке `revive`.
+                rows.append({**row, 'error': str(error)})
+                continue
+            revived[key] = end.get('seq')
             _json_write(_home_path(DSH_BOARD_REVIVED), revived)
             owner = dsh_wait_owner_of(session) or dsh_saving_owner_of(session)
-            dsh_wait_expect(key, owner)   # без заводилы — мимо: чей будильник, того и карточка
-        rows.append({'session': key, 'title': dsh_session_title(item)})
+            # `fmt`: ответ продолжения без итога — снова не ответ, ждун обязан заметить.
+            dsh_wait_expect(key, owner, fmt=True)
+        rows.append(row)
     return rows
+
+
+def _revive_touched(events: list) -> bool:
+    """После конца круга карточку уже тронули: реплика человека или задача доски.
+
+    Реплика `user/message` в журнале — это промпт, ушедший в круг (в очереди спящей
+    карточки он записью не лежит), вставка `agent/inbox/spliced` с `next-turn` — клад,
+    взятый доской: и то и другое значит, что за карточку взялись, обрыв не наш.
+    """
+    for event in events:
+        data = event.get('data') or {}
+        if event.get('type') == 'user/message' and (data.get('source') or {}).get('kind') == 'user':
+            return True
+        if event.get('type') == 'agent/inbox/spliced' and data.get('target') == 'next-turn':
+            return True
+    return False
 
 
 def dsh_board_revive_auto(*, base: str = DSH_API_ADDR_DEFAULT) -> list:
@@ -1030,6 +1101,33 @@ def dsh_board_brief_missing(answer: str) -> bool:
     return not DSH_BOARD_BRIEF_RE.search((answer or '').strip())
 
 
+# Реплика, вставшая на двоеточии посреди фразы: после «:» — только разметка/пробелы.
+DSH_BOARD_ANSWER_TRAILING_RE = re.compile(r':[`*_\s"\']*\Z')
+# Промпт продолжения оборванного круга — тот, которым выручили карточки 03.12 руками.
+DSH_BOARD_CONTINUE_TEXT = 'continue the task to completion'
+
+
+def dsh_board_answer_incomplete(answer: str, prompt: str = '') -> str:
+    """Чем ответ не ответ: '' — ответ, иначе причина одной фразой — правило одно на всех.
+
+    Им проверяют ответ задачи там, где ждали отчёт: `fanout`/`collect` (полный ответ уходит
+    в `--out`), забор ответа в ждуне (`dsh_wait`), `revive` — везде, где раньше считали
+    по-своему или не считали вовсе. Причина — 'нет SUMMARY' (итога нет, и пустой ответ
+    тоже: 02.12) или 'обрван на ":"' (итог есть, но детали встали на двоеточии — реплика
+    оборвана на полуслове; 03.12: `turn/end` с причиной `error` вместо `interrupted` —
+    круг для бокса «нормальный», а в ответе «…then commit:»). Формат проверяют, только
+    если его требовала задача (`dsh_board_brief_demanded`): «вот что нашёл:» в обычном
+    разговоре — ответ, а не обрыв. Пустой ответ при требовании формата — тоже обрыв:
+    реплика не дошла вовсе.
+    """
+    if not prompt or not dsh_board_brief_demanded(prompt):
+        return ''
+    text = (answer or '').strip()
+    if dsh_board_brief_missing(text):
+        return 'нет SUMMARY'
+    return 'обрван на ":"' if DSH_BOARD_ANSWER_TRAILING_RE.search(text) else ''
+
+
 def dsh_board_fanout(tasks: list, timeout: float = DSH_BOARD_WAIT_TIMEOUT, on_start=None, on_done=None, *,
                      base: str = DSH_API_ADDR_DEFAULT) -> list:
     """Раздать задачи субагентам разом и собрать ответы — в порядке задач.
@@ -1060,6 +1158,8 @@ def dsh_board_fanout(tasks: list, timeout: float = DSH_BOARD_WAIT_TIMEOUT, on_st
         `[{session, answer, error}]` — у удавшейся `error` пустой; одна сорвавшаяся
         задача остальных не роняет. Круг, не кончившийся за `timeout`, — не сбой:
         `{error: '', pending: True, note}`, ответ придёт позже (`wait`, `collect`).
+        Ответ, не дотянувший до ответа (`dsh_board_answer_incomplete`), — строка с
+        `incomplete: True` и `reason`: круг был, ответа нет.
     """
     results = [None] * len(tasks)
     plans = []
@@ -1077,6 +1177,11 @@ def dsh_board_fanout(tasks: list, timeout: float = DSH_BOARD_WAIT_TIMEOUT, on_st
                                  time.time() + timeout, base=base)
             results[index] = {'session': session, 'answer': answer, 'error': '',
                               **({'worktree': tree['path'], 'branch': tree['branch']} if tree else {})}
+            why = dsh_board_answer_incomplete(answer, plan['text'])
+            if why:
+                # Круг кончился «нормально», а отчёта нет — половина мысли, задача не сделана
+                # (03.12: обрыв реплики сетевой ошибкой, `turn/end` с причиной `error`).
+                results[index].update({'incomplete': True, 'reason': why})
         except DshBoardPending as pending:
             # Не сбой: круг жив, ответ придёт на карточку. on_done не зовём — журнал раздачи
             # оставляет задачу открытой, и `collect` дособирает её, когда круг кончится.
@@ -1205,15 +1310,20 @@ def _box_place(session: str, text: str, images: list = None, deadline: float = N
     (`quotaRounds: 1`, без периода). Засечку журнала берём ДО клада: круг может
     начаться через секунду после добавления, и ответ ищется от засечки.
 
-    Прямым промптом вместо клада — два случая, где бокс задачу не донёс бы: карточка
-    спит (инструмент хост даёт только живому агенту) и модель карточки нечем назвать
-    при нескольких моделях на доске (цель не лежала бы ни на какой цепочке).
+    Прямого промпта вместо клада здесь больше нет: промпт, принятый спящей карточкой,
+    ложится в её журнал в режим очереди и круг не начинает — карточка не просыпается,
+    на доске пусто, задача тонет без следа (03.12: «задача принята», а карточка сутки
+    молчала). Цель же будит карточку сама. Потому либо задача легла на доску, либо
+    громкий отказ — молчаливой чёрной дыре здесь не место.
 
     Returns:
-        `(id цели, засечка журнала)`; id пустой — задача ушла прямым промптом.
+        `(id цели, засечка журнала)`.
 
     Raises:
-        DshBoardError: клад прошёл, а цели в снимке доски не видно.
+        DshBoardError: модель карточки нечем назвать (цель была бы «неположена» — не
+            пошла бы ни на одной цепочке), карточка не жива на этом хосте (инструмент
+            доски при мёртвом агенте), или клад прошёл, а цели в снимке доски не видно.
+            В первых двух — с подсказкой, как разбудить карточку руками.
     """
     def left() -> float:
         return max(0.0, deadline - time.time())
@@ -1221,9 +1331,9 @@ def _box_place(session: str, text: str, images: list = None, deadline: float = N
     model = _patient(lambda: dsh_board_model_of(session, base=base), left())
     mark = _patient(lambda: dsh_session_cursor(session, base=base), left())
     if model is None:
-        _patient(lambda: dsh_session_prompt(session, text, images=images, base=base), left(),
-                 retry=(DshApiUnavailable,))
-        return '', mark
+        raise DshBoardError(f'модель карточки {session} нечем назвать — цель легла бы '
+                            f'"неположенной" и не пошла бы нигде; заведите её руками: '
+                            f'dsh-board add {session} - --model <provider/model> --quota 1')
     args = {'text': text, 'model': model, 'everyMinutes': 0, 'quotaRounds': 1}
     if images:
         args['images'] = [_box_image(path) for path in images]
@@ -1231,11 +1341,11 @@ def _box_place(session: str, text: str, images: list = None, deadline: float = N
         value = _patient(lambda: dsh_board_tool(session, 'continuous_add', args, base=base), left(),
                          retry=(DshApiUnavailable,))
     except DshApiError as error:
-        if 'not live' not in str(error):   # карточка спит: инструмент живёт только у живого агента
+        if 'not live' not in str(error):
             raise
-        _patient(lambda: dsh_session_prompt(session, text, images=images, base=base), left(),
-                 retry=(DshApiUnavailable,))
-        return '', mark
+        raise DshBoardError(f'карточка {session} не жива на хосте — доска задач не примет; '
+                            f'разбудите её и заведите цель руками: dsh-board add {session} - '
+                            f'--model <provider/model> --quota 1') from error
     goal_id = _box_goal_id(value, session, text)
     if goal_id == '':
         raise DshBoardError(f'клад в {session} прошёл, а цели в снимке доски нет — '
