@@ -499,12 +499,14 @@ CODE_MAP_RENDER_TREE_JS = '''
       svg.querySelectorAll('g.cluster > rect').forEach(function (rect) {
         rect.setAttribute('x', x + 6); rect.setAttribute('width', wide - 12);
       });
-      svg.querySelectorAll('g.cluster .cluster-label').forEach(function (label) {
-        var box = label.getBBox ? label.getBBox() : null;
-        if (box) { label.setAttribute('transform', 'translate(' + (x + wide / 2 - box.width / 2) + ', ' +
-          ((label.transform.baseVal[0] || {matrix: {f: box.y}}).matrix.f) + ')'); }
-      });
     }
+    // Заголовок рамки (имя функции, путь) — в левом верхнем углу рамки, а не по центру над блоками.
+    svg.querySelectorAll('g.cluster').forEach(function (cluster) {
+      var rect = cluster.querySelector(':scope > rect'), label = cluster.querySelector('.cluster-label');
+      if (!rect || !label) { return; }
+      var shift = label.transform.baseVal[0], top = shift ? shift.matrix.f : 0;
+      label.setAttribute('transform', 'translate(' + (Number(rect.getAttribute('x')) + 12) + ', ' + top + ')');
+    });
     svg.setAttribute('width', room); svg.style.width = room + 'px'; svg.style.maxWidth = '100%';
     svg.setAttribute('height', vb.height * scale); svg.style.height = 'auto';
   }
