@@ -334,7 +334,9 @@ text.clickable:hover { text-decoration:underline; }
 #explain .ex-head .ico { width:18px; height:18px; } #explain .where { margin:6px 0; }
 .io { display:flex; gap:6px; align-items:flex-start; margin:6px 0; font-size:13px; } .io .ico { margin-top:2px; flex:none; }
 .model { display:flex; gap:6px; align-items:center; font-size:11.5px; color:var(--muted); margin-top:10px; }
-g.fnabout .nodeLabel { text-align:left; font-size:13px; line-height:1.45; }
+.fn-about { border:1px solid var(--line); border-radius:6px; padding:10px 12px; margin-bottom:10px; background:var(--lane); }
+.fn-sum { display:flex; gap:8px; align-items:flex-start; margin:0 0 6px; font-size:15px; }
+.fn-sum .ico { width:17px; height:17px; margin-top:2px; flex:none; } .fn-about .io { margin:3px 0; font-size:14px; }
 .about { display:flex; gap:8px; align-items:flex-start; margin:8px 0 0; font-size:17px; line-height:1.5; max-width:95ch; }
 .about .ico { width:18px; height:18px; margin-top:2px; flex:none; }
 #explain ul { margin:8px 0 0; padding-left:18px; } #explain .grid ul { padding-left:0; list-style:none; }
@@ -415,7 +417,7 @@ CODE_MAP_RENDER_TREE_JS = '''
   var EXPLAIN = false;
   var NODE_FILL = [['hotcrit', '--n-crit'], ['hotwarn', '--n-warn'], ['hotminor', '--n-minor'], ['crit', '--n-crit'],
     ['warn', '--n-warn'], ['cond', '--n-cond'], ['entry', '--n-entry'], ['ext', '--n-ext'], ['data', '--n-data'],
-    ['other', '--n-other'], ['fn', '--n-fn'], ['fnabout', '--n-about']];
+    ['other', '--n-other'], ['fn', '--n-fn']];
   function esc(text) { var d = document.createElement('div'); d.textContent = String(text); return d.innerHTML; }
   function ico(name) { return data.icons[name] || ''; }
   function link(path, line) {
@@ -684,6 +686,15 @@ CODE_MAP_RENDER_TREE_JS = '''
     if (tab === 'flow') { return {item: null, empty: 'блок-схема строится для функции: выберите файл, затем функцию'}; }
     return {item: it.views[tab], empty: tab === 'calls' ? 'вызовов между функциями нет' : 'схемы этого вида нет'};
   }
+  // Описание выбранной функции — над схемой, в самом верху колонки: суть, что получает, что отдаёт.
+  function fnAbout() {
+    var flow = state.type === 'file' && state.fn && data.flows[state.fn];
+    var m = flow && flow.meta && flow.meta.st;
+    if (!m || !m['in']) { return ''; }
+    return '<div class="fn-about"><p class="fn-sum">' + ico('idea') + '<span>' + esc(m.t) + '</span></p>' +
+      '<p class="io">' + ico('input') + '<span><b>получает:</b> ' + esc(m['in']) + '</span></p>' +
+      '<p class="io">' + ico('output') + '<span><b>отдаёт:</b> ' + esc(m.out) + '</span></p></div>';
+  }
   function render() {
     var it = info();
     if (!it) { return; }
@@ -695,7 +706,7 @@ CODE_MAP_RENDER_TREE_JS = '''
       '<div class="mv-grid' + (left ? '' : ' no-left') + (EXPLAIN ? '' : ' no-right') + '">' +
       (left ? '<nav class="mv-left">' + left + '</nav><div class="mv-split" role="separator" aria-orientation="vertical" ' +
         'title="перетащите, чтобы изменить ширину"></div>' : '') +
-      '<div class="mv-mid"><div class="logic"></div></div>' +
+      '<div class="mv-mid">' + fnAbout() + '<div class="logic"></div></div>' +
       (EXPLAIN ? '<aside class="mv-right" id="explain"></aside>' : '') + '</div>';
     explain = view.querySelector('#explain');
     view.querySelectorAll('.mv-left [data-fn]').forEach(function (b) {
