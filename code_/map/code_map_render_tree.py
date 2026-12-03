@@ -225,7 +225,7 @@ def _code_map_render_tree_members(funcs: list, path: str) -> str:
             f'{_icon("entry" if func["entry"] else "function")}<span class="name">{html.escape(func["name"])}()</span>'
             f'</button></li>' for func in members)
         if cls:
-            rows.append(f'<li><span class="node cls">{_icon("class")}<span class="name">{html.escape(cls)}</span></span>'
+            rows.append(f'<li><span class="node cls">{_icon("class")}<span class="kw">class</span><span class="name">{html.escape(cls)}</span></span>'
                         f'<ul>{leaves}</ul></li>')
         else:
             rows.append(leaves)
@@ -293,6 +293,7 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .hl-kw { color:var(--hl-kw) !important; } .hl-punct { color:var(--hl-punct) !important; }
 .mv-left .pick span { color:var(--hl-fn); } .mv-left .pick:has(.ico-entry) span { color:var(--hl-entry); }
 .mv-left .grp span { color:var(--hl-class); }
+.kw, .mv-left .grp span.kw { color:var(--hl-kw); margin-right:-2px; }
 #main-view h2 { color:var(--hl-file); } #main-view h2:has(.ico-folder-open) { color:var(--hl-dir); }
 .acts { margin-left:auto; font-size:11px; color:var(--muted); }
 .dot { width:8px; height:8px; border-radius:50%; flex:none; }
@@ -607,7 +608,7 @@ CODE_MAP_RENDER_TREE_JS = '''
     var fns = it.fns, rows = [], cls = null;
     fns.forEach(function (id) {
       var f = data.flows[id];
-      if (f.cls && f.cls !== cls) { cls = f.cls; rows.push('<li class="grp">' + ico('class') + '<span>' + esc(cls) + '</span></li>'); }
+      if (f.cls && f.cls !== cls) { cls = f.cls; rows.push('<li class="grp">' + ico('class') + '<span class="kw">class</span><span>' + esc(cls) + '</span></li>'); }
       rows.push('<li><button type="button" class="pick' + (id === state.fn ? ' on' : '') + (f.cls ? ' in' : '') +
         '" data-fn="' + esc(id) + '">' + ico(f.entry ? 'entry' : 'function') + '<span>' + esc(f.name) + '()</span></button></li>');
     });
