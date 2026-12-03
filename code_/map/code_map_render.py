@@ -193,7 +193,7 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
                 node = ids.get('s', f'{func["id"]}#{number}#{len(chain)}')
                 lines.append(f'    {node}{_code_map_render_shape(step["text"], step["kind"])}')
                 meta[node] = _code_map_render_step_meta(step, func, path)
-                styles += _code_map_render_mark(node, step, path, model.get('marks'), meta[node])
+                styles += _code_map_render_mark(node, step, path, model.get('marks'), meta[node], row)
                 if step['cond']:
                     styles.append(f'  style {node} stroke-dasharray:5 3')
                 chain.append(node)
@@ -299,7 +299,7 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
             decision = ids.get('d', f'{index}|check')
             lines.append(f'  {decision}{{"{CODE_MAP_RENDER_ICON_SLOT}{_clean(step["conds"][0], CODE_MAP_RENDER_DIAMOND)}?"}}:::cond')
             meta[decision] = _code_map_render_step_meta(step, func, path)
-            lines += _code_map_render_mark(decision, step, path, marks, meta[decision])
+            lines += _code_map_render_mark(decision, step, path, marks, meta[decision], steps)
             lines += _code_map_render_edges(tails, decision)
             tails = [(decision, '')]
             continue
@@ -320,7 +320,7 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
         node = ids.get('s', str(index))
         lines.append(f'  {node}{_code_map_render_shape(step["text"], step["kind"])}')
         meta[node] = _code_map_render_step_meta(step, func, path)
-        lines += _code_map_render_mark(node, step, path, marks, meta[node])
+        lines += _code_map_render_mark(node, step, path, marks, meta[node], steps)
         lines += _code_map_render_edges(tails, node)
         tails = [] if step['kind'] == 'throw' else [(node, '')]
     while stack:
@@ -499,7 +499,8 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
             lane = code_map_render_file(model, _rel(func['file'], root), root, lane_meta, only=func['id'])
             index['flows'][func['id']] = {'text': text, 'meta': meta, 'label': f'{who}()', 'entry': func['entry'],
                                           'name': func['name'], 'cls': func['cls'], 'file': _rel(func['file'], root),
-                                          'line': func['line'], 'lane': {'text': lane, 'meta': lane_meta}}
+                                          'line': func['line'], 'lane': {'text': lane, 'meta': lane_meta},
+                                          'worst': _code_map_render_worst(func, findings, root)}
     # Имена сценариев для человека — суть входа словами, где она есть (имя метода — только без неё).
     index['scenarios'] = [(described.get(scenario['id']) or {}).get('summary') or scenario['label']
                           for scenario in model['scenarios']]
@@ -607,12 +608,21 @@ def _code_map_render_linked(groups, by_id, root) -> set:
     return linked
 
 
-def _code_map_render_mark(node, step, path, marks, item) -> list:
+def _code_map_render_mark(node, step, path, marks, item, siblings=None) -> list:
     """Находка разбора на шаге схемы: строка находки среди строк шага — подсветка уровнем и «⚠» в
     расшифровке. Так дефект виден на самой картинке («проверяет подпись» — а результат выброшен)."""
     if not marks:
         return []
     found = [marks[key] for line in (step.get('lines') or [step['line']]) for key in [f'{path}:{line}'] if key in marks]
+    # Несколько шагов на одной строке (функция в одну строку) — находка ложится на шаг своего вида:
+    # «читает без проверки» — на чтение, «результат проверки выброшен» — на проверку, «уходит» — на исключение.
+    def fits(finding):
+        want = _MARK_KINDS.get(finding['kind'])
+        if not want or step['kind'] in want:
+            return True
+        return not any(other is not step and other['kind'] in want and finding['line'] in (other.get('lines') or [other['line']])
+                       for other in siblings or [])
+    found = [finding for finding in found if fits(finding)]
     worst = next((level for level in ('crit', 'warn', 'minor') if any(f['level'] == level for f in found)), '')
     if not worst:
         return []
@@ -621,6 +631,14 @@ def _code_map_render_mark(node, step, path, marks, item) -> list:
     # Класс, а не `style`: цвет блоков страница перекрашивает под тему, и подсветка находки должна
     # пережить перекраску (класс `hot*` главнее вида шага).
     return [f'  class {node} hot{worst}']
+
+
+def _code_map_render_worst(func: dict, findings: list, root: str) -> str:
+    """Худшая находка внутри функции (по строкам её тела): '' / 'minor' / 'warn' / 'crit'."""
+    path = _rel(func['file'], root)
+    levels = {item['level'] for item in findings
+              if _rel(item['file'], root) == path and func['line'] <= item['line'] <= func.get('end', func['line'])}
+    return next((level for level in ('crit', 'warn', 'minor') if level in levels), '')
 
 
 def _code_map_render_if(text: str) -> str:
@@ -774,6 +792,8 @@ def _rel(path: str, root: str) -> str:
 
 
 _LEVEL = {'crit': 'дефект', 'warn': 'риск', 'minor': 'мелочь'}
+# Вид находки → виды шагов, на которые она ложится, если шагов на её строке несколько.
+_MARK_KINDS = {'unsafe': {'read'}, 'drop': {'cond', 'drop'}, 'escape': {'throw'}}
 # Вид шага простыми словами (`code_map_describe`) → вид вершины (`CODE_MAP_RENDER_TREE_SHAPES`).
 _PLAIN_KINDS = {'call': 'fn', 'send': 'ext', 'save': 'db', 'read': 'read', 'write': 'write', 'check': 'cond',
                 'error': 'throw', 'return': 'ret'}

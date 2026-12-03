@@ -312,7 +312,7 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .pick { all:unset; box-sizing:border-box; cursor:pointer; display:flex; align-items:flex-start; gap:6px; width:100%;
   padding:4px 6px; border-radius:4px; font-size:13px; overflow-wrap:anywhere; }
 .pick:hover, .pick:focus-visible { background:var(--hover); outline:none; } .pick.on { background:var(--sel); }
-.pick.in { padding-left:20px; } .pick small { color:var(--muted); }
+.pick.in { padding-left:20px; } .pick .dot { margin:5px 0 0 auto; flex:none; } .pick small { color:var(--muted); }
 .pick .ico { margin-top:2px; } .mv-left .grp { display:flex; gap:6px; align-items:center; padding:6px 6px 2px; font-weight:600; font-size:13px; }
 .mv-grid.no-left { grid-template-columns:minmax(0, 1fr) minmax(220px, 300px); }
 .mv-grid.no-right { grid-template-columns:var(--left-w, 260px) 8px minmax(0, 1fr); column-gap:6px; }
@@ -653,7 +653,8 @@ CODE_MAP_RENDER_TREE_JS = '''
       var f = data.flows[id];
       if (f.cls && f.cls !== cls) { cls = f.cls; rows.push('<li class="grp">' + ico('class') + '<span class="kw">class</span><span>' + esc(cls) + '</span></li>'); }
       rows.push('<li><button type="button" class="pick' + (id === state.fn ? ' on' : '') + (f.cls ? ' in' : '') +
-        '" data-fn="' + esc(id) + '">' + ico('function') + '<span>' + esc(f.name) + '()</span></button></li>');
+        '" data-fn="' + esc(id) + '">' + ico('function') + '<span>' + esc(f.name) + '()</span>' +
+        (f.worst ? '<i class="dot ' + f.worst + '" title="здесь находка"></i>' : '') + '</button></li>');
     });
     return '<h3>' + (cls ? 'Класс и функции' : 'Функции') + '</h3><ul>' + rows.join('') + '</ul>';
   }
@@ -664,7 +665,13 @@ CODE_MAP_RENDER_TREE_JS = '''
       return {item: state.sc === null ? null : data.seqs[state.sc], empty: 'через выбранное не проходит ни один сценарий'};
     }
     // У файла всегда выбрана функция с логикой (кнопки «все функции» нет): по умолчанию — первая.
-    if (state.type === 'file' && (!state.fn || it.fns.indexOf(state.fn) < 0)) { state.fn = it.fns[0] || null; }
+    // По умолчанию — функция с самой серьёзной находкой (её и надо смотреть), иначе первая.
+    if (state.type === 'file' && (!state.fn || it.fns.indexOf(state.fn) < 0)) {
+      var rank = {crit: 0, warn: 1, minor: 2};
+      var flagged = it.fns.filter(function (id) { return data.flows[id].worst; })
+        .sort(function (a, b) { return rank[data.flows[a].worst] - rank[data.flows[b].worst]; });
+      state.fn = flagged[0] || it.fns[0] || null;
+    }
     if (state.type === 'file' && tab === 'flow') {
       return {item: state.fn ? data.flows[state.fn] : null, empty: 'в файле нет функций с шагами'};
     }
