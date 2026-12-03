@@ -557,3 +557,18 @@ def test_adf_text_reads_media_back_as_markup():
     assert '!shot.png!' in text and 'Before.' in text and 'After.' in text
     again = jira_api.jira_api_text_adf(text, {'shot.png': 'uuid-1'})
     assert [n['type'] for n in again['content']] == [n['type'] for n in doc['content']]
+
+
+def test_attach_sends_one_request_per_file(monkeypatch, tmp_path):
+    """Несколько файлов одним телом висли — каждый файл уходит своим запросом."""
+    files = []
+    for name in ('a.png', 'b.png', 'c.png'):
+        (tmp_path / name).write_bytes(b'x')
+        files.append(str(tmp_path / name))
+    calls = []
+    def request(method, path, body=None, env=None, raw=None, headers=None, **kw):
+        calls.append(raw.count(b'filename='))
+        return [{'id': str(len(calls))}]
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    got = jira_api.jira_api_attach('CAS-1', files, env=ENV)
+    assert calls == [1, 1, 1] and [a['id'] for a in got] == ['1', '2', '3']

@@ -496,11 +496,18 @@ def jira_api_attach(key: str, paths: list, env: dict | None = None) -> list:
     ⚠ Публикация: вложение видно всем, кто видит задачу, — звать только по просьбе.
     Multipart на `rest/api/3/issue/{key}/attachments` с `X-Atlassian-Token: no-check`
     (без него Jira отвечает 403 XSRF check failed).
+
+    ⚠ Каждый файл — своим запросом: семь кадров (~800 КБ) одним телом повисли на 5+ минут
+    без ответа (таймаут urllib — на чтение сокета, а не на весь запрос), а по одному те же
+    файлы ушли за 1–2 с каждый (CAS-2214, 03.12).
     """
     env = env or jira_api_env()
-    raw, headers = jira_api_multipart(paths)
-    return jira_api_request('POST', f"rest/api/3/issue/{jira_api_key(key, env['aliases'])}/attachments",
-                            env=env, timeout=60, raw=raw, headers=headers)
+    path = f"rest/api/3/issue/{jira_api_key(key, env['aliases'])}/attachments"
+    attached = []
+    for file in paths:
+        raw, headers = jira_api_multipart([file])
+        attached += jira_api_request('POST', path, env=env, timeout=60, raw=raw, headers=headers) or []
+    return attached
 
 
 def jira_api_multipart(paths: list) -> tuple:
