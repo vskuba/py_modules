@@ -832,7 +832,7 @@ td .ico, .sub .ico { margin-right:5px; vertical-align:-3px; }
 .tabs [role=tab]:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .tabs [role=tab][aria-selected=true] { color:var(--fg); border-bottom-color:var(--accent); }
 '''
-_BODY = '''<div class="layout">{tree}<main>
+_BODY = '''<div class="layout">{tree}<div class="mv-split" role="separator" aria-orientation="vertical" title="потяните, чтобы изменить ширину"></div><main>
 <nav class="tabs" role="tablist" aria-label="Виды схем">{tabs}</nav>
 <section id="main-view" class="main-view" role="tabpanel"></section>
 </main></div>{data}'''

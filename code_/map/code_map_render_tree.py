@@ -274,7 +274,7 @@ def _rel(path: str, root: str) -> str:
 
 
 CODE_MAP_RENDER_TREE_CSS = '''
-.layout { display:grid; grid-template-columns:minmax(220px, 300px) minmax(0, 1fr); gap:20px; width:100%;
+.layout { display:grid; grid-template-columns:var(--tree-w, 300px) 8px minmax(0, 1fr); gap:20px; column-gap:6px; width:100%;
   align-items:start; }
 .tree { position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; background:var(--panel);
   border:1px solid var(--line); border-radius:8px; padding:12px 8px; font:13px/1.45 ui-monospace, monospace; }
@@ -404,7 +404,7 @@ text.clickable:hover { text-decoration:underline; }
 .s-crit { fill:#fdecec; stroke:#c62828; stroke-width:1.6; }
 .s-cond { fill:#fff8e1; stroke:#9a6700; }
 @media (prefers-reduced-motion: reduce) { .legend { transition:none; } }
-@media (max-width: 760px) { .layout { grid-template-columns:1fr; } .tree { position:static; max-height:40vh; } }
+@media (max-width: 760px) { .layout { grid-template-columns:1fr; } .layout > .mv-split { display:none; } .tree { position:static; max-height:40vh; } }
 '''
 
 CODE_MAP_RENDER_TREE_JS = '''
@@ -623,32 +623,40 @@ CODE_MAP_RENDER_TREE_JS = '''
   }
   // Разделитель между списком функций и схемой: тянется мышью, ширина запоминается в браузере
   // (localStorage; недоступен — просто не помним). После отпускания схема перерисовывается по ширине.
-  var SPLIT_KEY = 'code-map-left-width';
-  function leftWidth() {
-    try { return Number(localStorage.getItem(SPLIT_KEY)) || 260; } catch (e) { return 260; }
+  // Ширина левой части: тянется мышью за разделитель и запоминается в браузере (localStorage;
+  // недоступен — просто не помним). Один механизм на два места: дерево файлов | страница и список
+  // функций | схема. После отпускания схема перерисовывается по новой ширине.
+  var SPLITS = {
+    page: {key: 'code-map-tree-width', prop: '--tree-w', fallback: 300, min: 180, max: 0.5},
+    left: {key: 'code-map-left-width', prop: '--left-w', fallback: 260, min: 140, max: 0.6}
+  };
+  function savedWidth(cfg) {
+    try { return Number(localStorage.getItem(cfg.key)) || cfg.fallback; } catch (e) { return cfg.fallback; }
   }
-  function split(grid) {
-    var bar = grid && grid.querySelector('.mv-split');
+  function split(grid, cfg) {
+    cfg = cfg || SPLITS.left;
+    var bar = grid && grid.querySelector(':scope > .mv-split');
     if (!bar) { return; }
-    grid.style.setProperty('--left-w', leftWidth() + 'px');
+    grid.style.setProperty(cfg.prop, savedWidth(cfg) + 'px');
     bar.addEventListener('pointerdown', function (e) {
       e.preventDefault();
       bar.setPointerCapture(e.pointerId);
-      var start = e.clientX, from = leftWidth(), width = from;
+      var start = e.clientX, from = savedWidth(cfg), width = from;
       bar.classList.add('drag');
       function move(ev) {
-        width = Math.max(140, Math.min(grid.clientWidth * 0.6, from + ev.clientX - start));
-        grid.style.setProperty('--left-w', width + 'px');
+        width = Math.max(cfg.min, Math.min(grid.clientWidth * cfg.max, from + ev.clientX - start));
+        grid.style.setProperty(cfg.prop, width + 'px');
       }
       function up() {
         bar.removeEventListener('pointermove', move); bar.removeEventListener('pointerup', up);
         bar.classList.remove('drag');
-        try { localStorage.setItem(SPLIT_KEY, String(Math.round(width))); } catch (err) { /* без памяти */ }
+        try { localStorage.setItem(cfg.key, String(Math.round(width))); } catch (err) { /* без памяти */ }
         render();
       }
       bar.addEventListener('pointermove', move); bar.addEventListener('pointerup', up);
     });
   }
+  split(document.querySelector('.layout'), SPLITS.page);
   function pick(node) {
     view.querySelectorAll('.picked').forEach(function (n) { n.classList.remove('picked'); });
     node.classList.add('picked');
