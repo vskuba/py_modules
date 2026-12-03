@@ -49,6 +49,8 @@ _CLASSES = ('  classDef crit fill:#fdecec,stroke:#c62828,color:#5c0f0f,stroke-wi
 _COMPACT = ('%%{init: {"themeVariables": {"fontSize": "13px"}, '
             '"flowchart": {"nodeSpacing": 18, "rankSpacing": 7, "padding": 6, "wrappingWidth": 320, '
             '"subGraphTitleMargin": {"top": 2, "bottom": 2}}}}%%')
+# Схема функции — с ветками «да/нет»: блокам нужен воздух по высоте (просьба 03.12).
+_FLOW = _COMPACT.replace('"rankSpacing": 7', '"rankSpacing": 14')
 _LOGIC_CLASSES = ('  classDef other fill:#f1f1f1,stroke:#9aa0a6,color:#333,stroke-dasharray:4 3\n'
                   '  classDef entry fill:#e8f0fc,stroke:#1f5fbf,color:#0d2a55,stroke-width:2px\n'
                   '  classDef fn fill:#f6f7f9,stroke:#5a6573,color:#17202b\n'
@@ -286,10 +288,10 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
     # Есть суть простыми словами — блок-схема из неё: шаги и условия словами, без имён из кода.
     steps = (_code_map_render_plain_steps(plain) if plain
              else _code_map_render_steps(func, by_id, path, root, helpers=True))[:CODE_MAP_RENDER_FLOW]
-    ids, lines = _Ids(), [_COMPACT, 'flowchart TB']
-    lines.append(f'  st(["function {_clean(func["name"])}()"]):::entry')
-    meta['st'] = _code_map_render_func_meta(func, by_id, root, plain)
-    stack, tails = [], [('st', '')]
+    # Имя функции — заголовком рамки в левом верхнем углу (как у полос), а не овалом «начало» сверху.
+    ids, lines = _Ids(), [_FLOW, 'flowchart TB', f'  subgraph fn["function\u00a0{_clean(func["name"])}()"]', '    direction TB']
+    meta['st'] = meta['fn'] = _code_map_render_func_meta(func, by_id, root, plain)
+    stack, tails = [], []
     for index, step in enumerate(steps):
         # Проверка с условием — один ромб («идентификатор не найден?»), а не ромб и следом ещё
         # ромб «проверяет наличие…» (так рисовалось 02.12).
@@ -325,9 +327,13 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
         tails = [] if step['kind'] == 'throw' else [(node, '')]
     while stack:
         tails.append((stack.pop()[1], 'нет'))
-    lines.append('  en(["конец"]):::fn')
-    meta['en'] = _meta('конец функции', 'fn', path, func['line'], ['возврат вызывающему'])
-    lines += _code_map_render_edges(tails, 'en')
+    # «Конец» — только точка схода веток, что идут мимо последнего шага; одна стрелка из последнего
+    # шага (обычно «возвращает …») — функция и так кончается, блок лишний (03.12).
+    if len(tails) > 1 or any(label for _, label in tails):
+        lines.append('  en(["конец"]):::fn')
+        meta['en'] = _meta('конец функции', 'fn', path, func['line'], ['возврат вызывающему'])
+        lines += _code_map_render_edges(tails, 'en')
+    lines.append('  end')
     return '\n'.join(lines) + '\n' + _CLASSES + _LOGIC_CLASSES
 
 

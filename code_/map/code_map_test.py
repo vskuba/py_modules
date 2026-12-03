@@ -154,7 +154,8 @@ def test_flowchart_has_decisions_with_yes_no_branches(php):
     handle = next(func for func in model['funcs'] if func['name'] == 'handle')
     meta = {}
     text = code_map_render_flowchart(handle, by_id, str(php), meta)
-    assert '-->|да|' in text and '-->|нет|' in text and 'en(["конец"])' in text
+    assert '-->|да|' in text, text
+    assert '-->|нет|' in text, text
     assert any(item['k'] == 'cond' for item in meta.values()) and meta['st']['fn'] == handle['id']
 
 
