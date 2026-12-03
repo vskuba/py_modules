@@ -319,7 +319,8 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .mv-mid { min-width:0; } .mv-mid .logic { margin-top:0; }
 @media (max-width: 1100px) { .mv-grid { grid-template-columns:1fr; } .mv-right { position:static; } }
 .clickable { cursor:pointer; }
-.node-ico { display:inline-block; width:1.15em; height:1.15em; vertical-align:-0.2em; cursor:help; }
+.node-ico { display:inline-block; box-sizing:border-box; width:1.35em; height:1.35em; padding:2px; margin-right:2px;
+  vertical-align:-0.3em; cursor:help; border:1px solid var(--node-ico-frame); border-radius:4px; background:var(--node-ico-bg); }
 .node-ico svg { width:100%; height:100%; } g.clickable:hover > rect, g.clickable:hover > polygon, g.clickable:hover > path { filter:brightness(.94); }
 .picked { filter:drop-shadow(0 0 3px var(--accent)) drop-shadow(0 0 1px var(--accent)); }
 text.clickable:hover { text-decoration:underline; }
@@ -544,10 +545,19 @@ CODE_MAP_RENDER_TREE_JS = '''
         if (at < 0) { continue; }
         var span = document.createElement('span');
         span.className = 'node-ico';
+        // Оранжевый — поверх правил Mermaid с !important (цвет текста блока сюда не доходит).
+        span.style.setProperty('color', 'var(--node-ico)', 'important');
+        // ⚠ Правило Mermaid «.node path { fill … }» красит и линии иконки — заливку/обводку из атрибутов
+        // ставим прямо на элементы, иначе иконка выходит сплошным белым пятном.
         span.innerHTML = data.icons[name];
+        span.querySelector('svg').style.setProperty('color', 'inherit', 'important');   // не цвет класса .ico-*
+        span.querySelectorAll('svg *').forEach(function (shape) {
+          shape.style.setProperty('fill', shape.getAttribute('fill') || 'none', 'important');
+          shape.style.setProperty('stroke', shape.getAttribute('stroke') || 'none', 'important');
+        });
         span.title = (KIND[kind] || kind) + (data.kinds[kind] ? ' — ' + data.kinds[kind].replace(/^[▶→↗✖⚠↩ ]+/, '') : '');
         var after = node.splitText(at);
-        after.nodeValue = after.nodeValue.slice(2);    // «■» и один из двух пробелов — под иконку
+        after.nodeValue = after.nodeValue.slice(3);    // «■■» и пробел — место под иконку в рамке
         node.parentNode.insertBefore(span, after);
         break;
       }
