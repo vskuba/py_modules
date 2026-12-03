@@ -491,11 +491,9 @@ def _code_map_render_views(index: dict, model: dict, findings: list, root: str) 
             meta = {}
             text = code_map_render_flowchart(func, by_id, root, meta, described.get(func['id']), marks)
             who = f'{func["cls"]}.{func["name"]}' if func['cls'] else func['name']
-            lane_meta = {}
-            lane = code_map_render_file(model, _rel(func['file'], root), root, lane_meta, only=func['id'])
             index['flows'][func['id']] = {'text': text, 'meta': meta, 'label': f'{who}()', 'entry': func['entry'],
                                           'name': func['name'], 'cls': func['cls'], 'kw': func.get('kw') or 'class', 'file': _rel(func['file'], root),
-                                          'line': func['line'], 'lane': {'text': lane, 'meta': lane_meta},
+                                          'line': func['line'],
                                           'worst': _code_map_render_worst(func, findings, root)}
     # Имена сценариев для человека — суть входа словами, где она есть (имя метода — только без неё).
     index['scenarios'] = [(described.get(scenario['id']) or {}).get('summary') or scenario['label']
@@ -837,6 +835,6 @@ _BODY = '''<div class="layout">{tree}<div class="mv-split" role="separator" aria
 <section id="main-view" class="main-view" role="tabpanel"></section>
 </main></div>{data}'''
 # Вкладки — виды схем для главного блока: (id, подпись). Схему вида строит `_code_map_render_views`.
-CODE_MAP_RENDER_TABS = (('content', 'Что делает'), ('flow', 'Блок-схема'), ('sequence', 'Последовательность'),
+CODE_MAP_RENDER_TABS = (('content', 'Что делает'), ('sequence', 'Последовательность'),
                         ('classes', 'Классы'), ('calls', 'Граф вызовов'))
 

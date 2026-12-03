@@ -517,8 +517,9 @@ CODE_MAP_RENDER_TREE_JS = '''
     var scale = Math.min(1.15, room / vb.width), wide = room / scale;
     if (wide > vb.width) {
       // Без рамок (блоки папки, классы) — по левому краю колонки; с рамками — по центру: рамки и так
-      // тянутся на всю ширину.
-      var x = svg.querySelector('g.cluster') ? vb.x - (wide - vb.width) / 2 : vb.x - 8;
+      // тянутся на всю ширину. Схема функции («Что делает» у файла) — тоже по центру, как блок-схема.
+      var middle = svg.querySelector('g.cluster') || (state.type === 'file' && state.tab === 'content');
+      var x = middle ? vb.x - (wide - vb.width) / 2 : vb.x - 8;
       svg.setAttribute('viewBox', [x, vb.y, wide, vb.height].join(' '));
       svg.querySelectorAll('g.cluster > rect').forEach(function (rect) {
         rect.setAttribute('x', x + 6); rect.setAttribute('width', wide - 12);
@@ -697,13 +698,11 @@ CODE_MAP_RENDER_TREE_JS = '''
         .sort(function (a, b) { return rank[data.flows[a].worst] - rank[data.flows[b].worst]; });
       state.fn = flagged[0] || it.fns[0] || null;
     }
-    if (state.type === 'file' && tab === 'flow') {
+    // «Что делает» у файла — схема выбранной функции со стрелками и ветками «да/нет» (бывшая
+    // вкладка «Блок-схема»: те же шаги, только с переходами — две вкладки повторяли друг друга, 03.12).
+    if (state.type === 'file' && tab === 'content') {
       return {item: state.fn ? data.flows[state.fn] : null, empty: 'в файле нет функций с шагами'};
     }
-    if (state.type === 'file' && tab === 'content' && state.fn && data.flows[state.fn]) {
-      return {item: data.flows[state.fn].lane, empty: 'у функции нет шагов'};
-    }
-    if (tab === 'flow') { return {item: null, empty: 'блок-схема строится для функции: выберите файл, затем функцию'}; }
     return {item: it.views[tab], empty: tab === 'calls' ? 'вызовов между функциями нет' : 'схемы этого вида нет'};
   }
   // Описание выбранной функции — над схемой, в самом верху колонки: суть, что получает, что отдаёт.
@@ -777,8 +776,8 @@ CODE_MAP_RENDER_TREE_JS = '''
       return;
     }
     var actions = '';
-    if (m.fn && data.flows[m.fn] && !(quiet && state.tab === 'flow')) {
-      actions += '<button type="button" class="act" data-goto-fn="' + esc(m.fn) + '">' + ico('function') + 'Блок-схема функции</button>'; }
+    if (m.fn && data.flows[m.fn] && !(quiet && state.tab === 'content')) {
+      actions += '<button type="button" class="act" data-goto-fn="' + esc(m.fn) + '">' + ico('function') + 'Схема функции</button>'; }
     if (m.dir !== undefined && data.dirs[m.dir]) {
       actions += '<button type="button" class="act" data-open-dir="' + esc(m.dir) + '">' + ico('folder') + 'Открыть папку</button>'; }
     if (m.file && data.files[m.file] && !(state.type === 'file' && state.key === m.file)) {
@@ -803,7 +802,7 @@ CODE_MAP_RENDER_TREE_JS = '''
       a.addEventListener('click', function () {
         var f = data.flows[a.dataset.gotoFn];
         if (f && !(state.type === 'file' && state.key === f.file)) { state.type = 'file'; state.key = f.file; markTree(); }
-        state.fn = a.dataset.gotoFn; tab('flow'); }); });
+        state.fn = a.dataset.gotoFn; tab('content'); }); });
     root.querySelectorAll('[data-goto-sc]').forEach(function (a) {
       a.addEventListener('click', function (e) { e.preventDefault(); state.sc = Number(a.dataset.gotoSc); tab('sequence'); }); });
     root.querySelectorAll('[data-summary]').forEach(function (a) {
