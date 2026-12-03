@@ -664,11 +664,16 @@ def _jira_adf_walk(node) -> str:
         return attrs.get('url', '')
     if kind == 'emoji':
         return attrs.get('text') or attrs.get('shortName', '')
-    if kind in ('media', 'mediaSingle', 'mediaGroup') and not node.get('content'):
+    # Картинка с именем файла (`alt`) читается как `!имя!` — той же разметкой, что пишет
+    # `jira_api_text_adf`: «прочитать описание → дописать → `jira_api_issue_describe`» картинки
+    # не теряет (CAS-2214: две потерялись, пока здесь было «[вложение]»).
+    if kind == 'media':
+        return f"!{attrs['alt']}!" if attrs.get('alt') else '[вложение]'
+    if kind in ('mediaSingle', 'mediaGroup') and not node.get('content'):
         return '[вложение]'
     inner = ''.join(_jira_adf_walk(c) for c in node.get('content', []))
     if kind == 'mediaSingle' or kind == 'mediaGroup':
-        return '[вложение]\n'
+        return f'{inner}\n\n'
     if kind == 'codeBlock':
         return f"```{attrs.get('language', '')}\n{inner}\n```\n\n"
     if kind == 'heading':

@@ -548,3 +548,12 @@ def test_issue_create_with_attach_describes_with_images(monkeypatch):
     created = jira_api.jira_api_issue_create('CAS', 'S', 'text\n\n!a.png!', env=ENV, attach=['/tmp/a.png'])
     assert created['key'] == 'CAS-9'
     assert order[-2:] == [('attach', 'CAS-9'), ('describe', 'CAS-9')]
+
+
+def test_adf_text_reads_media_back_as_markup():
+    """Картинка с alt → `!имя!`: прочитанное описание пишется обратно без потери картинок."""
+    doc = jira_api.jira_api_text_adf('Before.\n\n!shot.png!\n\nAfter.', {'shot.png': 'uuid-1'})
+    text = jira_api.jira_api_adf_text(doc)
+    assert '!shot.png!' in text and 'Before.' in text and 'After.' in text
+    again = jira_api.jira_api_text_adf(text, {'shot.png': 'uuid-1'})
+    assert [n['type'] for n in again['content']] == [n['type'] for n in doc['content']]
