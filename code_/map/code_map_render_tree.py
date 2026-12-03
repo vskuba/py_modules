@@ -316,10 +316,13 @@ CODE_MAP_RENDER_TREE_CSS = '''
 .pick.in { padding-left:20px; } .pick small { color:var(--muted); }
 .pick .ico { margin-top:2px; } .mv-left .grp { display:flex; gap:6px; align-items:center; padding:6px 6px 2px; font-weight:600; font-size:13px; }
 .mv-grid.no-left { grid-template-columns:minmax(0, 1fr) minmax(220px, 300px); }
-.mv-grid.no-right { grid-template-columns:minmax(180px, 260px) minmax(0, 1fr); }
+.mv-grid.no-right { grid-template-columns:var(--left-w, 260px) 8px minmax(0, 1fr); column-gap:6px; }
+.mv-split { cursor:col-resize; align-self:stretch; border-radius:4px; position:relative; touch-action:none; }
+.mv-split::after { content:''; position:absolute; left:3px; top:0; bottom:0; width:2px; background:var(--line); border-radius:2px; }
+.mv-split:hover::after, .mv-split.drag::after { background:var(--accent); }
 .mv-grid.no-left.no-right { grid-template-columns:minmax(0, 1fr); }
 .mv-mid { min-width:0; } .mv-mid .logic { margin-top:0; }
-@media (max-width: 1100px) { .mv-grid { grid-template-columns:1fr; } .mv-right { position:static; } }
+@media (max-width: 1100px) { .mv-grid, .mv-grid.no-right { grid-template-columns:1fr; } .mv-right { position:static; } .mv-split { display:none; } }
 .clickable { cursor:pointer; }
 .node-ico { display:inline-block; box-sizing:border-box; width:1.35em; height:1.35em; padding:2px; margin-right:2px;
   vertical-align:-0.3em; cursor:help; border:1px solid var(--node-ico-frame); border-radius:4px; background:var(--node-ico-bg); }
@@ -592,6 +595,34 @@ CODE_MAP_RENDER_TREE_JS = '''
       }
     });
   }
+  // Разделитель между списком функций и схемой: тянется мышью, ширина запоминается в браузере
+  // (localStorage; недоступен — просто не помним). После отпускания схема перерисовывается по ширине.
+  var SPLIT_KEY = 'code-map-left-width';
+  function leftWidth() {
+    try { return Number(localStorage.getItem(SPLIT_KEY)) || 260; } catch (e) { return 260; }
+  }
+  function split(grid) {
+    var bar = grid && grid.querySelector('.mv-split');
+    if (!bar) { return; }
+    grid.style.setProperty('--left-w', leftWidth() + 'px');
+    bar.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      bar.setPointerCapture(e.pointerId);
+      var start = e.clientX, from = leftWidth(), width = from;
+      bar.classList.add('drag');
+      function move(ev) {
+        width = Math.max(140, Math.min(grid.clientWidth * 0.6, from + ev.clientX - start));
+        grid.style.setProperty('--left-w', width + 'px');
+      }
+      function up() {
+        bar.removeEventListener('pointermove', move); bar.removeEventListener('pointerup', up);
+        bar.classList.remove('drag');
+        try { localStorage.setItem(SPLIT_KEY, String(Math.round(width))); } catch (err) { /* без памяти */ }
+        render();
+      }
+      bar.addEventListener('pointermove', move); bar.addEventListener('pointerup', up);
+    });
+  }
   function pick(node) {
     view.querySelectorAll('.picked').forEach(function (n) { n.classList.remove('picked'); });
     node.classList.add('picked');
@@ -640,7 +671,8 @@ CODE_MAP_RENDER_TREE_JS = '''
       '</h2>' + (it.about ? '<p class="about">' + ico('idea') + '<span>' + esc(it.about) + '</span></p>' : '') +
 
       '<div class="mv-grid' + (left ? '' : ' no-left') + (EXPLAIN ? '' : ' no-right') + '">' +
-      (left ? '<nav class="mv-left">' + left + '</nav>' : '') +
+      (left ? '<nav class="mv-left">' + left + '</nav><div class="mv-split" role="separator" aria-orientation="vertical" ' +
+        'title="перетащите, чтобы изменить ширину"></div>' : '') +
       '<div class="mv-mid"><div class="logic"></div></div>' +
       (EXPLAIN ? '<aside class="mv-right" id="explain"></aside>' : '') + '</div>';
     explain = view.querySelector('#explain');
@@ -648,7 +680,7 @@ CODE_MAP_RENDER_TREE_JS = '''
       b.addEventListener('click', function () { state.fn = b.dataset.fn || null; render(); }); });
     view.querySelectorAll('.mv-left [data-sc]').forEach(function (b) {
       b.addEventListener('click', function () { state.sc = Number(b.dataset.sc); render(); }); });
-    if (left) { wire(view.querySelector('.mv-left')); }
+    if (left) { wire(view.querySelector('.mv-left')); split(view.querySelector('.mv-grid')); }
     var box = view.querySelector('.logic');
     if (mid.item && mid.item.text) { draw(box, mid.item); } else { box.innerHTML = '<p class="sub">' + esc(mid.empty) + '</p>'; }
     summary();
