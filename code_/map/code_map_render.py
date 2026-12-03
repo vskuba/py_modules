@@ -444,12 +444,6 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
     shared = model.get('keys') or {}
     # Обзор и передача данных на страницу не идут (убраны по просьбе 02.12: повторяют вкладки);
     # они остаются файлами `overview.mmd` и `data.mmd`.
-    rows = ''.join(
-        f'<tr><td><span class="pill {item["level"]}">{_LEVEL[item["level"]]}</span></td>'
-        f'<td>{html.escape(item["text"])}</td>'
-        f'<td>{_with_icon("entry", item["scenario"]) if item["scenario"] else ""}</td>'
-        f'<td class="mono">{_with_icon("file", _rel(item["file"], root) + ":" + str(item["line"]))}</td></tr>'
-        for item in findings)
     tree, data = '', ''
     if facts:
         index = code_map_render_tree_index(model, findings, facts.get('funcs') or [], facts.get('paths') or [], root)
@@ -460,7 +454,7 @@ def code_map_render_page(model: dict, findings: list, title: str, root: str = ''
     tabs = ''.join(f'<button type="button" role="tab" data-tab="{key}" '
                    f'aria-selected="{"true" if not number else "false"}">{html.escape(label)}</button>'
                    for number, (key, label) in enumerate(CODE_MAP_RENDER_TABS))
-    body = _BODY.format(tabs=tabs, rows=rows or '<tr><td colspan="4">находок нет</td></tr>',
+    body = _BODY.format(tabs=tabs, 
                         tree=tree, data=data)
     style = '<style>' + _STYLE + CODE_MAP_RENDER_TREE_CSS + '</style>'
     script = f'<script>{CODE_MAP_RENDER_TREE_JS}</script>' if facts else ''
@@ -773,11 +767,6 @@ class _Ids:
         return self.ids.setdefault((prefix, key), f'{prefix}{len(self.ids)}')
 
 
-def _with_icon(icon: str, text: str) -> str:
-    """Иконка и текст одним блоком: длинное имя переносится рядом с иконкой, а не под неё."""
-    return f'<span class="with-ico">{code_map_render_tree_icon(icon)}<span>{html.escape(text)}</span></span>'
-
-
 def _clean(text: str, limit: int = 80) -> str:
     text = re.sub(r'[\"#;<>{}|`]', "'", str(text)).replace('->', '→').replace('=>', '⇒')
     text = ' '.join(text.split())
@@ -844,8 +833,6 @@ td .ico, .sub .ico { margin-right:5px; vertical-align:-3px; }
 _BODY = '''<div class="layout">{tree}<main>
 <nav class="tabs" role="tablist" aria-label="Виды схем">{tabs}</nav>
 <section id="main-view" class="main-view" role="tabpanel"></section>
-<section><h2>Находки</h2><div class="dia"><table><thead><tr><th>Уровень</th><th>Что</th><th>Сценарий</th>
-<th>Где</th></tr></thead><tbody>{rows}</tbody></table></div></section>
 </main></div>{data}'''
 # Вкладки — виды схем для главного блока: (id, подпись). Схему вида строит `_code_map_render_views`.
 CODE_MAP_RENDER_TABS = (('content', 'Что делает'), ('flow', 'Блок-схема'), ('sequence', 'Последовательность'),
