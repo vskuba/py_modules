@@ -1080,3 +1080,39 @@ def test_cli_revive_names_reason_and_dirty_copy(sandbox, monkeypatch, capsys):
     assert '🤖 обзор — ответ оборван: нет SUMMARY, продолжим' in out
     assert f'в копии {COPY}: незакоммиченных файлов: 2' in out
     assert '🤖 сборка — круг оборван перезапуском хоста, продолжим' in out
+
+
+def test_cli_add_marks_wait_like_ask(sandbox, monkeypatch, capsys):
+    """03.12: `add` из сессии Claude Code ставит метку «ждём ответ», как `ask`.
+
+    Lead положил goal'ы через `add`, запустил `wait --out-dir` — тот сказал «ждать было
+    нечего»: ждун видел только метки, а целей он не знал. Теперь у цели та же метка,
+    `fmt` — по требованию формата в её тексте.
+    """
+    from dsh_ import dsh_wait
+    monkeypatch.setenv('CLAUDE_CODE_SESSION_ID', 'orch-add')
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_model_of', lambda session, **kw: MODEL)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_tool',
+                        lambda session, name, args, **kw: {'goals': [{'id': 'goal-9'}]})
+
+    rc = dsh_board_cli_main(['add', 'card-1', 'сверить выгрузку\n\n' + dsh_board.DSH_BOARD_BRIEF_ASK])
+
+    assert rc == 0
+    marks = json.loads((sandbox.home / dsh_wait.DSH_WAIT_FILE).read_text(encoding='utf-8'))
+    assert marks['card-1']['owner'] == 'orch-add' and marks['card-1'].get('fmt')
+    capsys.readouterr()
+
+
+def test_cli_add_from_terminal_leaves_no_mark(sandbox, monkeypatch, capsys):
+    """Человеческий `add` из терминала (без `CLAUDE_CODE_SESSION_ID`) — ждать некому, метки нет."""
+    from dsh_ import dsh_wait
+    monkeypatch.delenv('CLAUDE_CODE_SESSION_ID', raising=False)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_model_of', lambda session, **kw: MODEL)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_tool',
+                        lambda session, name, args, **kw: {'goals': [{'id': 'goal-9'}]})
+
+    rc = dsh_board_cli_main(['add', 'card-1', 'проверить сборку'])
+
+    assert rc == 0
+    assert not (sandbox.home / dsh_wait.DSH_WAIT_FILE).exists()
+    capsys.readouterr()

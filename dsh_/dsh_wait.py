@@ -8,16 +8,25 @@
 Поэтому каждый промпт субагенту из сессии Claude Code ставит метку «ответ ждём»
 (`dsh_wait_expect`, владелец — `CLAUDE_CODE_SESSION_ID`). Снимает её любой забор ответа из
 «входящих» (`dsh_board_inbox_take`: `ask --wait`, `answer`, `inbox --take`, сам ждун).
-`dsh-board wait` — фоновый ждун: дожидается ответов по всем меткам своей сессии,
-кладёт их в файлы, печатает итоги и выходит — выход и есть будильник. Застава на `Stop`
-(`claude_hook_dsh_wait`) не отпускает ход, пока хоть одна метка осталась без живого ждуна:
-общий ждёт все метки сессии, покарточный (`wait <карточка>`) — только названные в нём.
+`dsh-board wait` — фоновый ждун: дожидается ответов по всем меткам своей сессии
+(и по целям на доске, заведённым на карточках этой сессии — ниже), кладёт их в файлы,
+печатает итоги и выходит — выход и есть будильник. Застава на `Stop`
+(`claude_hook_dsh_wait`) не отпускает ход, пока хоть одна метка (или такая цель) осталась
+без живого ждуна: общий ждёт все метки сессии, покарточный (`wait <карточка>`) — только
+названные в нём.
 
 ⚠ Раньше метку снимали только `ask --wait` и ждун: ответ, забранный `dsh-board answer`
 (хоть субагентом, разбирающим чужие карточки), оставлял метку, и ждун висел до
 `DSH_WAIT_MAX_AGE`, не будя оркестратора и по уже собранным ответам (2026-11-26).
 ⚠ Новый ждун сессии гасит прежнего (`_waiter_replace`): ждун, переживший перезапуск
 харнеса, будить уже некого, а копились они по три-пять на сессию.
+⚠ Цель, положенная на доску (`dsh-board add`, окно доски), — тоже задача этой сессии,
+если карточку завела она (`dsh_saving_owner_of`): ждун и застава ждут её круг наравне
+с метками (`dsh_wait_goal_marks`), иначе на трёх goal'ах `--quota 1` ждун говорил «ждать
+было нечего» при работающих карточках, а ответы уходили в никуда (03.12). С 03.12 `add`
+из сессии Claude Code сам ставит метку, как `ask`, — сканирование целей остаётся сетью
+для целей, заведённых без метки (из окна, до этого фикса). Ответ цели забирается один раз
+на `goal id`: периодическая цель не держит ждун вечно после первого ответа.
 
 ```bash
 dsh-board wait --out-dir <каталог>      # фоном (run_in_background): разбудит по ответам
@@ -128,6 +137,42 @@ def dsh_wait_marks(owner: str) -> dict:
             if isinstance(row, dict) and row.get('owner') == owner and row.get('at', 0) > edge}
 
 
+def dsh_wait_goal_marks(owner: str, *, base: str = DSH_API_ADDR_DEFAULT) -> dict:
+    """Цели на доске, положенные на карточки сессии `owner`: {карточка: {'goal', 'fmt'}}.
+
+    Заведённая без метки цель — задача той сессии, что **завела** карточку: её и ждём,
+    по реестру заводил (`dsh_saving_owner_of`), тем же, по которому `new` считает карточку
+    своей. `active` — значит идёт или ждёт мотора; `paused`/`blocked` хода не держат:
+    их будить нечем. `fmt` — текст цели требовал итог (`dsh_board_brief_demanded`):
+    по нему ответ цели помечается `incomplete` на том же правиле, что и ответ по метке.
+    """
+    from dsh_.dsh_board import dsh_board_brief_demanded, dsh_board_state  # ленивый: цикл импорта
+    from dsh_.dsh_saving import dsh_saving_owner_of
+
+    marks = {}
+    for goal in (dsh_board_state(base=base).get('goals') or []):
+        card = str(goal.get('session') or '')
+        key = _key(card)
+        if not key or key in marks or goal.get('status') != 'active':
+            continue
+        if dsh_saving_owner_of(card) != owner:
+            continue
+        marks[key] = {'goal': str(goal.get('id') or key),   # без id — карточка: delivery всё равно однажды
+                      'fmt': bool(dsh_board_brief_demanded(goal.get('text') or ''))}
+    return marks
+
+
+def _goal_marks(owner: str, base: str) -> dict:
+    """`dsh_wait_goal_marks` под молчаливым хостом: опрос целей не должен вешать цикл."""
+    try:
+        return dsh_wait_goal_marks(owner, base=base)
+    except DSH_WAIT_TRANSIENT as error:
+        _host_silent(error)
+        return {}
+    except (DshApiError, OSError):
+        return {}
+
+
 def dsh_wait_owner_of(session: str) -> str:
     """Сессия, которая сейчас ждёт ответа карточки (последней дала ей задание `ask`); нет
     свежей метки — пусто.
@@ -170,12 +215,29 @@ def dsh_wait_waiter_gaps(owner: str, pending: list = None, *,
 
     Returns:
         Непокрытые метки (порядок `pending`); пусто — ждать нечего или всё под ждуном.
+        Без `pending` в счёт идут и цели на доске без метки (`dsh_wait_goal_marks`).
     """
     if pending is None:
         # Мёртвые метки (архив, уснувшая карточка без цели) ход не держат: без снятия
         # одна убранная карточка гоняла бы заставу по кругу вечно (28.11, `cff7d2ff`).
         dsh_wait_prune(owner, base=base)
-    want = list(pending) if pending is not None else dsh_wait_pending(owner)
+        want = dsh_wait_pending(owner)
+        goals = set(_goal_marks(owner, base)) - set(want)
+        if goals:
+            # Цель без метки (из окна доски, до метки в `add`) держит ход, только когда
+            # ответ по ней идёт или лёг непрочитанным: праздная периодическая цель
+            # не должна цеплять `Stop` вечно (03.12).
+            from dsh_.dsh_board import dsh_board_working  # ленивый: цикл импорта
+            try:
+                busy = {_key(row['session']) for row in dsh_board_working(base=base)}
+                answered = {_key(row['session'])
+                            for row in dsh_wait_answered(sorted(goals), base=base)}
+            except (DSH_WAIT_TRANSIENT, DshApiError, OSError) as error:
+                busy, answered = set(), set()
+                _host_silent(error)
+            want = sorted(set(want) | (goals & (busy | answered)))
+    else:
+        want = list(pending)
     if not want:
         return []
     for path, slot in _waiter_slots(owner):
@@ -447,7 +509,13 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
     with open(_waiter_path(owner, slot), 'w', encoding='utf-8') as handle:
         handle.write(str(os.getpid()))
     named = sessions is not None
-    want = [dsh_wait_key(key) for key in sessions] if named else dsh_wait_pending(owner)
+    # Цель без метки — тоже задача этой сессии (03.12: три goal'а `--quota 1`, ждун
+    # сказал «ждать было нечего»): безымянный ждун сводит её с метками; по цели ответ
+    # не имеет `at` — сойдёт и круг, кончившийся до старта ждуна, он ещё никем не забран.
+    goal_marks = {} if named else _goal_marks(owner, base)
+    delivered = set()                      # `goal id`, чей ответ уже отдан: больше не ждём
+    want = ([dsh_wait_key(key) for key in sessions] if named else
+            sorted(set(dsh_wait_pending(owner)) | set(goal_marks)))
     # Метки на старте: названному ждуну карточки фиксированы, а безымянный перечитывает
     # метки каждый виток. У названной карточки без метки своего начала нет — её снятие
     # (чужой забор ответа, `cancel`/`archive`) для него сигнал, а не молчаливая потеря.
@@ -462,7 +530,10 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
                          for key in want if isinstance(rows.get(key), dict)}
             # Метки с требованием формата «SUMMARY:»: ответ без итога на такой — ход,
             # оборванный на полумысли при нормальном конце круга, а не ответ (02.12).
+            # У цели без метки требование формата — в её тексте (`dsh_wait_goal_marks`).
             marked_fmt = {key for key in marked_at if (rows.get(key) or {}).get('fmt')}
+            marked_fmt |= {key for key in want
+                           if key not in marked_at and goal_marks.get(key, {}).get('fmt')}
             dropped = [key for key in want if key in start_marked and key not in marked_at]
             if dropped:
                 want = [key for key in want if key not in dropped]
@@ -492,6 +563,9 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
                               'brief': dsh_board_brief(answer),
                               **({'incomplete': True, 'reason': why} if why else {})})
                 got.add(dsh_wait_key(session))
+                goal = (goal_marks.get(dsh_wait_key(session)) or {}).get('goal')
+                if goal:
+                    delivered.add(goal)        # ответ этой цели отдан; она ещё и с меткой — снята
                 if first:
                     break
             if got:
@@ -530,8 +604,13 @@ def dsh_wait_run(owner: str, out_dir: str, timeout: float = 6 * 3600, sessions: 
                 # (`answer`, `inbox --take`) или добавить новую — перечитываем каждый
                 # виток, как было до покарточных ждунов. Снятую метку не перечитав —
                 # висели бы до `timeout` (грабель 2026-11-26), не дождавшись новой —
-                # никогда.
-                want = dsh_wait_pending(owner)
+                # никогда. Цели перечитываем тем же витком: goal, заведённый посреди
+                # ожидания, — тоже новая задача (03.12); отданную (`delivered`) не
+                # перечитываем никогда — периодическая цель виси на ней до `timeout`.
+                goal_marks = _goal_marks(owner, base)
+                want = sorted(set(dsh_wait_pending(owner)) |
+                              {key for key, row in goal_marks.items()
+                               if row['goal'] not in delivered})
             if want:
                 time.sleep(DSH_WAIT_POLL)
     finally:

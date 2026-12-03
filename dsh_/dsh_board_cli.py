@@ -27,7 +27,8 @@ from dsh_.dsh_api import DSH_API_ADDR_DEFAULT, DshApiError
 from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_CONTINUE_TEXT, DSH_BOARD_GC_DAYS, \
     dsh_board_answer_incomplete, dsh_board_gc_auto, \
     dsh_board_revive_auto, DSH_BOARD_WAIT_TIMEOUT, DshBoardDead, DshBoardError, DshBoardPending, \
-    dsh_board_ask, dsh_board_archive, dsh_board_brief, dsh_board_cancel, dsh_board_inbox, \
+    dsh_board_ask, dsh_board_archive, dsh_board_brief, dsh_board_brief_demanded, \
+    dsh_board_cancel, dsh_board_inbox, \
     dsh_board_inbox_count, dsh_board_inbox_take, \
     dsh_board_resume, dsh_board_turns, dsh_board_workspace_drop, \
     dsh_board_gc, dsh_board_eta, dsh_board_stats, dsh_board_verify, \
@@ -38,7 +39,8 @@ from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_CONTINUE_TEXT, DSH_BOA
     dsh_board_worktree_test_ask
 from dsh_.dsh_fanout_log import (dsh_fanout_log_collect, dsh_fanout_log_done, dsh_fanout_log_same,
                                  dsh_fanout_log_start)
-from dsh_.dsh_wait import DSH_WAIT_OWNER_ENV, dsh_wait_done, dsh_wait_key, dsh_wait_run
+from dsh_.dsh_wait import DSH_WAIT_OWNER_ENV, dsh_wait_done, dsh_wait_expect, \
+    dsh_wait_key, dsh_wait_run
 from dsh_.dsh_mode import DSH_MODE_ALL, dsh_mode_get, dsh_mode_set
 from dsh_.dsh_saving import DSH_SAVING_OWNER_ENV, dsh_saving_badge, dsh_saving_report
 from dsh_.dsh_session import dsh_session_answer_last, dsh_session_asking, \
@@ -312,8 +314,14 @@ def _run(args) -> int:
             model = dsh_board_model_of(args.session, base=base)
             if model:
                 facets['model'] = model
+        text = _text(args.text)
         value = dsh_board_tool(args.session, 'continuous_add',
-                               {'text': _text(args.text), **facets}, base=base)
+                               {'text': text, **facets}, base=base)
+        # Цель, заведённая из сессии Claude Code, — та же отдача задачи, что `ask`:
+        # без метки ждун на трёх goal'ах `--quota 1` сказал «ждать было нечего», карточки
+        # работали, ответы ушли в никуда (03.12). Метка — как у `ask`, `fmt` — по тексту
+        # цели; у человека без `CLAUDE_CODE_SESSION_ID` метка не ставится.
+        dsh_wait_expect(args.session, fmt=dsh_board_brief_demanded(text))
         return _print(args, value, lambda v: _goal_added_text(v, args.session))
 
     if command == 'edit':
