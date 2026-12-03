@@ -60,7 +60,11 @@ def ssh_x(target: str, script, *, container: str = '', args: dict = None,
     stdin_data = '\n'.join(head + [body])
     remote = f'docker exec -i {container} sh -s' if container else 'sh -s'
     try:
-        r = subprocess.run(['ssh', *str(target).split(), remote], input=stdin_data,
+        # ⚠ `ClearAllForwardings`: скрипту проброс портов не нужен никогда, а алиас с
+        # `LocalForward` при занятом порте отвечает «Could not request local
+        # forwarding» и не выполняет ничего (прод DatingAi, 03.12.2026).
+        r = subprocess.run(['ssh', '-o', 'ClearAllForwardings=yes', *str(target).split(),
+                            remote], input=stdin_data,
                            capture_output=True, text=True, encoding='utf-8',
                            errors='replace', timeout=timeout)
     except subprocess.TimeoutExpired:
