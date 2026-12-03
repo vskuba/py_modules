@@ -247,7 +247,7 @@ def code_map_render_dir_blocks(model: dict, prefix: str, root: str = '', meta: d
         path = f'{prefix}/{child}'.lstrip('/').rstrip('/')
         about = (plain.get('dirs') or {}).get(path) if folder else (plain.get('files') or {}).get(path)
         short = _code_map_render_short(about or '')
-        label = f'{"▣" if folder else "▤"} {_clean(child, 50)}' + (f'<br/>{_clean(short, 110)}' if short else '')
+        label = f'{"▣" if folder else "▤"} {_clean(child, 50)}' + (f'<br/>{_clean(short, 1000)}' if short else '')
         lines.append(f'  {node}{"[[" if folder else "("}"{label}"{"]]" if folder else ")"}:::{"entry" if folder else "fn"}')
         rows = [about] if about else []
         if folder:
