@@ -180,7 +180,7 @@ def code_map_render_tree_legend() -> str:
             '<li><svg class="shape" viewBox="0 0 44 22" aria-hidden="true"><path d="M3 11h34m-5-4 5 4-5 4" fill="none"'
             ' stroke="currentColor" stroke-dasharray="3 3"/></svg><span>пунктирная стрелка — данные читаются</span></li>'
             '<li><span class="glyph">function</span><span>функция (подпись рамки на схеме файла)</span></li>'
-            '<li><span class="glyph">▶</span><span>функция-вход</span></li>'
+            '<li><span class="glyph">▶ вход</span><span>функция-вход: её вызывает фреймворк (контроллер, очередь, CLI), с неё начинается сценарий</span></li>'
             '<li><span class="glyph">▤</span><span>файл (на схеме папки)</span></li></ul>'
             '<h3>Находки</h3><ul><li><span class="dot crit"></span><span>дефект</span></li>'
             '<li><span class="dot warn"></span><span>риск</span></li><li><span class="dot minor"></span><span>мелочь</span></li>'
@@ -550,7 +550,13 @@ CODE_MAP_RENDER_TREE_JS = '''
           anchor.parentNode.insertBefore(span, anchor.nextSibling);
           anchor = span;
         });
-        if (rest) { anchor.parentNode.insertBefore(document.createTextNode(rest), anchor.nextSibling); }
+        if (rest && rest.indexOf('▶') >= 0) {           // «▶ вход» за именем — цветом входа
+          var mark = document.createElement('span');
+          mark.className = 'hl hl-entry';
+          mark.style.setProperty('color', 'var(--hl-entry)', 'important');
+          mark.textContent = rest;
+          anchor.parentNode.insertBefore(mark, anchor.nextSibling);
+        } else if (rest) { anchor.parentNode.insertBefore(document.createTextNode(rest), anchor.nextSibling); }
       });
     });
   }

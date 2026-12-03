@@ -185,7 +185,7 @@ def code_map_render_file(model: dict, path: str, root: str = '', meta: dict = No
         rows = [steps]
         for number, row in enumerate(rows):
             lane = ids.get('lane', f'{func["id"]}#{number}')
-            title = f'{"▶" if func["entry"] else "function"}\u00a0{_clean(func["name"])}()' if not number else '…'
+            title = f'function\u00a0{_clean(func["name"])}(){_code_map_render_entry_mark(func)}' if not number else '…'
             meta[lane] = _code_map_render_func_meta(func, by_id, root, plain)
             lines += [f'  subgraph {lane}["{title}"]', '    direction TB']
             chain = []
@@ -287,7 +287,7 @@ def code_map_render_flowchart(func: dict, by_id: dict, root: str = '', meta: dic
     steps = (_code_map_render_plain_steps(plain) if plain
              else _code_map_render_steps(func, by_id, path, root, helpers=True))[:CODE_MAP_RENDER_FLOW]
     ids, lines = _Ids(), [_COMPACT, 'flowchart TB']
-    lines.append(f'  st(["{"▶" if func["entry"] else "function"} {_clean(func["name"])}()"]):::entry')
+    lines.append(f'  st(["function {_clean(func["name"])}(){_code_map_render_entry_mark(func)}"]):::entry')
     meta['st'] = _code_map_render_func_meta(func, by_id, root, plain)
     stack, tails = [], [('st', '')]
     for index, step in enumerate(steps):
@@ -417,7 +417,7 @@ def code_map_render_calls(funcs: list, by_id: dict, root: str = '', meta: dict =
         meta[group] = _code_map_render_file_meta(rel, members)
         for func in members[:CODE_MAP_RENDER_GRAPH]:
             node = ids.get('f', func['id'])
-            lines.append(f'    {node}("{"▶" if func["entry"] else "function"} {_clean(func["name"])}()")'
+            lines.append(f'    {node}("function {_clean(func["name"])}(){_code_map_render_entry_mark(func)}")'
                          f':::{"entry" if func["entry"] else "fn"}')
             meta[node] = _code_map_render_func_meta(func, by_id, root)
         lines.append('  end')
@@ -621,6 +621,11 @@ def _code_map_render_mark(node, step, path, marks, item) -> list:
     # Класс, а не `style`: цвет блоков страница перекрашивает под тему, и подсветка находки должна
     # пережить перекраску (класс `hot*` главнее вида шага).
     return [f'  class {node} hot{worst}']
+
+
+def _code_map_render_entry_mark(func: dict) -> str:
+    """Пометка входа после имени: «function имя()  ▶ вход» — заголовок у всех функций один, вход отмечен."""
+    return '\u00a0\u00a0\u00a0▶\u00a0вход' if func['entry'] else ''
 
 
 def _code_map_render_if(text: str) -> str:
