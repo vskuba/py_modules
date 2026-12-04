@@ -774,6 +774,41 @@ def jira_api_media_id(attachment_id: str, env: dict | None = None) -> str:
     raise RuntimeError(f'attachment/content/{attachment_id}: ждали 303, пришёл файл')
 
 
+def jira_api_download(key: str, out_dir: str, names: list | None = None,
+                      env: dict | None = None) -> list:
+    """Скачать вложения задачи в `out_dir`; вернёт пути сохранённых файлов.
+
+    `names` — имена файлов (подстрока, без регистра); пусто — все вложения.
+    Файл берётся по `rest/api/3/attachment/content/{id}?redirect=false`: так Jira отдаёт
+    само содержимое, а не 303 на Media Services (тот требует другую авторизацию).
+    ⚠ Вложения задач нередко несут креды (staging info) — каталог только локальный,
+    права 600, в git и отчёты не класть.
+    """
+    env = env or jira_api_env()
+    issue = jira_api_request('GET', f"rest/api/3/issue/{jira_api_key(key, env['aliases'])}",
+                             params={'fields': 'attachment'}, env=env)
+    wanted = [n.lower() for n in names or []]
+    jira_api_request('GET', 'rest/api/3/myself', env=env)  # выбрать прямой адрес или шлюз
+    base = _GATEWAY_CACHE[(env['url'], 'jira')]
+    auth = base64.b64encode(f"{env['email']}:{env['token']}".encode()).decode()
+    os.makedirs(out_dir, mode=0o700, exist_ok=True)
+    saved = []
+    for att in issue['fields']['attachment']:
+        name = att['filename']
+        if wanted and not any(w in name.lower() for w in wanted):
+            continue
+        req = urllib.request.Request(
+            f"{base}/rest/api/3/attachment/content/{att['id']}?redirect=false",
+            headers={'Authorization': f'Basic {auth}'})
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = resp.read()
+        path = os.path.join(out_dir, os.path.basename(name))
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'wb') as fh:
+            fh.write(data)
+        saved.append(path)
+    return saved
+
+
 def jira_api_attach(key: str, paths: list, env: dict | None = None) -> list:
     """Приложить файлы к задаче; вернёт список вложений (`id`, `filename`, `content`).
 
@@ -1132,6 +1167,10 @@ def _jira_main():
     p_pushed.add_argument('--dry', action='store_true',
                           help='показать, кого упомянет и что опубликует, не публикуя')
     sub.add_parser('myself', help='проверка доступа')
+    p_download = sub.add_parser('download', help='скачать вложения задачи в каталог (права 600)')
+    p_download.add_argument('key')
+    p_download.add_argument('out_dir')
+    p_download.add_argument('--name', nargs='+', default=[], help='подстроки имён файлов; пусто — все')
     p_branches = sub.add_parser('branches', help='ветки/PR панели «Development» задачи — по всем репозиториям')
     p_branches.add_argument('key')
     p_branches.add_argument('--owner', default='', help='владелец своих репозиториев, напр. BlackrockM')
@@ -1193,6 +1232,9 @@ def _jira_main():
                     made = jira_api_prod_pushed(k, mention=qa, env=env)
                     print(f"{made['key']} · комментарий {made['comment']['id']}: "
                           f"{env['url']}/browse/{made['key']}?focusedCommentId={made['comment']['id']}")
+        elif args.cmd == 'download':
+            for path in jira_api_download(args.key, args.out_dir, args.name, env):
+                print(path)
         elif args.cmd == 'myself':
             me = jira_api_request('GET', 'rest/api/3/myself', env=env)
             print(f"{me['displayName']} · {me['emailAddress']} · {me['accountId']}")
