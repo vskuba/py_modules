@@ -27,11 +27,12 @@ def _got(number: int = 687, sha: str = 'a1b2c3d4e5f6', **workflows) -> dict:
 
 
 def _wf404(url: str = 'https://circleci.com/api/v2/pipeline/p-1/workflow',
-            age: float = 0.0) -> Exception:
+           age: float = 0.0, number: int = 687) -> Exception:
     """404 «Pipeline run not found», каким его поднимает `circleci_api_latest_jobs`:
     с карточкой пайплайна, живущего `age` секунд, — по ней и отличают гонку."""
     err = api.CircleCiNotFound(404, url, '{"message":"Pipeline run not found"}')
-    err.pipeline = {'id': 'p-1',
+    err.pipeline = {'id': 'p-1', 'number': number, 'state': 'running',
+                    'vcs': {'branch': 'dev', 'revision': 'a1b2c3d4e5f6'},
                     'created_at': (datetime.now(timezone.utc)
                                    - timedelta(seconds=age)).isoformat().replace('+00:00', 'Z')}
     return err
@@ -204,7 +205,11 @@ def test_wait_treats_fresh_pipeline_404_as_pending_then_recovers(monkeypatch, ca
     assert rows[0]['state'] == 'success' and circleci_board_exit(rows) == 0
     # pending-тик не печатается дважды, финал — отдельной строкой; заметка — одна
     assert len(emitted) == 2
-    assert emitted[0]['state'] == 'empty'
+    # pending называет пайплайн: не `empty` и не «нет пайплайнов», а lag-вердикт
+    assert emitted[0]['state'] == board.CIRCLECI_BOARD_LAG
+    assert emitted[0]['number'] == 687 and emitted[0]['sha'] == 'a1b2c3d'
+    line = circleci_board_line(emitted[0])
+    assert 'нет пайплайнов' not in line and '#687' in line and 'pending (CircleCI API lag)' in line
     err = capsys.readouterr().err
     assert 'CircleCI API lags' in err and 'status.circleci.com' in err
     assert err.count('CircleCI API lags') == 1
@@ -219,7 +224,8 @@ def test_wait_waits_out_incident_lag_until_timeout(monkeypatch, capsys):
     monkeypatch.setattr(time, 'monotonic', lambda: next(clock))
     rows, timed_out = circleci_board_wait([('gh/BlackrockM/app', 'dev')],
                                           timeout=5, interval=0, emit=lambda row: None)
-    assert timed_out and rows[0]['state'] == 'empty' and circleci_board_exit(rows) == 3
+    assert timed_out and rows[0]['state'] == board.CIRCLECI_BOARD_LAG
+    assert circleci_board_exit(rows) == 3
     assert capsys.readouterr().err.count('CircleCI API lags') == 1
 
 
@@ -250,11 +256,53 @@ def test_wait_other_404_raises_at_once(monkeypatch):
                             timeout=100, interval=0, emit=lambda row: None)
 
 
-def test_snapshot_without_wait_raises_workflow_404(monkeypatch):
-    """Одиночный снимок пережидать нечем — 404 остаётся ошибкой."""
+def test_snapshot_without_wait_fresh_pipeline_404_is_pending(monkeypatch):
+    """Одиночный снимок пережидать нечем, но lag-404 — не трейсбэк и не «нет
+    пайплайнов»: строка называет пайплайн номером и sha с lag-вердиктом."""
     monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises([_wf404()]))
+    rows = circleci_board_snapshot([('gh/BlackrockM/app', 'dev')])
+    assert rows[0]['state'] == board.CIRCLECI_BOARD_LAG
+    assert rows[0]['number'] == 687 and rows[0]['sha'] == 'a1b2c3d'
+    assert circleci_board_exit(rows) == 3
+    line = circleci_board_line(rows[0])
+    assert 'нет пайплайнов' not in line and '#687' in line and '[pending (CircleCI API lag)]' in line
+
+
+def test_snapshot_without_wait_old_pipeline_404_raises(monkeypatch):
+    """Пайплайн старше окна — 404 не lag: летит сразу и в одиночном снимке."""
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises([_wf404(age=99999)]))
     with pytest.raises(api.CircleCiNotFound):
         circleci_board_snapshot([('gh/BlackrockM/app', 'dev')])
+
+
+def test_snapshot_pipeline_with_empty_workflow_list_is_not_missing(monkeypatch):
+    """Пайплайн читается, список workflow пуст — та же гонка без 404: pending,
+    а не вердикт `empty` со строкой «нет пайплайнов» над существующим пайплайном."""
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', lambda slug, branch: _got())
+    rows = circleci_board_snapshot([('gh/BlackrockM/app', 'dev')])
+    assert rows[0]['state'] == board.CIRCLECI_BOARD_LAG and rows[0]['number'] == 687
+    assert 'нет пайплайнов' not in circleci_board_line(rows[0])
+
+
+# ── инцидент 2026-12-04 18:25: свежий пайплайн, workflow 404, первый снимок ──
+
+def test_incident_wait_first_snapshot_no_traceback_no_no_pipelines(monkeypatch, capsys):
+    """Ровно случай с выкладки: `--wait`, первый же снимок — workflow свежего
+    пайплайна дают 404 «Pipeline run not found». Ни трейсбэка, ни «нет
+    пайплайнов»: строка называет пайплайн #687 с вердиктом pending, rc 3,
+    заметка про отставание API — одна строка в stderr."""
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises([_wf404()]))
+    monkeypatch.setattr(time, 'sleep', lambda s: None)
+    clock = itertools.count(0, 5)  # один снимок: после первого проверка окна срабатывает
+    monkeypatch.setattr(time, 'monotonic', lambda: next(clock))
+    with pytest.raises(SystemExit) as stop:
+        board._cli(['gh/BlackrockM/app:dev', '--wait', '--timeout', '3', '--interval', '0'])
+    assert stop.value.code == 3
+    out = capsys.readouterr()
+    assert 'Traceback' not in out.err
+    assert 'CircleCI API lags' in out.err and out.err.count('CircleCI API lags') == 1
+    assert 'нет пайплайнов' not in out.out
+    assert '#687' in out.out and 'a1b2c3d' in out.out and 'pending (CircleCI API lag)' in out.out
 
 
 # ── CLI ──
