@@ -6,11 +6,12 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
 
-from dsh_ import dsh_board, dsh_board_cli, dsh_saving, dsh_session, dsh_wait
+from dsh_ import dsh_board, dsh_board_cli, dsh_fanout_log, dsh_saving, dsh_session, dsh_wait
 from dsh_.dsh_api import DshApiUnreachable
 from dsh_.dsh_board_cli import dsh_board_cli_main
 
@@ -768,3 +769,135 @@ def test_wait_line_names_an_empty_answer_plainly(home):
                                      'brief': '', 'empty': True})
 
     assert 'continuous-rnd2card4' in line and 'полный ответ' not in line
+
+
+# ── живой ждущий CLI — тоже ждун, а не пробел (дефект 03-04.12) ──
+
+def _placing_board(monkeypatch):
+    """Раскладка задач без хоста: модель, засечка и клад в бокс — условно успешные."""
+    monkeypatch.setattr(dsh_board, 'dsh_board_model_of',
+                        lambda session, **kw: {'provider': 'p', 'model': 'm'})
+    monkeypatch.setattr(dsh_session, 'dsh_session_cursor', lambda session, **kw: 5)
+    monkeypatch.setattr(dsh_board, 'dsh_session_cursor', lambda session, **kw: 5)
+    monkeypatch.setattr(dsh_board, 'dsh_board_tool',
+                        lambda session, name, args, **kw: {'goals': [
+                            {'id': 'goal-1', 'status': 'active', 'session': session,
+                             'text': args.get('text')}]})
+
+
+def _no_answers_yet(monkeypatch):
+    """`turn_reply`, который не отвечает: ждущий процесс висит в ожидании до разбудки тестом."""
+    gate = threading.Event()
+
+    def turn_reply(session, after, text, timeout=1800, **kw):
+        if not gate.wait(15):
+            raise AssertionError('тест не отпустил ожидание за 15 с')
+        raise dsh_board.DshBoardPending('mock: круг ещё идёт')
+
+    monkeypatch.setattr(dsh_board, 'dsh_session_turn_reply', turn_reply)
+    return gate
+
+
+def _waited_covers(cards, within=5.0) -> bool:
+    """Ждём, пока реестр ждущих покажет все карточки (процесс дошёл до ожидания)."""
+    deadline = time.time() + within
+    while time.time() < deadline:
+        if set(cards) <= dsh_board.dsh_board_waited():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_fanout_waiting_is_not_a_gap(home, monkeypatch):
+    """03-04.12: фоновый `fanout`, ожидающий ответов, — ждун: застава отпускает ход.
+
+    Lead раздал 5 задач `fanout tasks.json --out-dir out` и закончил ход — застава
+    гнала его запускать второго ждуна на те же карточки, «никто не ждёт» при живом
+    процессе. Их ответ заберёт он же, и на выходе разбудит сессию.
+    """
+    owner = 'orch-fan1'
+    cards = ['continuous-fan00001', 'continuous-fan00002']
+    monkeypatch.setenv('CLAUDE_CODE_SESSION_ID', owner)
+    _placing_board(monkeypatch)
+    gate = _no_answers_yet(monkeypatch)
+    rows = []
+
+    thread = threading.Thread(
+        target=lambda: rows.append(dsh_board.dsh_board_fanout(
+            [{'text': f'задача {n}', 'session': card} for n, card in enumerate(cards)],
+            timeout=60)), daemon=True)
+    thread.start()
+    try:
+        assert _waited_covers(cards), 'живой ожидающий fanout не виден в реестре'
+        assert dsh_wait.dsh_wait_waiter_gaps(owner) == []       # вердикт заставы во время ожидания
+    finally:
+        gate.set()
+        thread.join(timeout=20)
+    assert dsh_board.dsh_board_waited() == set()                # процесс ушёл — заметки с ним
+    assert sorted(dsh_wait.dsh_wait_waiter_gaps(owner)) == cards   # снова некому ждать — снова пробел
+
+
+def test_dead_waiting_process_gaps_again(home):
+    """Заметки остались, а ждущий процесс мёртв: ответ не заберёт никто — застава держит ход."""
+    card = 'continuous-fan00003'
+    dsh_wait.dsh_wait_expect(card, owner='orch-fan3')
+    dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+    dead.wait(timeout=10)
+    (home / dsh_board.DSH_BOARD_WAITING).write_text(json.dumps({card: dead.pid}), encoding='utf-8')
+
+    assert dsh_board.dsh_board_waited() == set()
+    assert dsh_wait.dsh_wait_waiter_gaps('orch-fan3') == [card]
+
+
+def test_new_wait_is_a_live_waiter(home, monkeypatch):
+    """`dsh-board new … --ask "…" --wait`, ожидая ответ, — ждун тех же карточек (тот же реестр)."""
+    owner, card = 'orch-new1', 'continuous-new00001'
+    monkeypatch.setenv('CLAUDE_CODE_SESSION_ID', owner)
+    _placing_board(monkeypatch)
+    gate = _no_answers_yet(monkeypatch)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_session_new', lambda *a, **kw: card)
+    codes = []
+
+    thread = threading.Thread(
+        target=lambda: codes.append(dsh_board_cli_main(
+            ['new', '/srv/project', 'задача', '--ask', 'сделай', '--wait', '--timeout', '60'])),
+        daemon=True)
+    thread.start()
+    try:
+        assert _waited_covers([card]), 'живой ожидающий `new --wait` не виден в реестре'
+        assert dsh_wait.dsh_wait_waiter_gaps(owner) == []
+    finally:
+        gate.set()
+        thread.join(timeout=20)
+    assert codes == [0]                                         # «круг ещё идёт» — не ошибка
+    assert dsh_wait.dsh_wait_waiter_gaps(owner) == [card]       # процесс вышел — пробел вернулся
+
+
+def test_collect_is_a_live_waiter(home, monkeypatch):
+    """`collect`, дособирающий оборванный `fanout`, — тоже живой ждун (03-04.12).
+
+    Оркестратор перезапустился, `fanout` умер, `collect` идёт фоном — застава гнала
+    «никто не ждёт», хотя ответы уже забирал этот процесс.
+    """
+    owner, card = 'orch-col1', 'continuous-col00001'
+    dsh_wait.dsh_wait_expect(card, owner=owner)
+    out_dir = str(home / 'fanout')
+    dsh_fanout_log.dsh_fanout_log_start(out_dir, 0, {'session': card}, 'задача', 'сделай')
+    monkeypatch.setattr(dsh_fanout_log, 'DSH_FANOUT_LOG_POLL', 0.05)
+    polls = []
+
+    def working(**kw):
+        # каждый виток ожидания: карточка под живым процессом — заставе сказать нечего
+        assert dsh_wait.dsh_wait_waiter_gaps(owner) == []
+        polls.append(1)
+        return [{'session': card}] if len(polls) < 2 else []
+
+    monkeypatch.setattr(dsh_board, 'dsh_board_working', working)
+    monkeypatch.setattr(dsh_session, 'dsh_session_answer_last', lambda session, **kw: 'SUMMARY: готово')
+    monkeypatch.setattr(dsh_session, 'dsh_session_find', lambda session, **kw: _item(card, turns=1))
+
+    assert dsh_wait.dsh_wait_waiter_gaps(owner) == [card]       # до `collect` — настоящий пробел
+    rows = dsh_fanout_log.dsh_fanout_log_collect(out_dir, timeout=10)
+
+    assert [row['state'] for row in rows] == ['done'] and len(polls) == 2
+    assert dsh_board.dsh_board_waited() == set()                # вышел — заметки сняты

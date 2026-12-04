@@ -3,6 +3,8 @@
 `DSH_HOME` и `TMPDIR` — в `tmp_path`, `~/.dsh` не трогаем; ждун — живой короткий процесс с
 файлом pid, хост для теста не нужен.
 """
+import json
+import os
 import subprocess
 import sys
 import time
@@ -142,3 +144,27 @@ def test_gate_silent_for_goal_between_rounds(home, monkeypatch):
     _goal_on_board(monkeypatch, 'continuous-goal2222', turns=0)
 
     assert gate.claude_hook_dsh_wait_check({'session_id': OWNER}) == ''
+
+
+def test_gate_silent_while_a_waiting_process_covers_the_card(home):
+    """Живой `fanout`/`ask --wait` ждёт ответ своей карточки — застава молчит (03-04.12).
+
+    Дефект: lead раздал задачи фоновым `fanout` и закончил ход — застава кричала
+    «никто не ждёт» при живом процессе, который эти ответы и заберёт.
+    """
+    card = 'continuous-fan1111'
+    dsh_wait.dsh_wait_expect(card, owner=OWNER)
+    (home / dsh_board.DSH_BOARD_WAITING).write_text(json.dumps({card: os.getpid()}), encoding='utf-8')
+
+    assert gate.claude_hook_dsh_wait_check({'session_id': OWNER}) == ''
+
+
+def test_gate_holds_when_waiting_process_died(home):
+    """Ждущий процесс умер, заметка осталась: ответ уйдёт в никуда — застава держит ход."""
+    card = 'continuous-fan2222'
+    dsh_wait.dsh_wait_expect(card, owner=OWNER)
+    dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+    dead.wait(timeout=10)
+    (home / dsh_board.DSH_BOARD_WAITING).write_text(json.dumps({card: dead.pid}), encoding='utf-8')
+
+    assert '1 шт. (fan2222)' in gate.claude_hook_dsh_wait_check({'session_id': OWNER})
