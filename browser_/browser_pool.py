@@ -79,6 +79,23 @@ BROWSER_POOL_LAUNCH_ARGS = [
     '--disable-blink-features=AutomationControlled',
 ]
 
+# Что добавляется к аргументам запуска, когда браузер поднят С ВОКНОМ
+# (`BROWSER_POOL_HEADLESS=0`) — для ручной доводки сценария глазами: капча,
+# живое окно, куда человек дотянется сам.
+#
+# ⚠ `--window-size` подогнан под вьюпорт контекста (константы выше): окно меньше
+# вьюпорта обрезает кадр, больше — рисует мёртвую полосу.
+BROWSER_POOL_HEADFUL_ARGS = [
+    f'--window-size={BROWSER_POOL_VIEWPORT_WIDTH},{BROWSER_POOL_VIEWPORT_HEIGHT}',
+    '--use-fake-device-for-media-stream',
+    '--use-fake-ui-for-media-stream',
+]
+
+# Значения `BROWSER_POOL_HEADLESS`, которые значат «с окном». Всё прочее — включая
+# мусор и unset — headless: обратная совместность важнее догадки, никто и никогда
+# не поднимал окно молча.
+BROWSER_POOL_HEADLESS_OFF = ('0', 'false', 'no', 'off')
+
 # Заголовки отпечатка, которые НЕЛЬЗЯ вешать на контекст.
 #
 # ⚠⚠ Они осмысленны только для навигации, а `extra_http_headers` уходит с
@@ -133,17 +150,27 @@ _sweeper: asyncio.Task | None = None
 
 
 async def browser_pool_start():
-    """Поднимает Chromium и обход холостых. Зовётся один раз из lifespan контейнера."""
+    """Поднимает Chromium и обход холостых. Зовётся один раз из lifespan контейнера.
+
+    Режим окна задаёт `BROWSER_POOL_HEADLESS` (см. `_pool_headless`): по умолчанию
+    и при всяком unset — headless, как было до этой переменной; `0` — браузер
+    поднимается с окном 1280x800 (свой X-дисплей контейнера). Вьюпорт контекста
+    при этом не меняется: `BROWSER_POOL_VIEWPORT_*` — те же 1280x800.
+    """
     global _playwright, _browser, _sweeper
 
     if _browser is not None:
         return
 
+    headless = _pool_headless()
+    args = BROWSER_POOL_LAUNCH_ARGS + ([] if headless else BROWSER_POOL_HEADFUL_ARGS)
+
     _playwright = await async_playwright().start()
-    _browser = await _playwright.chromium.launch(headless=True, args=BROWSER_POOL_LAUNCH_ARGS)
+    _browser = await _playwright.chromium.launch(headless=headless, args=args)
     idle = (f', холостой ход {BROWSER_POOL_IDLE_SEC // 60} мин' if BROWSER_POOL_IDLE_SEC
             else ', закрытие холостых выключено')
-    logger_info(f'[browser] Chromium запущен: {_browser.version}, предел сессий '
+    logger_info(f'[browser] Chromium запущен: {_browser.version}, режим '
+                f'{"headless" if headless else "с окном"}, предел сессий '
                 f'{BROWSER_POOL_SESSION_LIMIT}{idle}')
 
     if BROWSER_POOL_IDLE_SEC:
@@ -618,3 +645,17 @@ def _proxy_options(url: str) -> dict:
         options['password'] = password
 
     return options
+
+
+def _pool_headless() -> bool:
+    """Запускать ли Chromium без окна — по `BROWSER_POOL_HEADLESS` (умолчание '1').
+
+    Читается при каждом `browser_pool_start`, а не на уровне модуля: переменная
+    приезжает из окружения контейнера, которое к моменту импорта ещё не собрано.
+
+    ⚠ Значение «не из списка выключения» оставляет headless. Режим с окном
+    требует X-дисплея, которого в обычном образе нет, — молча поднимать браузер
+    на несуществующем экране после опечатки в настройке никто не должен.
+    """
+    return str(config_get('BROWSER_POOL_HEADLESS', '1')).strip().lower() \
+        not in BROWSER_POOL_HEADLESS_OFF

@@ -46,6 +46,10 @@ BROWSER_SCENARIO_ACTIONS = {
     # дожидается. Эти два ждут ровно того, чего ждут.
     'wait_stable': (),              # value — сколько мс покоя DOM считать концом отрисовки
     'wait_text':   ('value',),      # selector необязателен: пусто — искать по всей странице
+    # Ожидание человека перед капчей Turnstile. `selector` — поле токена, `value`
+    # «grace_ms,budget_ms»: сколько ждать тихого прохождения и сколько всего отвешивать
+    # человеку (wall clock, а не `timeout_ms` — тот движком режется до 45–120 с).
+    'wait_turnstile': ('selector',),
     'scroll':      ('value',),
     'extract':     ('selector', 'name'),
     # Построчный сбор: `selector` — строка списка, `fields` — что взять внутри неё.

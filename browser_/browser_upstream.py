@@ -49,15 +49,25 @@ def browser_upstream_ws_url(path: str) -> str:
 
 
 async def browser_upstream_request(method: str, path: str, payload: dict | None = None,
-                                   timeout: float = BROWSER_UPSTREAM_TIMEOUT) -> dict:
+                                   timeout: float = BROWSER_UPSTREAM_TIMEOUT,
+                                   base: str = '') -> dict:
     """Запрос к контейнеру с прозрачным переносом его кода ответа.
 
     Код контейнера идёт наружу как есть: «нет такой сессии» должно остаться 404,
     а не превратиться в 502 «браузер недоступен» — это разные поводы для звонка.
+
+    `base` — абсолютный адрес контейнера **для этого одного запроса**: по умолчанию
+    пусто, и тогда живёт модульная `BROWSER_UPSTREAM_URL`, как жили все запросы
+    до этой переменной. Нужен, когда рядом поднят второй контейнер — живой
+    браузер с окном (`BROWSER_POOL_HEADLESS=0`), ручной прогон которого не должен
+    уходить в общий сервис.
+
+    ⚠ Переезжает адрес, а не договор: токен и перенос кода ответа общие. Другой
+    `base` — это другой контейнер с теми же expectations, а не другой протокол.
     """
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.request(method, BROWSER_UPSTREAM_URL + path,
+            response = await client.request(method, (base or BROWSER_UPSTREAM_URL) + path,
                                             json=payload, headers=browser_upstream_headers())
     except httpx.HTTPError as e:
         raise HTTPException(status_code=502, detail=f'контейнер-браузер недоступен: {e}')

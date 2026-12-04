@@ -18,6 +18,9 @@
 оно только читается и пополняется.
 """
 
+import asyncio
+import time
+
 from browser_.browser_console import (browser_console_rows, browser_console_start,
                                       browser_console_stop)
 from browser_.browser_file import browser_file_download, browser_file_upload
@@ -31,6 +34,7 @@ from browser_.scenario.browser_scenario_net import (browser_scenario_net_dump,
 from browser_.scenario.browser_scenario_rows import browser_scenario_rows_collect
 from browser_.browser_wait import (BROWSER_WAIT_QUIET_MS, browser_wait_dom_stable,
                                    browser_wait_text)
+from cloudflare_.cloudflare import cloudflare_token_read, cloudflare_widget_click
 
 # Набор текста посимвольно: 20 мс между клавишами. Мгновенный ввод не замечают
 # поля с обработчиком на каждое нажатие — автодополнение, маска телефона.
@@ -40,6 +44,33 @@ BROWSER_SCENARIO_STEP_TYPE_DELAY_MS = 20
 # `browser_read` по умолчанию: этот текст уезжает в журнал прогона, а там строка
 # на двадцать тысяч знаков делает журнал нечитаемым для человека.
 BROWSER_SCENARIO_STEP_READ_LIMIT = 8000
+
+# Ожидание человека перед капчей (`wait_turnstile`).
+#
+# `grace` — сколько отвешиваем тихому прохождению: managed-раунд Turnstile чаще
+# всего выдаёт токен сам, без всякого человека, за пару секунд. Кончился срок,
+# поля пустые — значит вызов с чекбоксом, его решает только человек.
+#
+# ⚠ Оба предела живут в `value` шага, а не в `timeout_ms`: движок срезает
+# `timeout_ms` до 45–120 секунд, а человеку на ввод нужно больше — бюджет
+# считается wall clock'ом от начала шага и в `timeout` не упирается.
+BROWSER_TURNSTILE_GRACE_MS = 15000
+BROWSER_TURNSTILE_BUDGET_MS = 240000
+
+# Чем опрашиваем поле в фазе grace (секунда — чаще бессмысленно: токен вписывает
+# движок, а не страница) и как часто в фазе человека (реже — заметнее отставание
+# от момента, когда человек кончил).
+BROWSER_TURNSTILE_READ_MS = 1000
+BROWSER_TURNSTILE_POLL_MS = 5000
+
+# Раз в сколько циклов опроса держать тёплым sticky-выход. Редкие HEAD-запросы
+# не дают NAT-у забыть маршрут прокси посреди минуты молчания; чаще — шуметь в
+# чужую сеть без нужды.
+BROWSER_TURNSTILE_WARM_EVERY = 3
+
+# Единственный JS ожидания: HEAD на свой же адрес. Пустой ответ ничего на
+# странице не меняет, а соединение с выходом держится живым.
+BROWSER_TURNSTILE_WARM_JS = "fetch(location.href,{method:'HEAD'}).catch(()=>{})"
 
 
 async def browser_scenario_step_apply(page, step: BrowserScenarioStep, values: dict,
@@ -155,6 +186,9 @@ async def browser_scenario_step_apply(page, step: BrowserScenarioStep, values: d
         await browser_wait_text(page, value, selector=selector, timeout_ms=timeout)
         return value
 
+    if action == 'wait_turnstile':
+        return await _step_wait_turnstile(page, selector, value)
+
     if action == 'scroll':
         await page.mouse.wheel(0, int(value))
         return ''
@@ -254,3 +288,108 @@ def _step_point(value: str):
         return int(x), int(y)
     except ValueError:
         raise ValueError(f'click: ждал точку «x,y» в пикселях, получил «{value}»') from None
+
+
+async def _step_wait_turnstile(page, selector: str, value: str) -> str:
+    """Дождаться токен капчи: сначала тихого прохождения, не вышло — человека.
+
+    Две фазы, счёт wall clock'ом от начала шага; `timeout_ms` нарочно ни при
+    чём — движок режет его до 45–120 с, а бюджет жизни шага лежит в `value`:
+
+    * **grace** — поле токена опрашивается секунду за секундой: managed-раунд
+      часто проходит сам;
+    * **фаза человека** — grace кончился полем пустым: в трассе шага — «нужен
+      человек», по виджету бьётся мышь (вдруг чекбокс и ждал нажатия), дальше
+      поле меряется раз в 5 с до конца бюджета. Раз в третий цикл страница
+      трогает свой же адрес HEAD-запросом: на длинном молчании sticky-выход
+      остывает, и токен, выданный человеком, приехал бы с другого адреса —
+      ровно тот отказ, из-за которого капча и вспыхнула.
+
+    Кончился бюджет, поля пусты — `TimeoutError('капча: человек не успел')`:
+    прогон встанет на этом шаге с этой строкой в трассе, и по ней будет видно,
+    что сценарий не сломан, а ждал и не дождался.
+
+    ⚠ Признак — **непустое** поле. `cloudflare_` считает годным токен длиннее
+    60 знаков; здесь мы не судим раунд, а констатируем, что поле кто-то вписал,
+    — и вписанное старое поле тоже признак: шаг стоял после него, больше ждать
+    нечего.
+    """
+    grace_ms, budget_ms = _turnstile_limits(value)
+    started = time.monotonic()
+
+    token = await _turnstile_token(page, selector)
+    while not token and time.monotonic() - started < grace_ms / 1000:
+        await asyncio.sleep(BROWSER_TURNSTILE_READ_MS / 1000)
+        token = await _turnstile_token(page, selector)
+
+    note = ''
+    if not token:
+        note = 'нужен человек'
+        try:
+            # Один честный клик мышью: доверенное событие, которого хочет виджет
+            # (`cloudflare_widget_click`); нет виджета — False, и это не беда.
+            await cloudflare_widget_click(page)
+        except Exception:
+            pass
+
+        cycle = 0
+        while not token and time.monotonic() - started < budget_ms / 1000:
+            await asyncio.sleep(BROWSER_TURNSTILE_POLL_MS / 1000)
+            cycle += 1
+            if cycle % BROWSER_TURNSTILE_WARM_EVERY == 0:
+                try:
+                    await page.evaluate(BROWSER_TURNSTILE_WARM_JS)
+                except Exception:
+                    pass
+            token = await _turnstile_token(page, selector)
+
+    if not token:
+        raise TimeoutError('капча: человек не успел')
+
+    waited = round(time.monotonic() - started)
+    return f'токен через {waited} с' if not note else f'{note}, токен через {waited} с'
+
+
+async def _turnstile_token(page, selector: str) -> str:
+    """Поле токена на странице: сперва по `selector` шага, потом штатное поле.
+
+    Поле ответа — почти всегда `input[name*="cf-turnstile-response"]`, и его
+    знает `cloudflare_token_read`; `selector` шага нужен для площадок, которые
+    переименовали поле или держат дубликата два — там первым меряется он.
+    Оба чтения — в тишину: шаг переживает страницу без капчи вовсе, где ни
+    локатора, ни штатного поля нет.
+    """
+    if selector:
+        try:
+            token = (await page.locator(selector).first.input_value(timeout=2000) or '').strip()
+            if token:
+                return token
+        except Exception:
+            pass
+
+    try:
+        return (await cloudflare_token_read(page) or '').strip()
+    except Exception:
+        return ''
+
+
+def _turnstile_limits(value: str) -> tuple[int, int]:
+    """`value` шага «grace_ms,budget_ms» → пару чисел; пусто и мусор — умолчания.
+
+    Разбор нарочно не привередничает: шаг мог приехать из редактора с хвостовой
+    запятой, с пробелами и с одним числом вместо двух. Число без пары — всегда
+    grace, бюджет тогда остаётся прежним. Бюджет никогда не короче
+    grace: иначе фаза человека не наступала бы вовсе, а шаг молча
+    превращался бы в обычное ожидание поля.
+    """
+    parts = [part.strip() for part in str(value or '').split(',')]
+    grace = _turnstile_ms(parts[0], BROWSER_TURNSTILE_GRACE_MS)
+    budget = (_turnstile_ms(parts[1], BROWSER_TURNSTILE_BUDGET_MS) if len(parts) > 1
+              else BROWSER_TURNSTILE_BUDGET_MS)
+
+    return grace, max(budget, grace)
+
+
+def _turnstile_ms(text: str, default: int) -> int:
+    """Одно число миллисекунд из строки; не число — молча своё умолчание."""
+    return int(text) if text.isdigit() else default

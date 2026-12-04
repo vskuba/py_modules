@@ -66,7 +66,8 @@ BROWSER_PROXY_PARALLEL = 4
 async def browser_proxy_reach(proxy: str, target: str,
                               timeout_ms: int = BROWSER_PROXY_TIMEOUT_MS,
                               keep: bool = False,
-                              agent: dict | None = None) -> dict:
+                              agent: dict | None = None,
+                              base: str = '') -> dict:
     """Откроет ли БРАУЗЕР эту страницу через этот выход.
 
     Args:
@@ -84,6 +85,8 @@ async def browser_proxy_reach(proxy: str, target: str,
             ТОЛЬКО здесь: это свойства контекста, и у открытой сессии
             Playwright менять их не умеет (`browser_scenario_run._session_take`).
             Кто открыл сессию, тот и назвал отпечаток — другого места нет.
+        base: адрес контейнера для всех походов этой проверки (см.
+            `browser_upstream_request`); пусто — общий `BROWSER_UPSTREAM_URL`.
 
     Returns:
         dict: `ok` — открылась ли, `ms` — сколько занял поход, `error` —
@@ -115,7 +118,7 @@ async def browser_proxy_reach(proxy: str, target: str,
         # походом, шагам сценария, — и он молча не применялся: площадка видела
         # `HeadlessChrome/151` вместо собранного «Safari 18.6 · iPhone».
         made = await browser_upstream_request(
-            'POST', '/browser/session', {'proxy': proxy, **(agent or {})})
+            'POST', '/browser/session', {'proxy': proxy, **(agent or {})}, base=base)
         session_id = str((made.get('session') or {}).get('session_id') or '')
         if not session_id:
             return _fail('контейнер не завёл сессию', started)
@@ -123,7 +126,7 @@ async def browser_proxy_reach(proxy: str, target: str,
         await browser_upstream_request(
             'POST', f'/browser/session/{session_id}/goto',
             {'url': target, 'wait_until': BROWSER_PROXY_WAIT,
-             'timeout_ms': int(timeout_ms)})
+             'timeout_ms': int(timeout_ms)}, base=base)
         held = bool(keep)
     except Exception as error:  # noqa: BLE001 — причина возвращается словами
         return _fail(_why(error), started)
@@ -131,7 +134,7 @@ async def browser_proxy_reach(proxy: str, target: str,
         # ⚠ Закрываем всё, что не отдаём наружу: и отказавшую сессию, и
         # удачную, если её номер никому не нужен.
         if session_id and not held:
-            await _close(session_id)
+            await _close(session_id, base)
 
     return {'ok': True, 'ms': _ms(started), 'error': '',
             'session_id': session_id if keep else ''}
@@ -210,7 +213,7 @@ async def browser_proxy_pick(proxies: list, target: str,
 
 # ── детали реализации ──────────────────────────────────────────────────────
 
-async def _close(session_id: str) -> None:
+async def _close(session_id: str, base: str = '') -> None:
     """Закрыть сессию, не уронив проверку её отказом.
 
     ⚠ Закрытие молчит о своих бедах намеренно: сессия могла уже умереть вместе
@@ -219,7 +222,7 @@ async def _close(session_id: str) -> None:
     """
     try:
         await browser_upstream_request(
-            'DELETE', f'/browser/session/{session_id}', None)
+            'DELETE', f'/browser/session/{session_id}', None, base=base)
     except Exception:  # noqa: BLE001 — см. докстринг
         pass
 

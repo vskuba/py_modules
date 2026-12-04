@@ -28,13 +28,15 @@ BROWSER_SESSION_SHOT_TIMEOUT = 60.0
 
 
 async def browser_session_shot(session_id: str, selector: str = '',
-                               full_page: bool = False) -> bytes:
+                               full_page: bool = False, base: str = '') -> bytes:
     """Кадр открытой сессии — байтами PNG; пусто, если снять не вышло.
 
     Args:
         session_id: номер сессии, оставленной прогоном.
         selector: снять только этот элемент; пусто — видимую часть страницы.
         full_page: снять страницу целиком, включая то, что ниже экрана.
+        base: адрес контейнера для этого похода (см. `browser_upstream_request`);
+            пусто — общий `BROWSER_UPSTREAM_URL`.
 
     ⚠ Пустые байты, а не исключение: кадр — это свидетельство, и его
     отсутствие не повод ронять работу, ради которой он снимался. Зовущий
@@ -47,7 +49,7 @@ async def browser_session_shot(session_id: str, selector: str = '',
         answer = await browser_upstream_request(
             'POST', f'/browser/session/{session_id}/capture',
             {'selector': selector, 'full_page': bool(full_page)},
-            timeout=BROWSER_SESSION_SHOT_TIMEOUT)
+            timeout=BROWSER_SESSION_SHOT_TIMEOUT, base=base)
     except Exception:
         return b''
 
@@ -64,8 +66,11 @@ async def browser_session_shot(session_id: str, selector: str = '',
         return b''
 
 
-async def browser_session_close(session_id: str) -> None:
+async def browser_session_close(session_id: str, base: str = '') -> None:
     """Закрыть сессию; отказ глотается.
+
+    `base` — адрес контейнера для этого похода (см. `browser_upstream_request`);
+    пусто — общий `BROWSER_UPSTREAM_URL`.
 
     ⚠ Молча: сессия могла закрыться сама по таймауту контейнера, и жаловаться
     на это значит шуметь в журнале о том, что уже в порядке. А вот **не**
@@ -76,6 +81,6 @@ async def browser_session_close(session_id: str) -> None:
 
     try:
         await browser_upstream_request(
-            'DELETE', f'/browser/session/{session_id}', timeout=30)
+            'DELETE', f'/browser/session/{session_id}', timeout=30, base=base)
     except Exception:
         pass

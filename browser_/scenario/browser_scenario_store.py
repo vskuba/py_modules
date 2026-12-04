@@ -375,7 +375,7 @@ async def browser_scenario_execute(scenario: dict, session_id: str = '', variabl
                                    secrets: dict | None = None, keep_session: bool = False,
                                    proxy: str = '', user_agent: str = '',
                                    extra_headers: dict | None = None,
-                                   film: bool = False) -> dict:
+                                   film: bool = False, base: str = '') -> dict:
     """Один прогон сохранённого сценария: отдать контейнеру, записать журнал, поправить метку.
 
     Возвращает ответ контейнера как есть: код запроса тут ни при чём, упавший на
@@ -426,7 +426,7 @@ async def browser_scenario_execute(scenario: dict, session_id: str = '', variabl
             # согласованных заголовков хуже честного умолчания (`useragent_`).
             'user_agent': user_agent,
             'extra_headers': extra_headers or None,
-        }, timeout=BROWSER_UPSTREAM_SCENARIO_TIMEOUT)
+        }, timeout=BROWSER_UPSTREAM_SCENARIO_TIMEOUT, base=base)
 
     # ⚠⚠ Номер прогона уходит в ответ, и это не формальность: по нему
     # зовущий кладёт плёнку (`browser_scenario_film_save`). Сам прогон её не
