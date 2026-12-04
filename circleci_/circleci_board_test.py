@@ -1,12 +1,15 @@
 """Тесты `circleci_board` — офлайн: API подменён, сеть не трогается.
 
-Ценность доски целиком в трёх решениях, их и проверяем: вердикт по статусам
+Ценность доски целиком в решениях, их и проверяем: вердикт по статусам
 workflow (spawned `build-n-deploy` не даёт закрыть цель рано), ранжирование
-кодов выхода и цикл ожидания (строка на перемену, остановка на hold,
-таймаут).
+кодов выхода, цикл ожидания (строка на перемену, остановка на hold, таймаут)
+и пережидание 404 «Pipeline run not found» на свежем пайплайне — гонки или
+отставания API в дни инцидентов.
 """
+import itertools
 import json
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -23,9 +26,15 @@ def _got(number: int = 687, sha: str = 'a1b2c3d4e5f6', **workflows) -> dict:
             'workflows': {n: {'status': s, 'jobs': {}} for n, s in workflows.items()}}
 
 
-def _wf404(url: str = 'https://circleci.com/api/v2/pipeline/p-1/workflow') -> Exception:
-    """404 «Pipeline run not found», каким он приходит с workflow свежего пайплайна."""
-    return api.CircleCiNotFound(404, url, '{"message":"Pipeline run not found"}')
+def _wf404(url: str = 'https://circleci.com/api/v2/pipeline/p-1/workflow',
+            age: float = 0.0) -> Exception:
+    """404 «Pipeline run not found», каким его поднимает `circleci_api_latest_jobs`:
+    с карточкой пайплайна, живущего `age` секунд, — по ней и отличают гонку."""
+    err = api.CircleCiNotFound(404, url, '{"message":"Pipeline run not found"}')
+    err.pipeline = {'id': 'p-1',
+                    'created_at': (datetime.now(timezone.utc)
+                                   - timedelta(seconds=age)).isoformat().replace('+00:00', 'Z')}
+    return err
 
 
 def _raises(seq: list):
@@ -180,10 +189,10 @@ def test_wait_timeout_reports_not_final(monkeypatch):
     assert timed_out and circleci_board_exit(rows) == 3
 
 
-# ── ожидание: гонка workflow свежего пайплайна ──
+# ── ожидание: 404 workflow на пайплайне, которого API ещё не отдаёт ──
 
-def test_wait_treats_workflow_404_of_fresh_pipeline_as_pending(monkeypatch):
-    """404 «Pipeline run not found» на первых тиках — pending, следующий тик пробывается снова."""
+def test_wait_treats_fresh_pipeline_404_as_pending_then_recovers(monkeypatch, capsys):
+    """404 на workflow свежего пайплайна — pending: следующий тик пробывается снова."""
     monkeypatch.setattr(board, 'circleci_api_latest_jobs',
                         _raises([_wf404(), _wf404(),
                                  _got(setup='success', **{'build-n-deploy': 'success'})]))
@@ -193,32 +202,48 @@ def test_wait_treats_workflow_404_of_fresh_pipeline_as_pending(monkeypatch):
                                           timeout=100, interval=0, emit=emitted.append)
     assert not timed_out
     assert rows[0]['state'] == 'success' and circleci_board_exit(rows) == 0
-    # pending-тик не печатается дважды, финал — отдельной строкой
+    # pending-тик не печатается дважды, финал — отдельной строкой; заметка — одна
     assert len(emitted) == 2
     assert emitted[0]['state'] == 'empty'
+    err = capsys.readouterr().err
+    assert 'CircleCI API lags' in err and 'status.circleci.com' in err
+    assert err.count('CircleCI API lags') == 1
 
 
-def test_wait_gives_up_after_bounded_pending_ticks(monkeypatch):
-    """Вечный 404 — не бесконечный pending: после лимита тиков отказа ждёт явная ошибка."""
+def test_wait_waits_out_incident_lag_until_timeout(monkeypatch, capsys):
+    """Инцидент (25+ минут «Issues with loading pipeline data»): pending до timeout,
+    не отказ и не заметка каждым тиком."""
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises([_wf404()]))
+    monkeypatch.setattr(time, 'sleep', lambda s: None)
+    clock = itertools.count(0, 3)  # тики по 3 сек: окно 5 сек переживаем дважды
+    monkeypatch.setattr(time, 'monotonic', lambda: next(clock))
+    rows, timed_out = circleci_board_wait([('gh/BlackrockM/app', 'dev')],
+                                          timeout=5, interval=0, emit=lambda row: None)
+    assert timed_out and rows[0]['state'] == 'empty' and circleci_board_exit(rows) == 3
+    assert capsys.readouterr().err.count('CircleCI API lags') == 1
+
+
+def test_wait_workflow_404_of_old_pipeline_raises(monkeypatch):
+    """Пайплайн старше окна ожидания — 404 не гонка свежего: летит сразу."""
     calls = []
 
     def fake(slug, branch):
         calls.append(1)
-        raise _wf404()
+        raise _wf404(age=7000)
 
     monkeypatch.setattr(board, 'circleci_api_latest_jobs', fake)
     monkeypatch.setattr(time, 'sleep', lambda s: None)
-    with pytest.raises(RuntimeError) as bad:
+    with pytest.raises(api.CircleCiNotFound):
         circleci_board_wait([('gh/BlackrockM/app', 'dev')],
-                            timeout=10_000, interval=0, emit=lambda row: None)
-    assert len(calls) == board.CIRCLECI_BOARD_PENDING_TICKS + 1
-    assert 'workflow' in str(bad.value) and 'не поднялся' in str(bad.value)
+                            timeout=100, interval=0, emit=lambda row: None)
+    assert len(calls) == 1
 
 
 def test_wait_other_404_raises_at_once(monkeypatch):
-    """404 не с workflow-эндпоинта — не гонка свежего пайплайна: летит сразу."""
-    monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises(
-        [_wf404('https://circleci.com/api/v2/project/app/pipeline')]))
+    """404 без карточки пайплайна (чужой эндпоинт, чужой slug) — не гонка: летит сразу."""
+    err = api.CircleCiNotFound(404, 'https://circleci.com/api/v2/project/app/pipeline',
+                               '{"message":"Found no pipelines for this user"}')
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises([err]))
     monkeypatch.setattr(time, 'sleep', lambda s: None)
     with pytest.raises(api.CircleCiNotFound):
         circleci_board_wait([('gh/BlackrockM/app', 'dev')],

@@ -109,6 +109,23 @@ def test_latest_jobs_empty_branch_returns_empty(monkeypatch):
     assert api.circleci_api_latest_jobs(_SLUG, branch='nov') == {}
 
 
+def test_latest_jobs_marks_workflow_404_with_pipeline_card(monkeypatch):
+    """404 на workflow приходит с карточкой пайплайна на исключении — по ней
+    ждущие отличают свежий пайплайн (пережидать) от старого (поднимать)."""
+    def fake_get(path, params=None, **over):
+        if path.endswith('/workflow'):
+            raise api.CircleCiNotFound(404, f'https://circleci.com/api/v2/{path}',
+                                       '{"message":"Pipeline run not found"}')
+        return {'items': [_MASTER_PIPE]}
+
+    monkeypatch.setattr(api, 'circleci_api_get', fake_get)
+
+    with pytest.raises(api.CircleCiNotFound) as bad:
+        api.circleci_api_latest_jobs(_SLUG, branch='master')
+
+    assert bad.value.pipeline['id'] == 'pipe-686'
+
+
 def test_get_404_raises_not_found_which_stays_runtime_error(monkeypatch):
     """404 различим кодом и url (гонка workflow), но для старых `except RuntimeError` — тот же RuntimeError."""
     def fake_open(req, timeout=0):

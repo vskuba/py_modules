@@ -22,9 +22,12 @@
 ⚠ `on_hold` на доске показывается как `hold` и, в отличие от `circleci_watch`,
 считается финалом: ожидание ручного approvals — это итог, а не зависание
 (так же трактует его `circleci_release`).
-⚠ workflow у свежего пайплайна поднимаются на секунды позже него: на первых
-тиках `--wait` цель может выглядеть как `— нет пайплайнов`, это pending, а не
-отказ; 404 с других эндпоинтов — отказ сразу.
+⚠ workflow у свежего пайплайна поднимаются на секунды позже него, а в дни
+инцидентов CircleCI API отдаёт данные пайплайнов на десятки минут позже, чем
+создаёт их (status.circleci.com, «Issues with loading pipeline data»): 404
+«Pipeline run not found» на пайплайн не старше окна ожидания `--wait` трактует
+как pending и ждёт до самого `timeout`, показав один раз заметку про отставание
+API; 404 на старый пайплайн или с другого эндпоинта — отказ сразу.
 ⚠ workflow `setup` порождает `build-n-deploy` в том же пайплайне и появляется
 в списке workflow раньше порождённого: `setup=success` сам по себе ничего не
 значит — цель финальна, когда финальны **все** workflow пайплайна.
@@ -40,6 +43,7 @@ import argparse
 import json
 import sys
 import time
+from datetime import datetime, timezone
 
 from circleci_.circleci_api import CircleCiNotFound, circleci_api_latest_jobs
 from tool_.tool_cli import ToolArgumentParser
@@ -66,11 +70,12 @@ CIRCLECI_BOARD_FINAL = ('success', 'failed', 'errored', 'error', 'canceled', 'no
 # Финальные, но не success — по ним вердикт `failed`.
 CIRCLECI_BOARD_BAD = ('failed', 'errored', 'error', 'canceled', 'not_run')
 
-# У свежего пайплайна workflow поднимаются на секунды позже: `pipeline/<uuid>/
-# workflow` отвечает 404 «Pipeline run not found». В `--wait` это pending, его
-# переживают не больше этого числа тиков подряд — гонка длится секунды, дольше
-# значит уже не гонка, а отказ.
-CIRCLECI_BOARD_PENDING_TICKS = 5
+# 404 «Pipeline run not found» на пайплайн не старше окна ожидания — не отказ:
+# в дни инцидентов CircleCI (status.circleci.com, «Issues with loading pipeline
+# data») данные пайплайнов приходят на десятки минут позже самих пайплайнов.
+# `--wait` пережидает такое до `timeout` сам, отметившись этой заметкой один раз.
+CIRCLECI_BOARD_LAG_NOTE = ('CircleCI API lags (pipeline data not readable yet) '
+                           '- see status.circleci.com')
 
 
 def circleci_board_targets(args=(), repos: str = '', branches: str = '') -> list:
@@ -135,17 +140,32 @@ def circleci_board_table(rows: list) -> str:
     return '\n'.join(circleci_board_line(r, width) for r in rows)
 
 
-def circleci_board_snapshot(targets: list, races: dict | None = None) -> list:
+def _lags(err: CircleCiNotFound, window: int) -> bool:
+    """404 от workflow пайплайна, прожившего меньше окна ожидания: API не
+    успел сделать пайплайн читаемым (гонка или отставание в дни инцидентов)."""
+    made = (err.pipeline or {}).get('created_at') or ''
+    try:
+        made = datetime.fromisoformat(made.replace('Z', '+00:00'))
+        if made.tzinfo is None:
+            made = made.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    return (datetime.now(timezone.utc) - made).total_seconds() < window
+
+
+def circleci_board_snapshot(targets: list, lag: set | None = None,
+                            window: int = CIRCLECI_BOARD_TIMEOUT) -> list:
     """Один снимок всех целей, без ожидания: по строке на цель.
 
     Args:
         targets: цели из `circleci_board_targets`.
-        races: счётчик подряд идущих workflow-404 по цели `(slug, branch)`,
-            общий между снимками; если задан, гонка свежего пайплайна
-            (workflow ещё не поднялись — 404 на `pipeline/<uuid>/workflow`)
-            даёт цели `empty` на этот тик вместо отказа, а после
-            `CIRCLECI_BOARD_PENDING_TICKS` тиков подряд всё равно летит вверх.
-            Без счётчика — 404 летит сразу, тик пережидать нечем.
+        lag: множество целей, чьи workflow API ещё не отдаёт, общий между
+            снимками; если задан, 404 на workflow пайплайна не старше `window`
+            даёт цели `empty` на этот тик вместо отказа — в дни инцидентов
+            CircleCI делает пайплайны читаемыми на десятки минут позже, чем
+            создаёт. Без множества — любой 404 летит сразу, тик пережидать нечем.
+        window: окно ожидания, сек; пайплайн старше него — не свежий, его 404
+            не гонка.
 
     Returns:
         Список `{slug, branch, number, sha, workflows, state}`; в `workflows`
@@ -154,20 +174,13 @@ def circleci_board_snapshot(targets: list, races: dict | None = None) -> list:
     """
     rows = []
     for slug, branch in targets:
-        key = (slug, branch)
         try:
             got = circleci_api_latest_jobs(slug, branch)
         except CircleCiNotFound as err:
-            if races is None or '/workflow' not in err.url:
+            if lag is None or not _lags(err, window):
                 raise
-            ticks = races[key] = races.get(key, 0) + 1
-            if ticks > CIRCLECI_BOARD_PENDING_TICKS:
-                raise RuntimeError(f'{slug} {branch}: workflow пайплайна так и не поднялся '
-                                   f'за {ticks} тиков: {err}') from err
+            lag.add((slug, branch))
             got = {}
-        else:
-            if races is not None:
-                races.pop(key, None)
         row = {'slug': slug, 'branch': branch, 'number': None, 'sha': '',
                'workflows': {}, 'state': 'empty'}
         if got:
@@ -185,9 +198,10 @@ def circleci_board_wait(targets: list, timeout: int = CIRCLECI_BOARD_TIMEOUT,
 
     Финалом вердикта считаются `success`, `failed` и `hold`: hold ждёт человека,
     а не таймера; `running` и `empty` (пайплайн ещё не поднялся после push)
-    ждём до `timeout`. 404 на workflow свежего пайплайна — та же pending:
-    цель на тик становится `empty` и пробывается следующим тиком, не больше
-    `CIRCLECI_BOARD_PENDING_TICKS` тиков подряд.
+    ждём до `timeout`. 404 «Pipeline run not found» на workflow пайплайна не
+    старше `timeout` — тот же pending до `timeout` (в дни инцидентов CircleCI
+    делает пайплайны читаемыми на десятки минут позже; заметка про отставание
+    API показывается один раз). Прочие 404 — отказ сразу.
 
     Args:
         targets: цели из `circleci_board_targets`.
@@ -199,9 +213,13 @@ def circleci_board_wait(targets: list, timeout: int = CIRCLECI_BOARD_TIMEOUT,
     emit = emit or (lambda row: print(circleci_board_line(row)))
     started = time.monotonic()
     seen: dict = {}
-    races: dict = {}
+    lag: set = set()
+    noted: set = set()
     while True:
-        rows = circleci_board_snapshot(targets, races)
+        rows = circleci_board_snapshot(targets, lag, timeout)
+        for key in lag - noted:  # про отставание API — один раз, не каждым тиком
+            print(f'{key[0]} {key[1]}: {CIRCLECI_BOARD_LAG_NOTE}', file=sys.stderr)
+        noted |= lag
         for row in rows:
             key = (row['slug'], row['branch'])
             sig = (row['number'], row['sha'], tuple(row['workflows'].items()))

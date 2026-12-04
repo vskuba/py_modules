@@ -20,9 +20,12 @@ CircleCI API v2: пайплайны, workflow, джобы — без ручно�
   отвечает «Invalid pipeline ID» — и это выглядит как сломанный эндпоинт, а
   это номер вместо uuid.
 * **404 `Pipeline run not found` на `pipeline/<uuid>/workflow` — гонка, не провал**:
-  workflow поднимаются на секунды позже пайплайна, сразу после push свежий
-  пайплайн ещё без них. Ждущим это отдаётся исключением `CircleCiNotFound` — на
-  свежем пайплайне его пережидать тиком, а не падать (см. `circleci_board_wait`).
+  workflow поднимаются на секунды позже пайплайна, а в дни инцидентов на
+  CircleCI (status.circleci.com, «Issues with loading pipeline data») API
+  отдаёт данные пайплайнов на десятки минут позже, чем создаёт их.
+  `circleci_api_latest_jobs` вешает карточку пайплайна на исключение
+  (`CircleCiNotFound.pipeline`) — по её возрасту ждущие решают, пережидать
+  404 или поднять (см. `circleci_board_wait`).
 * **GraphQL (`circleci.com/graphql`) — тупик**: отвечает без авторизации,
   интроспекции нет, полей пайплайнов/джоб под токеном не найдено. Не трать время.
 * **Токен только на чтение: любой POST даёт `403 Permission denied`.** Проверено
@@ -82,8 +85,13 @@ class CircleCiError(RuntimeError):
 
 
 class CircleCiNotFound(CircleCiError):
-    """404. Для `pipeline/<uuid>/workflow` свежего пайплайна это гонка поднятия
-    (workflow рождаются на секунды позже пайплайна), а не провал цели."""
+    """404. Для `pipeline/<uuid>/workflow` — это гонка поднятия (workflow
+    поднимаются позже пайплайна, в дни инцидентов — на десятки минут), а не
+    провал цели. `circleci_api_latest_jobs` навешивает на исключение `pipeline`
+    — карточку пайплайна, чьих workflow не дождались; по её `created_at`
+    ждущие отличают свежий пайплайн от старого."""
+
+    pipeline: dict | None = None
 
 
 def circleci_api_token() -> str:
@@ -283,7 +291,12 @@ def circleci_api_latest_jobs(slug: str, branch: str) -> dict:
         return {}
     out = {'number': p['number'], 'state': p['state'],
            'revision': p.get('vcs', {}).get('revision', ''), 'workflows': {}}
-    for w in circleci_api_workflows(p['id']):
+    try:
+        wfs = circleci_api_workflows(p['id'])
+    except CircleCiNotFound as err:
+        err.pipeline = p  # ждущие отличают гонку свежего пайплайна по `created_at`
+        raise
+    for w in wfs:
         out['workflows'][w['name']] = {
             'status': w['status'],
             'jobs': {j['name']: {'status': j['status'],
