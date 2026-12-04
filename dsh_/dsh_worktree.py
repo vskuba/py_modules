@@ -3,8 +3,9 @@
 Субагент DeepSeek, правящий файлы прямо в рабочей копии оркестратора, затирал бы его
 незакоммиченные правки и мешал бы соседним субагентам. Поэтому пишущему субагенту —
 своя копия на своей ветке: он правит там, оркестратор смотрит diff (`dsh_worktree_diff`)
-и сам решает, что сливать. Копии лежат в `<repo>/.claude/worktrees/` — там же, где
-копии ролей конвейера, — и не попадают в `git status` основной копии.
+и сам решает, что сливать. Копии лежат в `<копия>/.claude/worktrees/` — там же, где копии
+ролей конвейера, — и не попадают в `git status`. `<копия>` — та копия репозитория, откуда
+карточка заведена: не обязательно главная, репозиторий сам может жить в `git worktree`.
 
 ```python
 from dsh_.dsh_worktree import dsh_worktree_new, dsh_worktree_diff, dsh_worktree_drop
@@ -24,6 +25,8 @@ import time
 # Где лежат копии внутри репозитория и как зовутся их ветки.
 DSH_WORKTREE_DIR = os.path.join('.claude', 'worktrees')
 DSH_WORKTREE_BRANCH_PREFIX = 'dsh/'
+# Как git записывает в reflog рождение ветки копии — отсюда `land` берёт ветку, откуда та выросла.
+DSH_WORKTREE_BORN_RE = re.compile(r'branch: Created from (.+?)\s*$')
 # Потолок одной команды git, с.
 DSH_WORKTREE_GIT_TIMEOUT = 120
 
@@ -40,14 +43,19 @@ def dsh_worktree_new(repo: str, name: str) -> dict:
         name: человеческое имя задачи — из него слаг ветки и каталога.
 
     Returns:
-        `{"path", "branch", "root"}` — каталог копии, её ветка, корень репозитория.
+        `{"path", "branch", "root", "origin_branch"}` — каталог копии, её ветка, копия
+        репозитория, из которой карточка вышла (её верхний каталог), и ветка той копии.
     """
-    root = _git(os.path.expanduser(repo), 'rev-parse', '--show-toplevel').strip()
+    root = os.path.realpath(_git(os.path.expanduser(repo), 'rev-parse', '--show-toplevel').strip())
     slug = _slug(name)
     branch = f'{DSH_WORKTREE_BRANCH_PREFIX}{slug}'
+    origin_branch = _branch_of(root)
     path = os.path.join(root, DSH_WORKTREE_DIR, f'dsh-{slug}')
-    _git(root, 'worktree', 'add', '-b', branch, path, 'HEAD')
-    return {'path': path, 'branch': branch, 'root': root}
+    # Стартовую точку называем веткой, а не `HEAD`: тогда в reflog копии остаётся
+    # «branch: Created from <ветка>» — по нему `land` узнаёт, откуда выросла копия, и не уезжает
+    # в главную копию репозитория (`--git-common-dir` ведёт именно туда).
+    _git(root, 'worktree', 'add', '-b', branch, path, origin_branch or 'HEAD')
+    return {'path': path, 'branch': branch, 'root': root, 'origin_branch': origin_branch}
 
 
 def dsh_worktree_diff(path: str, stat_only: bool = False) -> str:
@@ -82,12 +90,19 @@ def dsh_worktree_dirt(path: str) -> list:
 
 
 def dsh_worktree_land(path: str, message: str) -> dict:
-    """Принять работу субагента: закоммитить её в его ветке и слить в основную копию.
+    """Принять работу субагента: закоммитить её в его ветке и слить в копию, откуда он вышел.
 
     Незакоммиченное в копии коммитится одним коммитом `message`; ветка сливается в
-    текущую ветку основной копии `merge --no-ff --autostash` (в истории видно, что это работа
-    субагента; `--autostash` бережёт незакоммиченные правки владельца основной копии — без них
-    git отказывается вообще начинать слияние). Копия снимается, её ветка удаляется.
+    текущую ветку той копии репозитория, из которой карточка была заведена, —
+    `merge --no-ff --autostash` (в истории видно, что это работа субагента; `--autostash`
+    бережёт незакоммиченные правки владельца копии — без них git отказывается вообще
+    начинать слияние). Копия снимается, её ветка удаляется.
+
+    Цель слияния — НЕ «главная копия репозитория»: `--git-common-dir` ведёт именно туда,
+    а карточка могла выйти из второстепенной копии (`git worktree`) на своей ветке — туда
+    и льём; родную копию читает `_target_copy`, её ветку на заведении карточки — `_born_branch`.
+    Цель обязана остаться той, чем была: та же ветка и чужих правок под слиянием быть не
+    должно, иначе — отказ с причиной (`_guard_target`).
 
     Не слилось — `merge --abort`; он возвращает в дерево и отложенные правки владельца. Копия
     и ветка остаются: разбирать конфликт — человеку или оркестратору. Файлы, которые git не
@@ -95,16 +110,17 @@ def dsh_worktree_land(path: str, message: str) -> dict:
     то в stderr, поэтому показываем оба).
 
     Returns:
-        `{"branch", "merged"}` — ветка субагента и коммит слияния в основной копии.
+        `{"branch", "merged"}` — ветка субагента и коммит слияния в целевой копии.
 
     Raises:
-        DshWorktreeError: в копии нечего сливать или слияние не прошло (уже откачено).
+        DshWorktreeError: в копии нечего сливать, цель уехала (другая копия/ветка, её правки
+            под слияние) или слияние не прошло (уже откачено).
     """
     if not path or not os.path.isdir(path):
         raise DshWorktreeError(f'копии {path!r} нет — сливать нечего')
     branch = _git(path, 'rev-parse', '--abbrev-ref', 'HEAD').strip()
     # Сторож: `add -A` + commit ниже допустимы только в копии субагента. Пустой или чужой
-    # каталог (основная копия на master) — отказ до любого git, меняющего дерево.
+    # каталог (любая копия репозитория, и главная в том числе) — отказ до любого git, меняющего дерево.
     if not branch.startswith(DSH_WORKTREE_BRANCH_PREFIX):
         raise DshWorktreeError(f'{path} на ветке {branch}, а не {DSH_WORKTREE_BRANCH_PREFIX}… — '
                                'это не копия субагента')
@@ -116,36 +132,37 @@ def dsh_worktree_land(path: str, message: str) -> dict:
             _git(path, 'reset', '-q', '--', link)
         if _git(path, 'diff', '--cached', '--name-only').strip():
             _git(path, 'commit', '-q', '-m', message)
-    root = os.path.dirname(_git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip())
-    if not _git(root, 'log', '--oneline', f'HEAD..{branch}').strip():
+    target = _target_copy(path)
+    _guard_target(target, path, branch)
+    if not _git(target, 'log', '--oneline', f'HEAD..{branch}').strip():
         raise DshWorktreeError(f'в ветке {branch} нет новых коммитов — сливать нечего')
-    stashes, head = _stash_shas(root), _git(root, 'rev-parse', 'HEAD').strip()
-    # `--autostash`: основная копия почти всегда грязная чужими правками, и без него git
+    stashes, head = _stash_shas(target), _git(target, 'rev-parse', 'HEAD').strip()
+    # `--autostash`: целевая копия почти всегда грязная чужими правками, и без него git
     # отказывается начинать слияние («Your local changes … would be overwritten by merge»).
-    merged = subprocess.run(['git', '-C', root, '-c', 'core.quotePath=false',
+    merged = subprocess.run(['git', '-C', target, '-c', 'core.quotePath=false',
                              'merge', '--no-ff', '--no-edit', '--autostash', branch],
                             capture_output=True, text=True, timeout=DSH_WORKTREE_GIT_TIMEOUT)
     if merged.returncode != 0:
-        conflicts = _conflicts(root)   # имена файлов конфликта — пока их `merge --abort` не стёр
-        _git(root, 'merge', '--abort', check=False)   # вместе со слиянием git снимает и автостэш
-        _stashes_back(root, stashes)                   # на случай, если возвращать его не стал
+        conflicts = _conflicts(target)   # имена файлов конфликта — пока их `merge --abort` не стёр
+        _git(target, 'merge', '--abort', check=False)   # вместе со слиянием git снимает и автостэш
+        _stashes_back(target, stashes)                   # на случай, если возвращать его не стал
         what = f' (файлы: {_names(conflicts)})' if conflicts else ''
-        raise DshWorktreeError(f'слияние {branch} не прошло{what}, откачено: {_git_said(merged)}')
+        raise DshWorktreeError(f'слияние {branch} в {target} не прошло{what}, откачено: {_git_said(merged)}')
     # Слияние прошло, но правки владельца поверх него легли с конфликтом: не бросаем их
     # посреди рабочего дерева — откатываем слияние и возвращаем чужое дерево как было.
-    stuck = _conflicts(root)
+    stuck = _conflicts(target)
     if stuck:
-        _undo_merge(root, head)
-        left = _stashes_back(root, stashes)
-        raise DshWorktreeError(f'слияние {branch} откачено: незакоммиченные правки основной копии '
+        _undo_merge(target, head)
+        left = _stashes_back(target, stashes)
+        raise DshWorktreeError(f'слияние {branch} в {target} откачено: незакоммиченные правки копии '
                                f'в {_names(stuck)} не легли на слитые файлы'
                                + (f', лежат в stash ({left[0][:7]})' if left else '')
                                + f': {_git_said(merged)}')
     # `--force`: работа уже слита, а копию с подмодулем git без него не снимает
     # («working trees containing submodules cannot be moved or removed»).
     dsh_worktree_drop(path, force=True)
-    _git(root, 'branch', '-d', branch, check=False)
-    return {'branch': branch, 'merged': _git(root, 'rev-parse', '--short', 'HEAD').strip()}
+    _git(target, 'branch', '-d', branch, check=False)
+    return {'branch': branch, 'merged': _git(target, 'rev-parse', '--short', 'HEAD').strip()}
 
 
 def dsh_worktree_drop(path: str, force: bool = False) -> None:
@@ -186,6 +203,87 @@ def dsh_worktree_merged(path: str) -> bool:
 
 
 # ── детали реализации ──
+
+def _target_copy(path: str, strict: bool = True) -> str:
+    """Куда сливать работу: копию репозитория, из которой карточка вышла, а не главную.
+
+    `--git-common-dir` ведёт в главную копию репозитория — для репозитория с `git worktree`
+    это не та копия, в которой сидел субагент: там живёт другая ветка, и работа уезжала на
+    неё. Родная копия читается из пути копии (`<неё>/.claude/worktrees/dsh-…` — туда её
+    кладёт `dsh_worktree_new`), а с какой её ветки — из reflog (`_born_branch`).
+
+    `strict=False` — не отказываться, а откатиться на главную копию: `dsh_worktree_diff` и
+    уборка берут цель только как подсказку, падать им не на чём.
+    """
+    common = _common_dir(path)
+    main = os.path.dirname(common)
+    origin = _origin_from_path(path)
+    if not origin or not os.path.isdir(origin):
+        if strict and origin:
+            raise DshWorktreeError(f'копии {origin}, из которой заведена {path}, больше нет — слить '
+                                   'работу некуда, заведи копию заново')
+        return main
+    top = _git(origin, 'rev-parse', '--show-toplevel', check=False).strip()
+    if not top or _common_dir(top) != common:
+        if strict:
+            raise DshWorktreeError(f'{origin}, из которой заведена {path}, — уже не копия того же '
+                                   'репозитория: слить работу некуда, заведи копию заново')
+        return main
+    return os.path.realpath(top)
+
+
+def _guard_target(target: str, path: str, branch: str) -> None:
+    """Цель слияния обязана остаться той, чем была на заведении карточки.
+
+    Ветка — та же: за время работы копию могли перевести на другую ветку, и слить работу в
+    неё — значит положить правки субагента не туда (тем же путём уезжала и в чужую копию
+    репозитория). Незакоммиченные правки цели, на которые ложится слияние, — отказ: их не
+    вернуть, если слияние пойдёт не так; остальную грязь цели, как и раньше, бережёт
+    `--autostash`.
+    """
+    base = _born_branch(path)
+    now = _branch_of(target)
+    if not now:
+        raise DshWorktreeError(f'копия {target} сейчас без ветки (detached HEAD) — слить в неё '
+                               f'{branch} нельзя, верни её на ветку')
+    if base and now != base:
+        raise DshWorktreeError(f'копия {target} теперь на ветке {now}, а карточка заведена на {base} — '
+                               f'{branch} сюда не льём: перейди на {base} либо возьми копию заново')
+    clash = _collisions(target, branch)
+    if clash:
+        raise DshWorktreeError(f'в копии {target} незакоммиченные правки в {_names(clash)} — на них '
+                               f'ложится {branch}: сначала закоммить их или засоли, потом land')
+
+
+def _collisions(target: str, branch: str) -> list:
+    """Файлы цели, которые слияние принесёт, а в них уже чужая незакоммиченная правка.
+
+    Правку вне этих файлов слияние не трогает — её вернёт `--autostash`, и отказывать из-за
+    неё незачем: целевая копия почти всегда чем-то грязна. Свои же копии (`…/.claude/worktrees/`)
+    из счёта вон: это подсобный слой доски, а не чья-то работа.
+    """
+    landing = set(_git(target, 'diff', '--name-only', 'HEAD', branch).splitlines())
+    own = DSH_WORKTREE_DIR + '/'
+    return sorted(name for name in landing & set(_dirty_paths(target)) if not name.startswith(own))
+
+
+def _origin_from_path(path: str) -> str:
+    """Копия репозитория, породившая копию субагента, — по её пути (`<копия>/.claude/worktrees/dsh-…`)."""
+    real = os.path.realpath(path)
+    mark = os.sep + DSH_WORKTREE_DIR + os.sep
+    at = real.rfind(mark)
+    return real[:at] if at > 0 else ''
+
+
+def _common_dir(path: str) -> str:
+    """Общий `.git` репозитория: у всех его копий он один и тот же, потому и узнаём «тот же репозиторий»."""
+    return os.path.realpath(_git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip())
+
+
+def _branch_of(path: str) -> str:
+    """Текущая ветка копии; пусто — если HEAD отвязан (detached)."""
+    return _git(path, 'symbolic-ref', '--quiet', '--short', 'HEAD', check=False).strip()
+
 
 def _undo_merge(root: str, head: str) -> None:
     """Вернуть основную копию к коммиту `head`, если её HEAD — наш коммит слияния.
@@ -307,16 +405,37 @@ def _outward_links(path: str) -> list:
 
 def _born(path: str) -> str:
     """Коммит, с которого ветка копии родилась: самая старая запись её reflog."""
-    branch = _git(path, 'rev-parse', '--abbrev-ref', 'HEAD').strip()
-    entries = _git(path, 'reflog', 'show', '--format=%H', branch, check=False).split()
+    entries = _born_reflog(path, '%H')
     return entries[-1] if entries else ''
 
 
+def _born_branch(path: str) -> str:
+    """Ветка той копии репозитория, от которой ответвилась ветка субагента; пусто — если не читается.
+
+    Стартовую точку `dsh_worktree_new` называет веткой именно ради этой строки: «Created from
+    HEAD» или коммит вместо имени ветку не называют — по такому сторожить нечем.
+    """
+    entries = _born_reflog(path, '%gs')
+    made = DSH_WORKTREE_BORN_RE.match(entries[-1]) if entries else None
+    name = made.group(1) if made else ''
+    return name if name and _git(path, 'rev-parse', '--verify', '--quiet',
+                                 f'refs/heads/{name}', check=False).strip() else ''
+
+
+def _born_reflog(path: str, fmt: str) -> list:
+    """Записи reflog ветки копии от старых к новым: их две — рождение и коммиты субагента."""
+    branch = _git(path, 'rev-parse', '--abbrev-ref', 'HEAD').strip()
+    return _git(path, 'reflog', 'show', f'--format={fmt}', branch, check=False).splitlines()
+
+
 def _start_ref(path: str) -> str:
-    """Откуда копия ответвилась: ветка основной копии, на которой она была заведена."""
-    common = _git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()
-    head = _git(os.path.dirname(common), 'symbolic-ref', '--quiet', '--short', 'HEAD', check=False).strip()
-    return head or 'HEAD@{upstream}'
+    """Откуда копия ответвилась: ветка той копии репозитория, на которой её завели.
+
+    Главную копию репозитория спрашивать нельзя: в репозитории с `git worktree` её ветка
+    к работе субагента отношения не имеет — diff считался бы от чужого общего предка и
+    показывал чужие коммиты как работу карточки.
+    """
+    return _branch_of(_target_copy(path, strict=False)) or 'HEAD@{upstream}'
 
 
 def _slug(name: str) -> str:
