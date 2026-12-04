@@ -32,6 +32,7 @@ answers = dsh_board_fanout([{'cwd': '/p/a', 'title': 'a', 'text': '…'},
                             {'session': session, 'text': '…'}])
 ```
 """
+import atexit
 import contextlib
 import fcntl
 import json
@@ -1222,6 +1223,9 @@ def dsh_board_fanout(tasks: list, timeout: float = DSH_BOARD_WAIT_TIMEOUT, on_st
                                        deadline=time.time() + timeout, base=base)
             # `fmt` — как в `dsh_board_ask`: ждун заметит ответ без SUMMARY при требовании формата.
             dsh_wait_expect(session, fmt=dsh_board_brief_demanded(text))
+            # Карточка роздана, а нить ожидания стартует только после всех задач — ждущий
+            # процесс уже этот: за окно раздачи застава не должна объявлять «никто не ждёт».
+            dsh_board_wait_mark([session])
             plans.append({'index': index, 'task': task, 'session': session, 'tree': tree,
                           'goal': goal_id, 'mark': mark, 'text': text})
         except Exception as error:   # noqa: BLE001 — контракт: у каждой задачи строка результата
@@ -1267,10 +1271,50 @@ def dsh_board_worktree_test_ask(tree: dict) -> str:
                                               python=venv if os.path.exists(venv) else 'python3')
 
 
+# Заметки «эту карточку ждёт процесс N» — реестр `dsh-board.waiting.json` {карточка: pid}.
+# Его пишут все пути, которые ждут ответ (`_box_answer`, раздача `fanout`, `collect`);
+# читают `revive` (свой ждун продолжит круг сам) и застава `Stop`
+# (`dsh_wait_waiter_gaps`: карточка под живым ждущим процессом — не пробел). Заметки
+# этого процесса уходят вместе с ним (`atexit`), а брошенная — с проверкой pid.
+_DSH_WAITED_MINE: set = set()
+
+
 def dsh_board_waited() -> set:
-    """Карточки, ответ которых прямо сейчас ждёт живой процесс (`ask --wait`, `fanout`)."""
+    """Карточки, ответ которых прямо сейчас ждёт живой процесс (`ask --wait`, `fanout`, `collect`)."""
     rows = _json_read(_home_path(DSH_BOARD_WAITING)) or {}
     return {key for key, pid in rows.items() if _pid_alive(pid)}
+
+
+def dsh_board_wait_mark(sessions) -> None:
+    """Заявить этот процесс ждущим ответа этих карточек — на время ожидания.
+
+    `_box_answer` помечает себя сам, карточка за карточкой; это — для путей, где карточки
+    уже розданы, а нити ожидания ещё не вошли в цикл (`fanout` раздаёт все задачи, нити
+    стартуют после), и для `collect`, который ждёт по журналу раздачи. Сбой записи — молчим:
+    заметка подсказка, а не контракт.
+    """
+    keys = {_key(session) for session in sessions or [] if session}
+    if not keys:
+        return
+    global _DSH_WAITED_MINE
+    if not _DSH_WAITED_MINE:
+        atexit.register(dsh_board_wait_clear)      # процесс кончился врасплох — заметки с ним
+    _DSH_WAITED_MINE |= keys
+    with contextlib.suppress(OSError):
+        _waiting_edit(lambda rows: rows.update(dict.fromkeys(keys, os.getpid())))
+
+
+def dsh_board_wait_clear(sessions=None) -> None:
+    """Снять пометку «ждём» этого процесса: названные карточки, без названных — все свои."""
+    global _DSH_WAITED_MINE
+    keys = {_key(session) for session in sessions} if sessions else set(_DSH_WAITED_MINE)
+    keys &= _DSH_WAITED_MINE
+    _DSH_WAITED_MINE -= keys
+    if not keys:
+        return
+    with contextlib.suppress(OSError):
+        _waiting_edit(lambda rows: [rows.pop(key, None) for key in keys
+                                    if rows.get(key) == os.getpid()])
 
 
 def dsh_board_revived() -> dict:
@@ -1442,14 +1486,11 @@ def _box_answer(session: str, goal_id: str, mark: int, asked: str, deadline: flo
 @contextlib.contextmanager
 def _waiting(session: str):
     """Пометка «эту карточку ждёт процесс N» на время ожидания ответа."""
-    key = re.sub(r'-g\d+$', '', session)
-    with contextlib.suppress(OSError):
-        _waiting_edit(lambda rows: rows.__setitem__(key, os.getpid()))
+    dsh_board_wait_mark([session])
     try:
         yield
     finally:
-        with contextlib.suppress(OSError):
-            _waiting_edit(lambda rows: rows.pop(key) if rows.get(key) == os.getpid() else None)
+        dsh_board_wait_clear([session])
 
 
 def _waiting_edit(change) -> None:

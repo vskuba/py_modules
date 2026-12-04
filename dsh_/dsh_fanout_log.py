@@ -95,36 +95,48 @@ def dsh_fanout_log_collect(out_dir: str, timeout: float = 3600, *,
         `incomplete` с `reason`: ответ оборвался, а задача требовала формат (03.12).
     """
     from dsh_.dsh_board import (DSH_BOARD_BRIEF_ASK, dsh_board_answer_incomplete,  # ленивый: dsh_board зовёт этот модуль
-                                dsh_board_inbox_take, dsh_board_turns, dsh_board_working)
+                                dsh_board_inbox_take, dsh_board_turns, dsh_board_wait_clear,
+                                dsh_board_wait_mark, dsh_board_working)
     from dsh_.dsh_session import dsh_session_answer_last, dsh_session_find
     deadline = time.time() + timeout
-    while True:
-        rows = dsh_fanout_log_read(out_dir)
-        pending = {row.get('session') for row in rows if row.get('state') == 'running' and row.get('session')}
-        try:
-            busy = {row['session'] for row in dsh_board_working(base=base)}
-        except DshApiError:
-            busy = pending
-        for index, row in enumerate(rows):
-            session = row.get('session')
-            if row.get('state') == 'running' and session and session not in busy:
-                try:
-                    answer, error = dsh_session_answer_last(session, base=base) or '', ''
-                except DshApiError as failure:
-                    answer, error = '', f'{type(failure).__name__}: {failure}'
-                why = dsh_board_answer_incomplete(answer,
-                                                  DSH_BOARD_BRIEF_ASK if row.get('fmt', 1) else '') if not error else ''
-                dsh_fanout_log_done(out_dir, index, {**row, 'answer': answer, 'error': error,
-                                                     **({'incomplete': True, 'reason': why} if why else {})})
-                if answer:
-                    # Ответ забран в файл — во «входящих» его больше нет, как после `ask`.
-                    with contextlib.suppress(DshApiError, OSError):
-                        dsh_board_inbox_take(session, dsh_board_turns(dsh_session_find(session, base=base)))
-                        dsh_wait_done(session)
-        if not (pending & busy) or time.time() >= deadline:
-            _flag_done_answers(out_dir)
-            return dsh_fanout_log_read(out_dir)
-        time.sleep(DSH_FANOUT_LOG_POLL)
+    covered: set = set()
+    try:
+        while True:
+            rows = dsh_fanout_log_read(out_dir)
+            pending = {row.get('session') for row in rows if row.get('state') == 'running' and row.get('session')}
+            # Ждущий `collect` — сам живой ждун этих карточек (03-04.12): без заметки под
+            # своим pid застава `Stop` гнала бы дособравшего оркестратора «никто не ждёт».
+            dsh_board_wait_mark(pending - covered)
+            for key in covered - pending:
+                dsh_board_wait_clear([key])       # карточка дописана — заметка больше не нужна
+            covered = set(pending)
+            try:
+                busy = {row['session'] for row in dsh_board_working(base=base)}
+            except DshApiError:
+                busy = pending
+            for index, row in enumerate(rows):
+                session = row.get('session')
+                if row.get('state') == 'running' and session and session not in busy:
+                    try:
+                        answer, error = dsh_session_answer_last(session, base=base) or '', ''
+                    except DshApiError as failure:
+                        answer, error = '', f'{type(failure).__name__}: {failure}'
+                    why = dsh_board_answer_incomplete(answer,
+                                                      DSH_BOARD_BRIEF_ASK if row.get('fmt', 1) else '') if not error else ''
+                    dsh_fanout_log_done(out_dir, index, {**row, 'answer': answer, 'error': error,
+                                                         **({'incomplete': True, 'reason': why} if why else {})})
+                    if answer:
+                        # Ответ забран в файл — во «входящих» его больше нет, как после `ask`.
+                        with contextlib.suppress(DshApiError, OSError):
+                            dsh_board_inbox_take(session, dsh_board_turns(dsh_session_find(session, base=base)))
+                            dsh_wait_done(session)
+            if not (pending & busy) or time.time() >= deadline:
+                _flag_done_answers(out_dir)
+                return dsh_fanout_log_read(out_dir)
+            time.sleep(DSH_FANOUT_LOG_POLL)
+    finally:
+        # Уходим (ответ, срок, сбой) — заметки записанных карточек не переживают процесс.
+        dsh_board_wait_clear(covered)
 
 
 def _flag_done_answers(out_dir: str) -> None:
