@@ -9,7 +9,8 @@
 
 * `net_who_dns` — A/AAAA/NS/MX/TXT домена через DoH;
 * `net_who_aa` — что отдают сами авторитетные NS, рядом с рекурсивным ответом;
-* `net_who_ip` — ASN, владелец и страна по IP (rdap bootstrap → реестр);
+* `net_who_ip` — ASN и держатель маршрута (RIPEstat), организация, сеть, диапазон
+  и abuse-адрес по IP (rdap bootstrap → реестр);
 * `net_who_reg` — дата регистрации/истечения и регистратор (RDAP, с запасным
   whois-43);
 * `net_who_sweep` — пачке доменов одна таблица слоёв: адреса, NS, MX, SPF,
@@ -137,28 +138,71 @@ async def net_who_ip(ip: str) -> dict:
         ip: IPv4/IPv6.
 
     Returns:
-        {'ok': bool, 'ip':…, 'asn':…|'', 'org':…|'', 'country':…|'',
+        {'ok': bool, 'ip':…, 'asn':…|'', 'as_name':…|'', 'org':…|'',
+         'net':…|'', 'range':…|'', 'abuse':…|'', 'country':…|'',
          'error': причина словами (пусто при удаче)}
+
+    ⚠ В RDAP-ответе по IP номера AS нет: `handle` там — диапазон адресов
+    («185.104.45.0 - 185.104.45.255»), и выковыривать из него цифры значит
+    получить ASN «185». Номер и держателя маршрута отдаёт RIPEstat
+    (`prefix-overview` — по всему миру, не только RIPE). А `fn` первой сущности —
+    часто не организация, а учётка-мейнтейнер (`HOSTINGUKRAINE-MNT`): организацию
+    ищем по `kind: org`, затем по роли `registrant`, иначе берём имя сети.
     """
+    out = {'ok': False, 'ip': ip, 'asn': '', 'as_name': '', 'org': '', 'net': '',
+           'range': '', 'abuse': '', 'country': '', 'error': ''}
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=10) as c:
-            r = await c.get(f'{RDAP}/ip/{ip}')
-            js = r.json()
-        org = ''
-        for ent in js.get('entities', []):
-            for v in ent.get('vcardArray', ['', []])[1]:
-                if v[0] == 'fn':
-                    org = v[3]
-                    break
-            if org:
-                break
-        asn = next((x for x in js.get('handle', '').split('.') if x.isdigit()), '')
-        country = (js.get('country') or '').upper()
-        return {'ok': True, 'ip': ip, 'asn': asn, 'org': org,
-                'country': country, 'error': ''}
+        async with httpx.AsyncClient(follow_redirects=True, timeout=15) as c:
+            js = await _net_who_json(c, f'{RDAP}/ip/{ip}')
+            try:
+                st = await _net_who_json(
+                    c, f'https://stat.ripe.net/data/prefix-overview/data.json?resource={ip}')
+                asns = (st.get('data') or {}).get('asns') or []
+                if asns:
+                    out['asn'] = str(asns[0].get('asn', ''))
+                    out['as_name'] = asns[0].get('holder', '')
+            except Exception:  # без ASN владелец сети всё равно полезен
+                pass
+        ents = _net_who_entities(js.get('entities', []))
+        orgs = [fn for roles, kind, fn, _ in ents if kind == 'org']
+        regs = [fn for roles, kind, fn, _ in ents if 'registrant' in roles and not fn.endswith('-MNT')]
+        out['org'] = (orgs or regs or [js.get('name', '')])[0]
+        out['abuse'] = next((m for roles, _, _, m in ents if 'abuse' in roles and m), '')
+        out['net'] = js.get('name', '')
+        if js.get('startAddress'):
+            out['range'] = f"{js['startAddress']} - {js.get('endAddress', '')}"
+        out['country'] = (js.get('country') or '').upper()
+        out['ok'] = True
     except Exception as e:
-        return {'ok': False, 'ip': ip, 'asn': '', 'org': '', 'country': '',
-                'error': f'{type(e).__name__}'}
+        out['error'] = str(e) or type(e).__name__
+    return out
+
+
+async def _net_who_json(c: httpx.AsyncClient, url: str, tries: int = 3) -> dict:
+    # rdap.org под частыми запросами иной раз отдаёт не JSON (429/HTML) — голое
+    # «JSONDecodeError» без кода ответа ничего не объясняет: повтор, потом причина словами.
+    for i in range(tries):
+        r = await c.get(url, headers={'Accept': 'application/rdap+json, application/json'})
+        if r.status_code == 200:
+            try:
+                return r.json()
+            except ValueError:
+                pass
+        if i < tries - 1:
+            await asyncio.sleep(1.5 * (i + 1))
+    raise RuntimeError(f'{url}: HTTP {r.status_code}, не JSON: {r.text[:80]!r}')
+
+
+def _net_who_entities(ents: list) -> list:
+    # Сущности вложены (abuse-контакт живёт внутри организации): плоский список
+    # (роли, kind, fn, email) с обходом в глубину.
+    out = []
+    for e in ents or []:
+        card = {v[0]: v[3] for v in (e.get('vcardArray') or ['', []])[1] if len(v) > 3}
+        out.append((e.get('roles') or [], card.get('kind', ''), card.get('fn', ''),
+                    card.get('email', '')))
+        out += _net_who_entities(e.get('entities'))
+    return out
 
 
 # Кто и когда зарегистрировал домен: RDAP — цивилизованный путь (JSON, без
