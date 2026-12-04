@@ -5,6 +5,9 @@
 фильтр по ветке доверять нельзя — сравниваем на месте. Сюда же цепочка
 `circleci_api_latest_jobs`, которая ищет этим же поиском.
 """
+import io
+import urllib.error
+
 import pytest
 
 import circleci_.circleci_api as api
@@ -104,6 +107,53 @@ def test_latest_jobs_empty_branch_returns_empty(monkeypatch):
     monkeypatch.setattr(api, 'circleci_api_get', _Get(**{_PIPE_URL: []}))
 
     assert api.circleci_api_latest_jobs(_SLUG, branch='nov') == {}
+
+
+def test_latest_jobs_marks_workflow_404_with_pipeline_card(monkeypatch):
+    """404 на workflow приходит с карточкой пайплайна на исключении — по ней
+    ждущие отличают свежий пайплайн (пережидать) от старого (поднимать)."""
+    def fake_get(path, params=None, **over):
+        if path.endswith('/workflow'):
+            raise api.CircleCiNotFound(404, f'https://circleci.com/api/v2/{path}',
+                                       '{"message":"Pipeline run not found"}')
+        return {'items': [_MASTER_PIPE]}
+
+    monkeypatch.setattr(api, 'circleci_api_get', fake_get)
+
+    with pytest.raises(api.CircleCiNotFound) as bad:
+        api.circleci_api_latest_jobs(_SLUG, branch='master')
+
+    assert bad.value.pipeline['id'] == 'pipe-686'
+
+
+def test_get_404_raises_not_found_which_stays_runtime_error(monkeypatch):
+    """404 различим кодом и url (гонка workflow), но для старых `except RuntimeError` — тот же RuntimeError."""
+    def fake_open(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 404, 'Not Found', {},
+                                     io.BytesIO(b'{"message":"Pipeline run not found"}'))
+
+    monkeypatch.setattr(api.urllib.request, 'urlopen', fake_open)
+    monkeypatch.setattr(api, 'circleci_api_token', lambda: 'tok')
+
+    with pytest.raises(api.CircleCiNotFound) as bad:
+        api.circleci_api_get('pipeline/p-1/workflow')
+
+    assert isinstance(bad.value, RuntimeError)
+    assert bad.value.code == 404 and bad.value.url.endswith('/pipeline/p-1/workflow')
+    assert 'Pipeline run not found' in str(bad.value)
+
+
+def test_get_500_raises_plain_circleci_error(monkeypatch):
+    def fake_open(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 500, 'Server Error', {},
+                                     io.BytesIO(b'boom'))
+
+    monkeypatch.setattr(api.urllib.request, 'urlopen', fake_open)
+    monkeypatch.setattr(api, 'circleci_api_token', lambda: 'tok')
+
+    with pytest.raises(api.CircleCiError) as bad:
+        api.circleci_api_get('pipelines')
+    assert not isinstance(bad.value, api.CircleCiNotFound)
 
 
 def test_cli_underscore_variant_of_command_is_accepted(monkeypatch, capsys):
