@@ -1,16 +1,16 @@
-"""`dsh_worktree`: land сливает работу и возвращает чужие правки, drop снимает копию.
+"""`dsh_worktree`: land сливает работу туда, откуда карточка, drop снимает копию.
 
 git здесь настоящий, в `tmp_path`: слияние и съём копии на подставном subprocess не
 проверяются — разойдутся именно те места, где git говорит одно, а код ждёт другого
-(конфликт, автостэш, подмодуль).
+(конфликт, автостэш, подмодуль, репозиторий, сам живущий в `git worktree`).
 """
 import os
 import subprocess
 
 import pytest
 
-from dsh_.dsh_worktree import DshWorktreeError, dsh_worktree_dirt, dsh_worktree_drop, \
-    dsh_worktree_land, dsh_worktree_new
+from dsh_.dsh_worktree import DshWorktreeError, dsh_worktree_diff, dsh_worktree_dirt, dsh_worktree_drop, \
+    dsh_worktree_land, dsh_worktree_merged, dsh_worktree_new
 
 
 def _git(cwd, *args):
@@ -63,6 +63,25 @@ def _submoduled(tmp_path, name: str) -> str:
     copy = _copy(repo, name)
     _git(copy, '-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '-q')
     return copy
+
+
+def _secondary(tmp_path, branch: str = 'task/TIER-1') -> tuple:
+    """Главная копия репозитория на `mainline` и вторая копия (`git worktree`) на своей ветке.
+
+    Так живёт боевой репозиторий: карточку заводят из второстепенной копии (задача на свою
+    ветку), а `--git-common-dir` указывает на главную — по ней `land` и уезжал не туда.
+    """
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git(repo, 'init', '-q', '-b', 'mainline')
+    _git(repo, 'commit', '-q', '--allow-empty', '-m', 'init')
+    (repo / 'f.txt').write_text('A\n')
+    (repo / 'keep.txt').write_text('base\n')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-q', '-m', 'base')
+    other = tmp_path / 'secondary'
+    _git(repo, 'worktree', 'add', '-q', '-b', branch, str(other))
+    return repo, other
 
 
 def test_land_skips_outward_links_and_merges(tmp_path):
@@ -128,7 +147,6 @@ def test_land_conflict_names_files_and_restores_main_copy(tmp_path, git_identity
     repo = _repo(tmp_path)
     copy = _copy(repo, 'конфликт')
     open(os.path.join(copy, 'f.txt'), 'w').write('B\n')               # работу коммитит сам land
-    _git(repo, 'checkout', '-q', '-b', 'mainline')
     (repo / 'f.txt').write_text('MAIN\n')
     _git(repo, 'add', '-A')
     _git(repo, 'commit', '-q', '-m', 'правку в основную')
@@ -176,6 +194,89 @@ def test_land_keeps_owner_changes_when_autostash_conflicts(tmp_path, git_identit
     assert (repo / 'keep.txt').read_text() == 'правка владельца\n'      # правка вернулась в дерево
     assert not _git(repo, 'stash', 'list').strip()                      # и не осталась в засолке
     assert os.path.isdir(copy)
+
+
+def test_land_merges_into_the_secondary_copy_it_came_from(tmp_path, git_identity):
+    """Карточка вышла из второстепенной копии — слить работу в неё, главную не трогать."""
+    repo, other = _secondary(tmp_path)
+    tree = dsh_worktree_new(str(other), 'правка')
+    copy = tree['path']
+    assert tree['root'] == str(other) and tree['origin_branch'] == 'task/TIER-1'   # родная копия и ветка
+    assert copy.startswith(str(other))                                              # копия — внутри неё
+    main_head = _git(repo, 'rev-parse', 'HEAD').strip()
+    open(os.path.join(copy, 'f.txt'), 'w').write('B\n')
+
+    result = dsh_worktree_land(copy, 'работа субагента')
+
+    assert 'B' in (other / 'f.txt').read_text()                             # работа ушла к своим
+    assert len(_git(other, 'rev-list', '--parents', '-n', '1', 'HEAD').split()) == 2 + 1  # коммит слияния
+    assert _git(other, 'rev-parse', '--abbrev-ref', 'HEAD').strip() == 'task/TIER-1'      # та же ветка
+    assert result['merged'] == _git(other, 'rev-parse', '--short', 'HEAD').strip()
+    assert (repo / 'f.txt').read_text() == 'A\n'                            # главная — нетронута
+    assert _git(repo, 'rev-parse', 'HEAD').strip() == main_head
+    assert not os.path.isdir(copy) and not _git(repo, 'branch', '--list', 'dsh/*').strip()
+
+
+def test_land_refuses_when_target_moved_to_another_branch(tmp_path, git_identity):
+    """Целевая копия за время работы уехала на другую ветку: отказ, а не слияние не туда."""
+    repo, other = _secondary(tmp_path)
+    copy = dsh_worktree_new(str(other), 'правка')['path']
+    open(os.path.join(copy, 'f.txt'), 'w').write('B\n')
+    _git(other, 'checkout', '-q', '-b', 'task/DRIFT')
+
+    with pytest.raises(DshWorktreeError) as bad:
+        dsh_worktree_land(copy, 'работа субагента')
+
+    assert 'task/TIER-1' in str(bad.value) and 'task/DRIFT' in str(bad.value)   # названы обе
+    assert 'B' not in (other / 'f.txt').read_text() and 'B' not in (repo / 'f.txt').read_text()
+    assert os.path.isdir(copy) and _git(repo, 'branch', '--list', 'dsh/*').strip()   # всё ждёт разбора
+
+
+def test_land_refuses_dirty_target_on_landing_files(tmp_path, git_identity):
+    """Чужая незакоммиченная правка — ровно на тот файл, что принёс бы land: отказ до слияния."""
+    repo, other = _secondary(tmp_path)
+    copy = dsh_worktree_new(str(other), 'правка')['path']
+    open(os.path.join(copy, 'f.txt'), 'w').write('B\n')
+    (other / 'f.txt').write_text('правка владельца\n')                    # тот же путь в дереве цели
+    head = _git(other, 'rev-parse', 'HEAD').strip()
+
+    with pytest.raises(DshWorktreeError) as bad:
+        dsh_worktree_land(copy, 'работа субагента')
+
+    assert 'f.txt' in str(bad.value)
+    assert _git(other, 'rev-parse', 'HEAD').strip() == head                # ни одного коммита в цель
+    assert (other / 'f.txt').read_text() == 'правка владельца\n'           # чужое цело
+    assert os.path.isdir(copy)
+
+
+def test_land_secondary_keeps_owner_other_files(tmp_path, git_identity):
+    """Грязь второстепенной копии вне файлов работы — не помеха: `--autostash` её возвращает."""
+    repo, other = _secondary(tmp_path)
+    copy = dsh_worktree_new(str(other), 'правка')['path']
+    open(os.path.join(copy, 'f.txt'), 'w').write('B\n')
+    (other / 'keep.txt').write_text('правка владельца\n')
+
+    dsh_worktree_land(copy, 'работа субагента')
+
+    assert (other / 'keep.txt').read_text() == 'правка владельца\n'
+    assert 'B' in (other / 'f.txt').read_text()
+    assert not _git(other, 'stash', 'list').strip()                       # хвостов не осталось
+    assert (repo / 'f.txt').read_text() == 'A\n'
+
+
+def test_diff_of_secondary_copy_ignores_other_worktrees(tmp_path, git_identity):
+    """База diff — ветка родной копии, а не главной: чужие коммиты не считаются работой карточки."""
+    repo, other = _secondary(tmp_path)
+    (other / 'own.txt').write_text('работа самой копии\n')
+    _git(other, 'add', '-A')
+    _git(other, 'commit', '-q', '-m', 'коммит второстепенной копии')
+    (repo / 'late.txt').write_text('позже в главной\n')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-q', '-m', 'коммит главной копии')
+    copy = dsh_worktree_new(str(other), 'правка')['path']
+
+    assert dsh_worktree_diff(copy) == 'изменений нет'                     # своей работы ещё нет
+    assert dsh_worktree_merged(copy) is False                             # и слить нечего
 
 
 def test_drop_removes_clean_copy_with_submodule(tmp_path, git_identity):
