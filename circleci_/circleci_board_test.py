@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+import circleci_.circleci_api as api
 import circleci_.circleci_board as board
 from circleci_.circleci_board import (circleci_board_exit, circleci_board_line,
                                       circleci_board_snapshot, circleci_board_state,
@@ -20,6 +21,21 @@ def _got(number: int = 687, sha: str = 'a1b2c3d4e5f6', **workflows) -> dict:
     """Пайплайн таким, каким его отдаёт `circleci_api_latest_jobs` (подмена API)."""
     return {'number': number, 'state': 'running', 'revision': sha,
             'workflows': {n: {'status': s, 'jobs': {}} for n, s in workflows.items()}}
+
+
+def _wf404(url: str = 'https://circleci.com/api/v2/pipeline/p-1/workflow') -> Exception:
+    """404 «Pipeline run not found», каким он приходит с workflow свежего пайплайна."""
+    return api.CircleCiNotFound(404, url, '{"message":"Pipeline run not found"}')
+
+
+def _raises(seq: list):
+    """Подмена `circleci_api_latest_jobs` по очереди ответов; исключение — бросаем."""
+    def fake(slug, branch):
+        item = seq.pop(0) if len(seq) > 1 else seq[0]
+        if isinstance(item, BaseException):
+            raise item
+        return item
+    return fake
 
 
 def _row(**over) -> dict:
@@ -113,6 +129,19 @@ def test_targets_reject_without_branch():
         circleci_board_targets([], repos='app')
 
 
+def test_targets_reject_slug_without_vcs_prefix(capsys):
+    """Короткое имя вместо slug — явная ошибка с форматом и кодом 2, не 404 из API."""
+    with pytest.raises(SystemExit) as stop:
+        circleci_board_targets(['cashier-service-x:dev'])
+    assert stop.value.code == 2
+    err = capsys.readouterr().err
+    assert 'cashier-service-x' in err and 'gh/<org>/<repo>' in err
+    # vcs-префикс любого вида принимается, org не проверяется
+    assert circleci_board_targets(['bb/org/app:dev']) == [('bb/org/app', 'dev')]
+    assert circleci_board_targets(['gh-enterprise/gh.example/org/app:dev']) == \
+        [('gh-enterprise/gh.example/org/app', 'dev')]
+
+
 # ── ожидание ──
 
 def test_wait_prints_each_change_and_returns_final(monkeypatch):
@@ -151,6 +180,58 @@ def test_wait_timeout_reports_not_final(monkeypatch):
     assert timed_out and circleci_board_exit(rows) == 3
 
 
+# ── ожидание: гонка workflow свежего пайплайна ──
+
+def test_wait_treats_workflow_404_of_fresh_pipeline_as_pending(monkeypatch):
+    """404 «Pipeline run not found» на первых тиках — pending, следующий тик пробывается снова."""
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs',
+                        _raises([_wf404(), _wf404(),
+                                 _got(setup='success', **{'build-n-deploy': 'success'})]))
+    monkeypatch.setattr(time, 'sleep', lambda s: None)
+    emitted = []
+    rows, timed_out = circleci_board_wait([('gh/BlackrockM/app', 'dev')],
+                                          timeout=100, interval=0, emit=emitted.append)
+    assert not timed_out
+    assert rows[0]['state'] == 'success' and circleci_board_exit(rows) == 0
+    # pending-тик не печатается дважды, финал — отдельной строкой
+    assert len(emitted) == 2
+    assert emitted[0]['state'] == 'empty'
+
+
+def test_wait_gives_up_after_bounded_pending_ticks(monkeypatch):
+    """Вечный 404 — не бесконечный pending: после лимита тиков отказа ждёт явная ошибка."""
+    calls = []
+
+    def fake(slug, branch):
+        calls.append(1)
+        raise _wf404()
+
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', fake)
+    monkeypatch.setattr(time, 'sleep', lambda s: None)
+    with pytest.raises(RuntimeError) as bad:
+        circleci_board_wait([('gh/BlackrockM/app', 'dev')],
+                            timeout=10_000, interval=0, emit=lambda row: None)
+    assert len(calls) == board.CIRCLECI_BOARD_PENDING_TICKS + 1
+    assert 'workflow' in str(bad.value) and 'не поднялся' in str(bad.value)
+
+
+def test_wait_other_404_raises_at_once(monkeypatch):
+    """404 не с workflow-эндпоинта — не гонка свежего пайплайна: летит сразу."""
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises(
+        [_wf404('https://circleci.com/api/v2/project/app/pipeline')]))
+    monkeypatch.setattr(time, 'sleep', lambda s: None)
+    with pytest.raises(api.CircleCiNotFound):
+        circleci_board_wait([('gh/BlackrockM/app', 'dev')],
+                            timeout=100, interval=0, emit=lambda row: None)
+
+
+def test_snapshot_without_wait_raises_workflow_404(monkeypatch):
+    """Одиночный снимок пережидать нечем — 404 остаётся ошибкой."""
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises([_wf404()]))
+    with pytest.raises(api.CircleCiNotFound):
+        circleci_board_snapshot([('gh/BlackrockM/app', 'dev')])
+
+
 # ── CLI ──
 
 def test_cli_json_row_and_exit_code(monkeypatch, capsys):
@@ -166,3 +247,15 @@ def test_cli_json_row_and_exit_code(monkeypatch, capsys):
 def test_cli_needs_targets(monkeypatch):
     with pytest.raises(SystemExit):
         board._cli([])
+
+
+def test_cli_slug_without_prefix_rc2_without_touching_api(monkeypatch, capsys):
+    """Тот же случай с коротким slug доходит до кода 2 без трейсбэка и без запроса к API."""
+    def boom(slug, branch):
+        raise AssertionError('API трогать не следовало')
+
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', boom)
+    with pytest.raises(SystemExit) as stop:
+        board._cli(['cashier-service-x:dev', '--wait'])
+    assert stop.value.code == 2
+    assert 'gh/<org>/<repo>' in capsys.readouterr().err

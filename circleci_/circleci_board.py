@@ -22,6 +22,9 @@
 ⚠ `on_hold` на доске показывается как `hold` и, в отличие от `circleci_watch`,
 считается финалом: ожидание ручного approvals — это итог, а не зависание
 (так же трактует его `circleci_release`).
+⚠ workflow у свежего пайплайна поднимаются на секунды позже него: на первых
+тиках `--wait` цель может выглядеть как `— нет пайплайнов`, это pending, а не
+отказ; 404 с других эндпоинтов — отказ сразу.
 ⚠ workflow `setup` порождает `build-n-deploy` в том же пайплайне и появляется
 в списке workflow раньше порождённого: `setup=success` сам по себе ничего не
 значит — цель финальна, когда финальны **все** workflow пайплайна.
@@ -38,11 +41,15 @@ import json
 import sys
 import time
 
-from circleci_.circleci_api import circleci_api_latest_jobs
+from circleci_.circleci_api import CircleCiNotFound, circleci_api_latest_jobs
 from tool_.tool_cli import ToolArgumentParser
 
 # Префикс slug'ов для `--repos`: репы называют коротким именем.
 CIRCLECI_BOARD_PREFIX = 'gh/BlackrockM/'
+
+# С vcs-типа начинается slug CircleCI: `gh/<org>/<repo>` в облаке, `-enterprise`
+# на серверах. Короткое имя репа без префикса — только через `--repos`.
+CIRCLECI_BOARD_VCS = ('gh/', 'bb/', 'gh-enterprise/', 'bb-enterprise/')
 
 # Реже — узнаёшь об отказе с опозданием в лишний шаг; чаще — стучишь впустую
 # (те же соображения, что у CIRCLECI_WATCH_EVERY).
@@ -59,6 +66,12 @@ CIRCLECI_BOARD_FINAL = ('success', 'failed', 'errored', 'error', 'canceled', 'no
 # Финальные, но не success — по ним вердикт `failed`.
 CIRCLECI_BOARD_BAD = ('failed', 'errored', 'error', 'canceled', 'not_run')
 
+# У свежего пайплайна workflow поднимаются на секунды позже: `pipeline/<uuid>/
+# workflow` отвечает 404 «Pipeline run not found». В `--wait` это pending, его
+# переживают не больше этого числа тиков подряд — гонка длится секунды, дольше
+# значит уже не гонка, а отказ.
+CIRCLECI_BOARD_PENDING_TICKS = 5
+
 
 def circleci_board_targets(args=(), repos: str = '', branches: str = '') -> list:
     """Цели `(slug, branch)`: из аргументов `slug:branch` и из произведения реп×веток.
@@ -69,13 +82,19 @@ def circleci_board_targets(args=(), repos: str = '', branches: str = '') -> list
         branches: ветки через запятую; каждая × каждый реп.
 
     Raises:
-        SystemExit: цель без `:branch` или `--repos` без `--branches`.
+        SystemExit: цель без `:branch`, slug без vcs-префикса (код 2) или
+            `--repos` без `--branches`.
     """
     out = []
     for text in args:
         slug, sep, branch = text.rpartition(':')
         if not sep or not slug or not branch:
             raise SystemExit(f'цель `{text}`: нужно `slug:branch`, напр. gh/org/repo:dev')
+        if not slug.startswith(CIRCLECI_BOARD_VCS):
+            print(f'slug `{slug}`: CircleCI ждёт vcs-префикс, формат `gh/<org>/<repo>` '
+                  f'(org — из git-remote репы; короткое имя репа без префикса — '
+                  f'через --repos с --branches)', file=sys.stderr)
+            raise SystemExit(2)
         out.append((slug, branch))
     if repos:
         repys = [x.strip() for x in repos.split(',') if x.strip()]
@@ -116,8 +135,17 @@ def circleci_board_table(rows: list) -> str:
     return '\n'.join(circleci_board_line(r, width) for r in rows)
 
 
-def circleci_board_snapshot(targets: list) -> list:
+def circleci_board_snapshot(targets: list, races: dict | None = None) -> list:
     """Один снимок всех целей, без ожидания: по строке на цель.
+
+    Args:
+        targets: цели из `circleci_board_targets`.
+        races: счётчик подряд идущих workflow-404 по цели `(slug, branch)`,
+            общий между снимками; если задан, гонка свежего пайплайна
+            (workflow ещё не поднялись — 404 на `pipeline/<uuid>/workflow`)
+            даёт цели `empty` на этот тик вместо отказа, а после
+            `CIRCLECI_BOARD_PENDING_TICKS` тиков подряд всё равно летит вверх.
+            Без счётчика — 404 летит сразу, тик пережидать нечем.
 
     Returns:
         Список `{slug, branch, number, sha, workflows, state}`; в `workflows`
@@ -126,7 +154,20 @@ def circleci_board_snapshot(targets: list) -> list:
     """
     rows = []
     for slug, branch in targets:
-        got = circleci_api_latest_jobs(slug, branch)
+        key = (slug, branch)
+        try:
+            got = circleci_api_latest_jobs(slug, branch)
+        except CircleCiNotFound as err:
+            if races is None or '/workflow' not in err.url:
+                raise
+            ticks = races[key] = races.get(key, 0) + 1
+            if ticks > CIRCLECI_BOARD_PENDING_TICKS:
+                raise RuntimeError(f'{slug} {branch}: workflow пайплайна так и не поднялся '
+                                   f'за {ticks} тиков: {err}') from err
+            got = {}
+        else:
+            if races is not None:
+                races.pop(key, None)
         row = {'slug': slug, 'branch': branch, 'number': None, 'sha': '',
                'workflows': {}, 'state': 'empty'}
         if got:
@@ -144,7 +185,9 @@ def circleci_board_wait(targets: list, timeout: int = CIRCLECI_BOARD_TIMEOUT,
 
     Финалом вердикта считаются `success`, `failed` и `hold`: hold ждёт человека,
     а не таймера; `running` и `empty` (пайплайн ещё не поднялся после push)
-    ждём до `timeout`.
+    ждём до `timeout`. 404 на workflow свежего пайплайна — та же pending:
+    цель на тик становится `empty` и пробывается следующим тиком, не больше
+    `CIRCLECI_BOARD_PENDING_TICKS` тиков подряд.
 
     Args:
         targets: цели из `circleci_board_targets`.
@@ -156,8 +199,9 @@ def circleci_board_wait(targets: list, timeout: int = CIRCLECI_BOARD_TIMEOUT,
     emit = emit or (lambda row: print(circleci_board_line(row)))
     started = time.monotonic()
     seen: dict = {}
+    races: dict = {}
     while True:
-        rows = circleci_board_snapshot(targets)
+        rows = circleci_board_snapshot(targets, races)
         for row in rows:
             key = (row['slug'], row['branch'])
             sig = (row['number'], row['sha'], tuple(row['workflows'].items()))

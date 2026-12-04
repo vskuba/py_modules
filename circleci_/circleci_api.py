@@ -19,6 +19,10 @@ CircleCI API v2: пайплайны, workflow, джобы — без ручно�
 * **workflow спрашивает по uuid пайплайна, не по номеру**: `/pipeline/687/...`
   отвечает «Invalid pipeline ID» — и это выглядит как сломанный эндпоинт, а
   это номер вместо uuid.
+* **404 `Pipeline run not found` на `pipeline/<uuid>/workflow` — гонка, не провал**:
+  workflow поднимаются на секунды позже пайплайна, сразу после push свежий
+  пайплайн ещё без них. Ждущим это отдаётся исключением `CircleCiNotFound` — на
+  свежем пайплайне его пережидать тиком, а не падать (см. `circleci_board_wait`).
 * **GraphQL (`circleci.com/graphql`) — тупик**: отвечает без авторизации,
   интроспекции нет, полей пайплайнов/джоб под токеном не найдено. Не трать время.
 * **Токен только на чтение: любой POST даёт `403 Permission denied`.** Проверено
@@ -64,6 +68,22 @@ from tool_.tool_cli import ToolArgumentParser
 
 BASE = 'https://circleci.com/api/v2'
 BASE_V1 = 'https://circleci.com/api/v1.1/project'
+
+
+class CircleCiError(RuntimeError):
+    """HTTP-отказ CircleCI: код, адрес и кусок тела — потомок RuntimeError, чтобы
+    старые `except RuntimeError` не разъехались, а новые читатели различали коды."""
+
+    def __init__(self, code: int, url: str, body: str = ''):
+        super().__init__(f'{code} {url}: {body}')
+        self.code = code
+        self.url = url
+        self.body = body
+
+
+class CircleCiNotFound(CircleCiError):
+    """404. Для `pipeline/<uuid>/workflow` свежего пайплайна это гонка поднятия
+    (workflow рождаются на секунды позже пайплайна), а не провал цели."""
 
 
 def circleci_api_token() -> str:
@@ -112,7 +132,8 @@ def circleci_api_get(path: str, params: dict | None = None,
         base: префикс версии; `BASE_V1` для карточек v1.1.
 
     Raises:
-        RuntimeError: HTTP-ошибка — текст ответа в сообщении.
+        CircleCiError: HTTP-ошибка — текст ответа в сообщении; на 404 —
+            `CircleCiNotFound` (оба — потомки RuntimeError).
     """
     tok = token or circleci_api_token()
     query = urllib.parse.urlencode({k: v for k, v in (params or {}).items() if v not in (None, '')})
@@ -122,7 +143,8 @@ def circleci_api_get(path: str, params: dict | None = None,
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as err:
-        raise RuntimeError(f'{err.code} {url}: {err.read().decode(errors="replace")[:200]}')
+        cls = CircleCiNotFound if err.code == 404 else CircleCiError
+        raise cls(err.code, url, err.read().decode(errors='replace')[:200])
 
 
 def circleci_api_pipelines(slug: str, branch: str = '', page_size: int = 20,
