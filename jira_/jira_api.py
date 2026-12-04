@@ -29,6 +29,12 @@ Jira Cloud REST v3: задача по ключу, поиск по JQL, комм�
 * **Описание и комментарии — ADF** (JSON-дерево), не текст. Читаем через
   `jira_api_adf_text`, пишем через `jira_api_text_adf` (абзацы, списки `- `,
   блоки ``` ```).
+* **В нужный статус путь бывает не соседний** (CAS-1761: из In Progress в Ready for
+  QA — только через Code Review и Developer Verification). `jira_api_issue_move`
+  сам строит путь: рёбра — из `workflow/search` (Read workflow — админский scope,
+  без него fallback на жадный ход вперёд), обязательные поля перехода — из
+  `transitions?expand=transitions.fields`, без них Jira отвечает `400 Field … is
+  required` уже после частичного прохода.
 
 ## Что здесь есть
 
@@ -42,8 +48,9 @@ Jira Cloud REST v3: задача по ключу, поиск по JQL, комм�
   `jira_api_branches_table` — читаемая таблица.
 * `jira_api_issue_qa` — QA задачи для упоминания при выкладке: автор последнего перевода
   в «QA Verified», иначе репортёр (если не владелец токена).
-* `jira_api_issue_move` / `jira_api_issue_transitions` — перевод задачи в соседний
-  статус по имени; имена, доступные прямо сейчас, — вторым вызовом.
+* `jira_api_issue_move` / `jira_api_issue_transitions` — перевод задачи в статус по имени:
+  соседний или через промежуточные (BFS по workflow, откатные статусы не пересекает);
+  имена, доступные прямо сейчас, — вторым вызовом.
 * `jira_api_search` — JQL, свежие сверху.
 * `jira_api_comment` — добавить комментарий (⚠ публикация от имени владельца токена).
 * `jira_api_prod_pushed` — «@QA I pushed to Prod»: командный обряд выкладки (⚠ публикация).
@@ -65,6 +72,7 @@ CLI:
     python -m jira_.jira_api comment TIER3-1637 - --edit 256359 --attach c.png  # правка, старые картинки — по имени
     python -m jira_.jira_api prod-pushed CAS-2193 CAS-2197   # «@QA I pushed to Prod» по всем задачам релиза
     python -m jira_.jira_api prod-pushed CAS-2193 --dry      # кого упомянет и что опубликует, не публикуя
+    python -m jira_.jira_api move CAS-1761 "Ready for QA" --field "Deployment plan=No" --field Migrations=No --time-spent 4h
     python -m jira_.jira_api myself                          # проверка доступа
 
 `--root` — каталог проекта с `.env.local` (по умолчанию текущий).
@@ -89,13 +97,19 @@ PROD_PUSHED_TEXT = ' I pushed to Prod'  # командное тело после
 BRANCH_STATUS_RANK = {'MERGED': 3, 'OPEN': 2, 'DECLINED': 1}  # «лучший» статус ветки в цель; прочее — как OPEN
 BRANCH_TASK_SUFFIXES = ('-dev', '-staging')  # feature/X-dev — та же задача, что feature/X (проверено на TIER3-1632)
 RELEASE_TARGETS = ('dev', 'staging', 'master')  # колодки таблицы веток и смысл «ещё не выпущено»
+BACKWARD_STATUSES = ('Backlog', 'Ready for Dev', 'Dev Paused', 'Reopened')  # к цели сквозь них не едут (CAS-1761)
+CATEGORY_RANK = {'new': 0, 'indeterminate': 1, 'done': 2}  # ход «вперёд» — не откат по категории статуса
+TIME_FIELD_IDS = ('timespent', 'worklog')  # Time Spent на экране перехода отдаётся через update.worklog
+_FIELD_ID_RE = re.compile(r'customfield_\d+|[a-z][a-z0-9]*')  # ключ fields и так уже id поля
 _GATEWAY_CACHE: dict = {}
 
 
 def jira_api_env(root: str = '.') -> dict:
-    """Доступ к Jira: `url`, `email`, `token`, `aliases` — окружение процесса, иначе `.env.local`.
+    """Доступ к Jira: `url`, `email`, `token`, `aliases`, `forward` — окружение процесса, иначе `.env.local`.
 
     `aliases` — из `JIRA_KEY_ALIASES` (`TIER:TIER3,…`), пустой словарь, если не задано.
+    `forward` — из `JIRA_FORWARD_STATUSES` (`Code Review,Developer Verification,…`): порядок
+    «вперёд» для `jira_api_issue_move`, когда рёбра workflow не читаются; пустой список, если не задано.
 
     Raises:
         RuntimeError: каких-то ключей нет.
@@ -108,8 +122,10 @@ def jira_api_env(root: str = '.') -> dict:
         raise RuntimeError(f'нет {", ".join(missing)} ни в окружении, ни в {root}/.env.local')
     raw_aliases = os.environ.get('JIRA_KEY_ALIASES') or file_env.get('JIRA_KEY_ALIASES', '')
     aliases = dict(pair.split(':', 1) for pair in raw_aliases.replace(' ', '').split(',') if ':' in pair)
+    raw_forward = os.environ.get('JIRA_FORWARD_STATUSES') or file_env.get('JIRA_FORWARD_STATUSES', '')
+    forward = [s for s in (p.strip() for p in raw_forward.split(',')) if s]
     return {'url': env['url'].rstrip('/'), 'email': env['email'], 'token': env['api_token'],
-            'aliases': aliases}
+            'aliases': aliases, 'forward': forward}
 
 
 def jira_api_key(text: str, aliases: dict | None = None) -> str:
@@ -297,39 +313,304 @@ def jira_api_issue_qa(key: str, env: dict | None = None) -> dict | None:
 def jira_api_issue_transitions(key: str, env: dict | None = None) -> list:
     """Имена статусов, куда задача может перейти прямо сейчас (`…/transitions`, `to.name`)."""
     env = env or jira_api_env()
-    got = jira_api_request('GET', f"rest/api/3/issue/{jira_api_key(key, env['aliases'])}/transitions",
-                           env=env)
-    return [t['to']['name'] for t in (got or {}).get('transitions', [])]
+    return [t['to'] for t in _jira_transitions(jira_api_key(key, env['aliases']), env)]
 
 
 def jira_api_issue_move(key: str, status: str, env: dict | None = None,
-                        fields: dict | None = None, update: dict | None = None) -> bool:
-    """Перевести задачу в статус `status` по его имени (регистр имени не важен); False — такого перехода сейчас нет.
+                        fields: dict | None = None, update: dict | None = None,
+                        max_hops: int = 5) -> bool:
+    """Перевести задачу в статус `status`: соседний или через промежуточные (регистр имени не важен).
 
-    Годен только соседний статус текущего (`transitions` workflow'а); имена,
-    доступные сейчас, — `jira_api_issue_move` вернёт False молча, список даёт
-    `jira_api_issue_transitions`.
+    Прямой переход ищется в `transitions` текущего статуса; если цели там нет — путь
+    строится BFS по рёбрам workflow'а (`workflow/search`, читается один раз, задача
+    не двигается), а когда workflow недоступен — жадный ход вперёд по предпочтениям
+    `JIRA_FORWARD_STATUSES` (без них — по категории статуса). Сквозь откатные статусы
+    `BACKWARD_STATUSES` не едет, если цель — не один из них; глубина — `max_hops` шагов.
 
-    `fields`/`update` — поля экрана перехода: у части переходов они обязательны,
-    без них Jira отвечает `400 Field … is required` (пример: «Send to QA» в CAS —
-    Deployment plan, Migrations текстом ADF и `update={'worklog': [{'add': {'timeSpent': '1h'}}]}`).
+    `fields`/`update` — поля экрана перехода (имя или id поля): перед каждым POST
+    обязательные поля сверяются с метаданными `expand=transitions.fields`, не хватает
+    — `RuntimeError` со списком «Имя» (customfield_…), а не 400 от Jira; простая
+    строка для ADF-текстового поля оборачивается в ADF сама. Time Spent отдаётся через
+    `update={'worklog': [{'add': {'timeSpent': '4h'}}]}` (в CLI — `--time-spent`).
+
+    False — такого статуса в workflow нет или путь отрезан откатными статусами;
+    промежуточный шаг требует незаданных полей — `RuntimeError`, в нём видно, где
+    задача остановилась (первые шаги уже сделаны).
 
     ⚠ Меняет задачу — звать только по прямой просьбе.
     """
     env = env or jira_api_env()
     issue_key = jira_api_key(key, env['aliases'])
-    got = jira_api_request('GET', f'rest/api/3/issue/{issue_key}/transitions', env=env)
-    match = next((t for t in (got or {}).get('transitions', [])
-                  if t['to']['name'].lower() == status.lower()), None)
-    if not match:
-        return False
-    body = {'transition': {'id': match['id']}}
-    if fields:
-        body['fields'] = fields
-    if update:
-        body['update'] = update
-    jira_api_request('POST', f'rest/api/3/issue/{issue_key}/transitions', body=body, env=env)
+    trans = _jira_transitions(issue_key, env)
+    hit = _jira_pick(trans, status)
+    if hit:
+        _jira_post_transition(issue_key, hit, fields, update, env, True, {})
+        return True
+    info = _jira_issue_info(issue_key, env)
+    if info['status'].lower() == status.lower():
+        return True  # задача уже там
+    known, wf_name = _jira_status_names(env, info['project'], info['type'])
+    wf_names, edges = _jira_workflow(env, info['project'], wf_name)
+    if status.lower() not in known | wf_names:
+        return False  # такого статуса в этом workflow нет — задачу не трогаем
+    if any(info['status'].lower() in {f.lower() for f in e['from']} for e in edges):
+        path = _jira_bfs_path(info['status'], status, edges, max_hops)
+        if path is None:
+            return False  # статически достижимо только через откатные статусы
+        return _jira_walk(issue_key, info['status'], path, trans, fields, update, env)
+    return _jira_greedy(issue_key, info, status, trans, fields, update, env, max_hops)
+
+
+def _jira_transitions(issue_key: str, env: dict) -> list:
+    """Переходы текущего статуса с обязательными полями экрана (`expand=transitions.fields`)."""
+    got = jira_api_request('GET', f'rest/api/3/issue/{issue_key}/transitions',
+                           params={'expand': 'transitions.fields'}, env=env)
+    return [{'id': t.get('id'), 'name': t.get('name', ''),
+             'to': (t.get('to') or {}).get('name', ''),
+             'category': ((t.get('to') or {}).get('statusCategory') or {}).get('key', ''),
+             'screen': _jira_screen(t.get('fields'))}
+            for t in (got or {}).get('transitions', []) if isinstance(t, dict)]
+
+
+def _jira_screen(meta) -> dict:
+    """Поля экрана перехода: id → {required, name}; ответ бывает списком либо словарём."""
+    if isinstance(meta, dict):
+        return {fid: {'required': bool(m.get('required')), 'name': m.get('name') or fid}
+                for fid, m in meta.items() if isinstance(m, dict)}
+    if isinstance(meta, list):
+        return {m.get('fieldId') or m.get('id') or m.get('key'):
+                {'required': bool(m.get('required')), 'name': m.get('name') or m.get('label') or ''}
+                for m in meta if isinstance(m, dict)}
+    return {}
+
+
+def _jira_pick(trans: list, name: str) -> dict | None:
+    return next((t for t in trans if t['to'].lower() == name.lower()), None)
+
+
+def _jira_issue_info(issue_key: str, env: dict) -> dict:
+    """Текущий статус (с категорией), проект и тип задачи — по ним ищется workflow."""
+    got = jira_api_request('GET', f'rest/api/3/issue/{issue_key}',
+                           params={'fields': 'status,project,issuetype'}, env=env)
+    f = (got or {}).get('fields') or {}
+    return {'status': (f.get('status') or {}).get('name', ''),
+            'category': ((f.get('status') or {}).get('statusCategory') or {}).get('key', ''),
+            'project': (f.get('project') or {}).get('key', ''),
+            'type': str((f.get('issuetype') or {}).get('id', ''))}
+
+
+def _jira_status_names(env: dict, project_key: str, type_id: str = '') -> tuple:
+    """Имена статусов проекта (все его workflow'ы) и имя workflow этого типа из
+    отображения `statuses`; пусто — если отображение не читается (например, 403)."""
+    try:
+        got = jira_api_request('GET', 'rest/api/3/statuses', env=env)
+    except RuntimeError:
+        return set(), ''
+    names, wf_name = set(), ''
+    for proj, types in (got or {}).items() if isinstance(got, dict) else []:
+        if project_key and proj.upper() != project_key.upper():
+            continue
+        for tid, wf in (types or {}).items() if isinstance(types, dict) else []:
+            if not isinstance(wf, dict):
+                continue
+            names |= {s['name'].lower() for s in wf.get('statuses') or []
+                      if isinstance(s, dict) and s.get('name')}
+            if type_id and str(tid) == str(type_id) and wf.get('name'):
+                wf_name = wf['name']
+    return names, wf_name
+
+
+def _jira_workflow(env: dict, project_key: str, wf_name: str = '') -> tuple:
+    """Имена статусов и рёбра (`from`/`to` — имена статусов) workflow'а задачи;
+    ([], []) — недоступен. Читается один раз, в отличие от BFS по `transitions`,
+    где каждый шаг — настоящий перевод задачи."""
+    wfs, token = [], None
+    for _ in range(10):
+        params = {'expand': 'transitions,statuses', 'maxResults': 200,
+                  **({'nextPageToken': token} if token else {})}
+        try:
+            got = jira_api_request('GET', 'rest/api/3/workflow/search', params=params, env=env)
+        except RuntimeError:
+            break
+        if not isinstance(got, dict):
+            break
+        wfs += [w for w in got.get('workflows') or got.get('values') or [] if isinstance(w, dict)]
+        token = got.get('nextPageToken')
+        if not token or got.get('isLast'):
+            break
+    mine = [w for w in wfs if project_key.upper() in
+            {p.get('projectKey', '').upper() for p in w.get('projectStatuses') or []
+             if isinstance(p, dict)}]
+    chosen = (next((w for w in mine if w.get('name', '').lower() == wf_name.lower()), None)
+              or (mine[0] if len(mine) == 1 else None) or (wfs[0] if len(wfs) == 1 else None))
+    if not chosen:
+        return set(), []
+    id2name, names = {}, set()
+
+    def collect(items):
+        for s in items:
+            if isinstance(s, dict):
+                if s.get('name'):
+                    names.add(s['name'].lower())
+                    id2name[str(s.get('id', ''))] = s['name']
+                elif s.get('statuses'):
+                    collect(s['statuses'])
+
+    collect(chosen.get('statuses') or [])
+    for ps in chosen.get('projectStatuses') or []:
+        if isinstance(ps, dict):
+            collect(ps.get('statuses') or [])
+    name_of = lambda x: id2name.get(str(x), str(x))
+    edges = []
+    for t in chosen.get('transitions') or []:
+        if not isinstance(t, dict) or t.get('type') == 'create':
+            continue
+        frm, to = t.get('from') or [], t.get('to')
+        frm = [frm] if isinstance(frm, (str, int)) else list(frm or [])
+        to = [to] if isinstance(to, (str, int)) else list(to or [])
+        if not frm and t.get('type') == 'global':
+            frm = sorted(names)  # global-переход — из любого статуса
+        edges.append({'from': [name_of(f) for f in frm], 'to': [name_of(x) for x in to]})
+    return names, edges
+
+
+def _jira_bfs_path(cur: str, target: str, edges: list, max_hops: int) -> list | None:
+    """Кратчайший путь статусов (без `cur`, с `target`) по рёбрам workflow'а; None — недостижимо.
+    Сквозь `BACKWARD_STATUSES` не проходит, если цель — не один из них."""
+    adj, disp = {}, {}
+    for e in edges:
+        for f in e['from']:
+            for to in e['to']:
+                disp[f.lower()], disp[to.lower()] = f, to
+                adj.setdefault(f.lower(), set()).add(to.lower())
+    blocked = {s.lower() for s in BACKWARD_STATUSES if s.lower() != target.lower()}
+    queue, seen = [(cur.lower(), [])], {cur.lower()}
+    while queue:
+        st, path = queue.pop(0)
+        if len(path) >= max_hops:
+            continue
+        for nxt in sorted(adj.get(st, ())):
+            if nxt in seen or nxt in blocked:
+                continue
+            if nxt == target.lower():
+                return [disp[p] for p in path] + [disp[nxt]]
+            seen.add(nxt)
+            queue.append((nxt, path + [nxt]))
+    return None
+
+
+def _jira_walk(issue_key: str, cur: str, path: list, trans0: list, fields, update,
+               env: dict) -> bool:
+    """Пройти запланированный путь шаг за шагом; обязательные поля сверяются до каждого POST."""
+    walked, trans, state = [cur], trans0, {}
+    for i, nxt in enumerate(path):
+        if i:
+            trans = _jira_transitions(issue_key, env)
+        t = _jira_pick(trans, nxt)
+        if not t:
+            raise RuntimeError(f'из «{walked[-1]}» не нашлось перехода в «{nxt}» '
+                               f'(пройдено: {" → ".join(walked)})')
+        _jira_post_transition(issue_key, t, fields, update, env, i == len(path) - 1, state,
+                              at=walked[-1])
+        walked.append(t['to'])
     return True
+
+
+def _jira_greedy(issue_key: str, info: dict, target: str, trans: list, fields, update,
+                 env: dict, max_hops: int) -> bool:
+    """Workflow недоступен — шаг за шагом вперёд: без отката по категории статуса,
+    без откатных статусов и без повторов; предпочтения — `JIRA_FORWARD_STATUSES`."""
+    hint = [s.lower() for s in (env.get('forward') or [])]
+    blocked = {s.lower() for s in BACKWARD_STATUSES if s.lower() != target.lower()}
+    cur, walked, visited = info['status'], [info['status']], {info['status'].lower()}
+    rank, state = CATEGORY_RANK.get(info['category'], 1), {}
+    for _ in range(max_hops):
+        hit = _jira_pick(trans, target)
+        if hit:
+            _jira_post_transition(issue_key, hit, fields, update, env, True, state, at=cur)
+            return True
+        options = [t for t in trans if t['to'].lower() not in visited
+                   and t['to'].lower() not in blocked
+                   and CATEGORY_RANK.get(t['category'], 1) >= rank]
+        if not options:
+            raise RuntimeError(f'из «{cur}» хода вперёд нет; остановлено в «{cur}», пройдено: '
+                               f'{" → ".join(walked)}; куда вообще можно: '
+                               f'{", ".join(sorted(t["to"] for t in trans)) or "—"}')
+        best = min(options, key=lambda t: (hint.index(t['to'].lower()) if t['to'].lower() in hint
+                                           else len(hint), -CATEGORY_RANK.get(t['category'], 1),
+                                           t['to'].lower()))
+        _jira_post_transition(issue_key, best, fields, update, env, False, state, at=cur)
+        cur, rank = best['to'], CATEGORY_RANK.get(best['category'], 1)
+        visited.add(cur.lower())
+        walked.append(cur)
+        trans = _jira_transitions(issue_key, env)
+    raise RuntimeError(f'до «{target}» не дошёл за {max_hops} шагов; остановлено в «{cur}», '
+                       f'пройдено: {" → ".join(walked)}')
+
+
+def _jira_post_transition(issue_key: str, t: dict, fields: dict | None, update: dict | None,
+                          env: dict, final: bool, state: dict, at: str = '') -> None:
+    """POST перехода: сперва сверка обязательных полей экрана — ошибку даём сами, не 400 от Jira.
+    Промежуточному шагу уходят только обязательные для него поля (worklog — один раз), финалу — все."""
+    required = {fid: m for fid, m in t['screen'].items() if m.get('required')}
+    given = {}
+    if fields:
+        if 'meta' not in state:
+            state['meta'] = _jira_field_meta(env)
+        given = _jira_resolve_fields(fields, state['meta'])
+    sent = {fid: v for fid, v in given.items() if final or fid in required}
+    missing = [f'«{m.get("name") or fid}» ({fid})' for fid, m in required.items()
+               if fid not in given and not (_jira_is_time(fid, m) and _jira_has_worklog(update))]
+    if missing:
+        raise RuntimeError(f'переход «{t["name"]}» в «{t["to"]}» требует поля: ' + ', '.join(missing) +
+                           '; передай fields/update (в CLI — --field "Имя=значение", --time-spent 4h)' +
+                           (f' — остановлено в «{at}»' if at else ''))
+    body = {'transition': {'id': t['id']}}
+    if sent:
+        body['fields'] = sent
+    if update and (final or any(_jira_is_time(fid, m) for fid, m in required.items())) \
+            and not state.get('update_sent'):
+        body['update'] = update
+        state['update_sent'] = True
+    jira_api_request('POST', f'rest/api/3/issue/{issue_key}/transitions', body=body, env=env)
+
+
+def _jira_field_meta(env: dict) -> dict:
+    """Поля сайта: id → {name, type} и имя → id (`rest/api/3/field`)."""
+    by_id, by_name = {}, {}
+    for f in jira_api_request('GET', 'rest/api/3/field', env=env) or []:
+        if not isinstance(f, dict) or not f.get('id'):
+            continue
+        by_id[f['id']] = {'name': f.get('name', ''),
+                          'type': (f.get('schema') or {}).get('type') or ''}
+        if f.get('name'):
+            by_name[f['name'].strip().lower()] = f['id']
+    return {'by_id': by_id, 'by_name': by_name}
+
+
+def _jira_resolve_fields(fields: dict, meta: dict) -> dict:
+    """Имена полей → id; простую строку для ADF-текстового поля оборачивает в ADF —
+    с текстом прямо Jira отвечает 400, что нужен ADF-документ."""
+    out = {}
+    for name, value in fields.items():
+        fid = name if name in meta['by_id'] else meta['by_name'].get(name.strip().lower(), '')
+        if not fid and not _FIELD_ID_RE.fullmatch(name):
+            raise RuntimeError(f'поле «{name}» не найдено среди полей сайта — передай его id '
+                               f'(customfield_NNNNN)')
+        fid = fid or name
+        out[fid] = (jira_api_text_adf(value) if isinstance(value, str)
+                    and meta['by_id'].get(fid, {}).get('type') == 'df' else value)
+    return out
+
+
+def _jira_is_time(fid: str, meta: dict) -> bool:
+    name = (meta.get('name') or '').lower()
+    return fid.lower() in TIME_FIELD_IDS or 'time spent' in name or 'worklog' in name
+
+
+def _jira_has_worklog(update: dict | None) -> bool:
+    return any((e.get('add') or {}).get('timeSpent') or (e.get('add') or {}).get('timeSpentSeconds')
+               for e in (update or {}).get('worklog', []) if isinstance(e, dict))
 
 
 def jira_api_search(jql: str, fields: list | None = None, limit: int = 50,
@@ -857,6 +1138,14 @@ def _jira_main():
     p_branches.add_argument('--prefix', default='', help='префикс имени своих репозиториев, напр. cashier-')
     p_branches.add_argument('--gaps', action='store_true',
                             help='только те, что дошли до dev/staging, но ещё не в master')
+    p_move = sub.add_parser('move', help='перевести задачу в статус — соседний или через '
+                                         'промежуточные (публикация!)')
+    p_move.add_argument('key')
+    p_move.add_argument('status')
+    p_move.add_argument('--field', action='append', default=[], metavar='ИМЯ=ЗНАЧЕНИЕ',
+                        help='поле экрана перехода по имени или id; ADF-текстовое оборачивается само')
+    p_move.add_argument('--time-spent', default='', metavar='4h',
+                        help='Time Spent — запись в worklog, там, где поле обязательное')
     args = parser.parse_args()
 
     env = jira_api_env(args.root)
@@ -912,6 +1201,18 @@ def _jira_main():
             if args.gaps:
                 rows = jira_api_release_gaps(rows)
             print(jira_api_branches_table(rows, owner=args.owner, prefix=args.prefix))
+        elif args.cmd == 'move':
+            pairs = [f.split('=', 1) for f in args.field]
+            if any(len(p) != 2 for p in pairs):
+                sys.exit('jira: --field — в формате "Имя=значение"')
+            fields = dict(pairs)
+            update = {'worklog': [{'add': {'timeSpent': args.time_spent}}]} if args.time_spent else None
+            key = jira_api_key(args.key, env['aliases'])
+            if not jira_api_issue_move(key, args.status, env, fields or None, update):
+                sys.exit(f'jira: {key} — в «{args.status}» не попасть: такого статуса нет в этом '
+                         f'workflow или путь отрезан откатными; сейчас можно: '
+                         f'{", ".join(jira_api_issue_transitions(key, env))}')
+            print(f'{key} · переведено в «{args.status}»')
     except RuntimeError as err:
         sys.exit(f'jira: {err}')
 

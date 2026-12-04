@@ -626,3 +626,233 @@ def test_cli_wrong_subcommand_says_did_you_mean(monkeypatch, capsys):
     assert gone.value.code == 2
     err = capsys.readouterr().err
     assert 'invalid choice' in err and 'did you mean: issue-text' in err
+# ── move через промежуточные статусы (CAS-1761) ────────────────────────────────
+
+STATUSES = ('Backlog', 'Ready for Dev', 'In Progress', 'Code Review',
+            'Developer Verification', 'Ready for QA')
+QA_SCREEN = {'customfield_10207': {'required': True, 'name': 'Deployment plan'},
+             'customfield_10385': {'required': True, 'name': 'Migrations'},
+             'timespent': {'required': True, 'name': 'Time Spent'}}
+FIELDS_META = [
+    {'id': 'customfield_10207', 'name': 'Deployment plan', 'schema': {'type': 'df'}},
+    {'id': 'customfield_10385', 'name': 'Migrations', 'schema': {'type': 'df'}},
+]
+PROJECT_STATUSES = {'CAS': {'10001': {'name': 'Workflow CAS (Task)',
+                                      'statuses': [{'name': s} for s in STATUSES]}}}
+
+
+def _t(tid, name, to, category='indeterminate', screen=None):
+    t = {'id': tid, 'name': name, 'to': {'name': to, 'statusCategory': {'key': category}}}
+    if screen:
+        t['fields'] = screen
+    return t
+
+
+# workflow'а Task из In Progress в Ready for QA нет прямого — только через Code
+# Review и Developer Verification; back-переходы существуют, но к цели не ведут
+CHAIN = {
+    'In Progress': [_t('2', 'To Backlog', 'Backlog', 'new'),
+                    _t('11', 'Ready for Dev', 'Ready for Dev', 'new'),
+                    _t('31', 'Pause', 'Dev Paused'),
+                    _t('51', 'Submit for Review', 'Code Review')],
+    'Code Review': [_t('2', 'To Backlog', 'Backlog', 'new'),
+                    _t('11', 'Ready for Dev', 'Ready for Dev', 'new'),
+                    _t('62', 'Request Changes', 'In Progress'),
+                    _t('61', 'Approve Code', 'Developer Verification')],
+    'Developer Verification': [_t('71', 'Send to QA', 'Ready for QA', screen=QA_SCREEN),
+                               _t('72', 'Reject', 'Code Review')],
+    'Ready for QA': [_t('81', 'QA Fail', 'In Progress')],
+}
+
+
+def _chain_api(start: str, chain: dict, workflow=None):
+    """Подмена `jira_api_request` для move: переходы зависят от текущего статуса,
+    POST передвигает модель задачи; workflow=None — `workflow/search` 403 (нет scope)."""
+    tid_to_to = {t['id']: t['to']['name'] for ts in chain.values() for t in ts}
+    state, calls = {'cur': start}, []
+
+    def request(method, path, body=None, params=None, env=None, **kw):
+        calls.append((method, path, body))
+        if path.endswith('/transitions'):
+            if method == 'POST':
+                state['cur'] = tid_to_to[body['transition']['id']]
+                return None
+            return {'transitions': [dict(t) for t in chain[state['cur']]]}
+        if path.startswith('rest/api/3/issue/'):
+            return {'fields': {'status': {'name': state['cur'],
+                                          'statusCategory': {'key': 'indeterminate'}},
+                               'project': {'key': 'CAS'}, 'issuetype': {'id': '10001'}}}
+        if path == 'rest/api/3/field':
+            return FIELDS_META
+        if path == 'rest/api/3/statuses':
+            return PROJECT_STATUSES
+        if path == 'rest/api/3/workflow/search':
+            if workflow is None:
+                raise RuntimeError('403 GET rest/api/3/workflow/search: no scope')
+            return workflow
+        raise AssertionError(f'неожидаемый запрос {method} {path}')
+
+    return request, calls, state
+
+
+def _workflow(from_to: list) -> dict:
+    return {'workflows': [{
+        'name': 'Workflow CAS (Task)', 'projectStatuses': [{'projectKey': 'CAS'}],
+        'statuses': [{'id': str(i + 1), 'name': n} for i, n in enumerate(STATUSES)],
+        'transitions': [{'type': 'transition', 'name': 't', 'from': [f], 'to': [t]}
+                        for f, t in from_to]}]}
+
+
+def test_issue_move_walks_forward_when_workflow_hidden(monkeypatch):
+    """workflow не читается — жадный ход вперёд: In Progress → Code Review →
+    Developer Verification → Ready for QA; ADF-поля завёрнуты, worklog один раз на финале."""
+    request, calls, state = _chain_api('In Progress', CHAIN)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    ok = jira_api.jira_api_issue_move('CAS-1761', 'Ready for QA', env=ENV,
+                                      fields={'Deployment plan': 'No', 'Migrations': 'No'},
+                                      update={'worklog': [{'add': {'timeSpent': '4h'}}]})
+
+    assert ok is True and state['cur'] == 'Ready for QA'
+    posts = [c[2] for c in calls if c[0] == 'POST']
+    assert [p['transition']['id'] for p in posts] == ['51', '61', '71']
+    assert all('fields' not in p and 'update' not in p for p in posts[:-1])  # промежуточные — налегке
+    assert posts[-1]['fields']['customfield_10207'] == jira_api.jira_api_text_adf('No')
+    assert posts[-1]['fields']['customfield_10385'] == jira_api.jira_api_text_adf('No')
+    assert posts[-1]['update'] == {'worklog': [{'add': {'timeSpent': '4h'}}]}
+
+
+def test_issue_move_missing_required_fields_names_them(monkeypatch):
+    """Полей финального перехода нет — RuntimeError со списком «Имя» (id) и где встали;
+    промежуточные шаги сделаны, POST неудачного перехода не было."""
+    request, calls, state = _chain_api('In Progress', CHAIN)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    with pytest.raises(RuntimeError) as err:
+        jira_api.jira_api_issue_move('CAS-1761', 'Ready for QA', env=ENV)
+
+    msg = str(err.value)
+    assert '«Deployment plan» (customfield_10207)' in msg and '«Migrations» (customfield_10385)' in msg
+    assert '«Time Spent» (timespent)' in msg and 'остановлено в «Developer Verification»' in msg
+    assert [c[2]['transition']['id'] for c in calls if c[0] == 'POST'] == ['51', '61']
+    assert state['cur'] == 'Developer Verification'
+
+
+def test_issue_move_checks_required_before_first_post(monkeypatch):
+    """Прямой переход требует полей — сверка до всякого POST, задача не тронута."""
+    request, calls, state = _chain_api('Developer Verification', CHAIN)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    with pytest.raises(RuntimeError) as err:
+        jira_api.jira_api_issue_move('CAS-1761', 'Ready for QA', env=ENV)
+
+    assert '«Migrations» (customfield_10385)' in str(err.value)
+    assert [c for c in calls if c[0] == 'POST'] == [] and state['cur'] == 'Developer Verification'
+
+
+def test_issue_move_time_spent_counts_as_time_field(monkeypatch):
+    """Time Spent закрыт worklog-записью в update — поля экрана не требуются."""
+    request, calls, state = _chain_api('Developer Verification', CHAIN)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    ok = jira_api.jira_api_issue_move('CAS-1761', 'Ready for QA', env=ENV,
+                                      fields={'customfield_10207': 'No', 'customfield_10385': 'No'},
+                                      update={'worklog': [{'add': {'timeSpent': '4h'}}]})
+
+    assert ok is True
+    # поля отданы по id — имена не разбираются, но ADF-обёртка всё равно по метаданным поля
+    assert [c[2]['transition']['id'] for c in calls if c[0] == 'POST'] == ['71']
+    assert [c for c in calls if c[0] == 'POST'][-1][2]['fields']['customfield_10207'] \
+        == jira_api.jira_api_text_adf('No')
+
+
+def test_issue_move_true_when_already_in_target(monkeypatch):
+    request, calls, _ = _chain_api('Ready for QA', CHAIN)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    assert jira_api.jira_api_issue_move('CAS-1761', 'ready for qa', env=ENV) is True
+    assert [c for c in calls if c[0] == 'POST'] == []
+
+
+def test_issue_move_bfs_avoids_backward_shortcut(monkeypatch):
+    """Кратчайший путь лежит через Backlog — BFS его не берёт и едет вперёд;
+    workflow читается один раз, задача им не двигается."""
+    workflow = _workflow([('In Progress', 'Backlog'), ('Backlog', 'Ready for QA'),
+                          ('In Progress', 'Code Review'), ('Code Review', 'Developer Verification'),
+                          ('Developer Verification', 'Ready for QA')])
+    request, calls, state = _chain_api('In Progress', CHAIN, workflow=workflow)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    ok = jira_api.jira_api_issue_move('CAS-1761', 'Ready for QA', env=ENV,
+                                      fields={'Deployment plan': 'No', 'Migrations': 'No'},
+                                      update={'worklog': [{'add': {'timeSpent': '4h'}}]})
+
+    assert ok is True and state['cur'] == 'Ready for QA'
+    assert [c for c in calls if c[1] == 'rest/api/3/workflow/search'].__len__() == 1
+    assert [c[2]['transition']['id'] for c in calls if c[0] == 'POST'] == ['51', '61', '71']
+
+
+def test_issue_move_false_when_only_backward_path(monkeypatch):
+    """До цели только через Backlog — False, задача не тронута."""
+    workflow = _workflow([('In Progress', 'Backlog'), ('Backlog', 'Ready for QA')])
+    request, calls, state = _chain_api('In Progress', CHAIN, workflow=workflow)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    assert jira_api.jira_api_issue_move('CAS-1761', 'Ready for QA', env=ENV) is False
+    assert [c for c in calls if c[0] == 'POST'] == [] and state['cur'] == 'In Progress'
+
+
+def test_issue_move_greedy_dead_end_says_where_it_stopped(monkeypatch):
+    """Вперёд из Code Review хода нет — RuntimeError с точкой остановки и списком путей."""
+    chain = {'In Progress': [_t('51', 'Submit for Review', 'Code Review')],
+             'Code Review': [_t('2', 'To Backlog', 'Backlog', 'new'),
+                             _t('11', 'Ready for Dev', 'Ready for Dev', 'new')]}
+    request, calls, state = _chain_api('In Progress', chain)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    with pytest.raises(RuntimeError) as err:
+        jira_api.jira_api_issue_move('CAS-1761', 'Ready for QA', env=ENV)
+
+    assert 'остановлено в «Code Review»' in str(err.value)
+    assert 'In Progress → Code Review' in str(err.value) and 'Backlog, Ready for Dev' in str(err.value)
+    assert state['cur'] == 'Code Review'
+
+
+def test_issue_move_false_when_status_not_in_workflow(monkeypatch):
+    """Статуса нет в workflow этого типа — False, задача не тронута."""
+    request, calls, state = _chain_api('In Progress', CHAIN)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+
+    assert jira_api.jira_api_issue_move('CAS-1761', "Won't Fix", env=ENV) is False
+    assert [c for c in calls if c[0] == 'POST'] == [] and state['cur'] == 'In Progress'
+
+
+def test_cli_move_sends_fields_and_time_spent(monkeypatch, capsys):
+    """CLI move: имена полей → id, ADF-обёртка, worklog из --time-spent."""
+    request, calls, state = _chain_api('In Progress', CHAIN)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_env', lambda root='.': ENV)
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'move', 'CAS-1761', 'Ready for QA',
+                                      '--field', 'Deployment plan=No', '--field', 'Migrations=No',
+                                      '--time-spent', '4h'])
+
+    jira_api._jira_main()
+
+    out = capsys.readouterr().out
+    assert 'CAS-1761' in out and 'Ready for QA' in out and state['cur'] == 'Ready for QA'
+    last = [c[2] for c in calls if c[0] == 'POST'][-1]
+    assert last['fields']['customfield_10385'] == jira_api.jira_api_text_adf('No')
+    assert last['update'] == {'worklog': [{'add': {'timeSpent': '4h'}}]}
+
+
+def test_cli_move_reports_when_status_not_in_workflow(monkeypatch, capsys):
+    request, calls, _ = _chain_api('In Progress', CHAIN)
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_env', lambda root='.': ENV)
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'move', 'CAS-1761', "Won't Fix"])
+
+    with pytest.raises(SystemExit) as err:
+        jira_api._jira_main()
+
+    assert "Won't Fix" in str(err.value) and 'Code Review' in str(err.value)
+    assert [c for c in calls if c[0] == 'POST'] == []
