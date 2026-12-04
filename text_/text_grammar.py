@@ -70,6 +70,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from tool_.tool_cli import ToolArgumentParser
 
 LT_URL_DEFAULT = os.environ.get("LANGUAGETOOL_URL", "http://localhost:8010")
 LT_IMAGE = "erikvl87/languagetool"
@@ -362,7 +363,7 @@ def text_grammar_apply(path: str, fixes: list[dict], dry_run: bool = False) -> l
 # --- CLI ------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m text_.text_grammar", description=__doc__.split("\n")[0])
+    ap = ToolArgumentParser(prog="python -m text_.text_grammar", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sv = sub.add_parser("server", help="поднять LanguageTool и напечатать адрес")
     sv.add_argument("--url")

@@ -46,6 +46,7 @@ from browser_.browser_read import browser_read_page  # noqa: E402
 from browser_.scenario.browser_scenario import BrowserScenario  # noqa: E402
 from browser_.scenario.browser_scenario_run import browser_scenario_run  # noqa: E402
 from browser_.browser_snapshot import browser_snapshot_take  # noqa: E402
+from tool_.tool_cli import ToolArgumentParser
 
 # Сколько ждём загрузки страницы. Больше, чем у контейнера: команду зовут руками,
 # и «не открылось за полминуты» здесь честнее, чем отказ на медленной сети.
@@ -54,7 +55,7 @@ BROWSER_GOTO_TIMEOUT_MS = 60000
 
 def browser_main(argv: list[str] | None = None) -> int:
     """Точка входа CLI. Возвращает код возврата процесса."""
-    parser = argparse.ArgumentParser(
+    parser = ToolArgumentParser(
         prog='browser_', description='Разовые действия браузером: текст, снимок, дерево, сценарий')
     commands = parser.add_subparsers(dest='command', required=True)
 

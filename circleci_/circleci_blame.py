@@ -21,6 +21,7 @@ from datetime import datetime
 from circleci_.circleci_api import (circleci_api_job, circleci_api_job_log,
                                     circleci_api_latest_jobs, circleci_api_slug)
 from circleci_.circleci_watch import circleci_watch_probe
+from tool_.tool_cli import ToolArgumentParser
 
 # Порог «джоба не начала ничего»: меньше — встал до первого шага.
 CIRCLECI_BLAME_BIRTH = 60
@@ -161,7 +162,7 @@ def _guess(seconds: int, name: str = '') -> str:
 
 
 def _cli(argv=None):
-    ap = argparse.ArgumentParser(description='Что упало в последнем пайплайне ветки.')
+    ap = ToolArgumentParser(description='Что упало в последнем пайплайне ветки.')
     ap.add_argument('--slug', default='')
     ap.add_argument('--branches', default='dev,staging')
     a = ap.parse_args(argv)

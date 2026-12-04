@@ -27,6 +27,7 @@ import sys
 import time
 
 from circleci_.circleci_api import circleci_api_latest_jobs, circleci_api_slug
+from tool_.tool_cli import ToolArgumentParser
 
 # Реже — узнаёшь об отказе с опозданием в лишний шаг; чаще — стучишь впустую:
 # пайплайн идёт минутами.
@@ -111,7 +112,7 @@ def circleci_watch_branch(slug: str = '', branch: str = 'dev',
 
 
 def _cli(argv=None):
-    ap = argparse.ArgumentParser(description='Снимок или ожидание CI-пайплайнов CircleCI.')
+    ap = ToolArgumentParser(description='Снимок или ожидание CI-пайплайнов CircleCI.')
     ap.add_argument('--slug', default='')
     ap.add_argument('--branches', default='dev,staging', help='для --probe')
     ap.add_argument('--branch', default='dev', help='для ожидания')

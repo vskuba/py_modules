@@ -62,6 +62,7 @@ from datetime import datetime, timezone
 from circleci_.circleci_api import (circleci_api_job, circleci_api_jobs,
                                     circleci_api_latest_jobs, circleci_api_pipeline,
                                     circleci_api_slug, circleci_api_workflows)
+from tool_.tool_cli import ToolArgumentParser
 
 # semver-теги вида v1.2.3 (суффиксов релизных тегов у проекта нет)
 _TAG_RX = re.compile(r'^refs/tags/(v?)(\d+)\.(\d+)\.(\d+)\^?$')
@@ -358,7 +359,7 @@ def _run(argv: list) -> str:
 
 def _cli(argv=None):
     """CLI: `python -m circleci_.circleci_release next|ship|wait|timeline --repo PATH …`."""
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[1])
+    ap = ToolArgumentParser(description=__doc__.split('\n')[1])
     ap.add_argument('cmd', choices=('next', 'ship', 'wait', 'timeline'))
     ap.add_argument('--repo', default='.', help='каталог репозитория')
     ap.add_argument('--tag', default='', help='имя тега; пусто — следующий')

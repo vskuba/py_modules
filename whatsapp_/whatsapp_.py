@@ -37,6 +37,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from tool_.tool_cli import ToolArgumentParser
 
 WHATSAPP_BRIDGE = Path(__file__).parent / 'bridge' / 'bridge.mjs'
 WHATSAPP_DATA = Path(os.environ.get('WHATSAPP_DATA_DIR',
@@ -163,7 +164,7 @@ def _load(draft_id: str) -> dict:
 
 
 def _cli(argv=None):
-    ap = argparse.ArgumentParser(prog='python -m whatsapp_.whatsapp_',
+    ap = ToolArgumentParser(prog='python -m whatsapp_.whatsapp_',
                                  description='WhatsApp клиентам от вашего имени: черновик → «ок» → отправка')
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('login')
