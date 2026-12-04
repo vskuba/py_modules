@@ -17,6 +17,7 @@ import json
 import sys
 
 from mysql_.mysql_ import mysql_get_db_async
+from tool_.tool_cli import ToolArgumentParser
 
 
 async def mysql_schema_tables(mask: str = '*') -> list:
@@ -90,7 +91,7 @@ async def mysql_schema_find(needle: str) -> list:
 
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(
+    ap = ToolArgumentParser(
         description='Разведка схемы: таблицы, колонки, где лежит слово.')
     sub = ap.add_subparsers(dest='mode', required=True)
     t = sub.add_parser('tables', help='какие таблицы (маска имени опциональна)')

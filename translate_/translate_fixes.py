@@ -33,6 +33,7 @@ import sys
 import tempfile
 
 from text_.text_grammar import text_grammar_apply
+from tool_.tool_cli import ToolArgumentParser
 
 _APOS = re.compile(r"(?<=[Ѐ-ӿ])'(?=[Ѐ-ӿ])")
 _FACT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*")
@@ -89,7 +90,7 @@ def translate_fixes_merge(lists: list[list[dict]], file: str | None = None) -> t
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog='python -m translate_.translate_fixes', description=__doc__.split('\n')[0])
+    ap = ToolArgumentParser(prog='python -m translate_.translate_fixes', description=__doc__.split('\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
     mg = sub.add_parser('merge', help='свести списки правок')
     mg.add_argument('inputs', nargs='+')

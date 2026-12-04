@@ -86,6 +86,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from tool_.tool_cli import ToolArgumentParser
 
 from config.config import config_env
 
@@ -1107,7 +1108,7 @@ def _user_get_by(account_id: str, env: dict) -> dict:
 
 
 def _jira_main():
-    parser = argparse.ArgumentParser(description='Jira Cloud: задача, поиск, комментарий.')
+    parser = ToolArgumentParser(description='Jira Cloud: задача, поиск, комментарий.')
     parser.add_argument('--root', default='.', help='каталог проекта с .env.local')
     sub = parser.add_subparsers(dest='cmd', required=True)
     p_issue = sub.add_parser('issue', help='задача по ключу')

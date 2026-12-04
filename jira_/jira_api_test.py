@@ -604,6 +604,28 @@ def test_cli_issue_text_prints_task_as_text(monkeypatch, capsys):
     assert '## Комментарии (1)' in out and 'Проверил, работает.' in out
 
 
+def test_cli_underscore_variant_runs_as_dehyphenated(monkeypatch, capsys):
+    """`issue_text` вместо `issue-text` — не отказ: вариант с `_` принимается сам."""
+    monkeypatch.setattr(jira_api, 'jira_api_request', lambda *a, **kw: ISSUE_TEXT)
+    monkeypatch.setattr(jira_api, 'jira_api_env', lambda root='.': ENV)
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'issue_text', 'TIER-1635'])
+
+    jira_api._jira_main()
+
+    err = capsys.readouterr().err
+    assert 'issue_text → issue-text' in err
+
+
+def test_cli_wrong_subcommand_says_did_you_mean(monkeypatch, capsys):
+    """Опечатка в подкоманде: отказ кода 2 и подсказка `did you mean: issue-text`."""
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'issue_textx', 'TIER-1635'])
+
+    with pytest.raises(SystemExit) as gone:
+        jira_api._jira_main()
+
+    assert gone.value.code == 2
+    err = capsys.readouterr().err
+    assert 'invalid choice' in err and 'did you mean: issue-text' in err
 # ── move через промежуточные статусы (CAS-1761) ────────────────────────────────
 
 STATUSES = ('Backlog', 'Ready for Dev', 'In Progress', 'Code Review',

@@ -33,6 +33,7 @@ import urllib.request
 
 from browser_.browser_http import (browser_http_close, browser_http_goto,
                                    browser_http_open, browser_http_wait)
+from tool_.tool_cli import ToolArgumentParser
 
 TIKTOK_URL = 'https://www.tiktok.com'
 TIKTOK_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -136,7 +137,7 @@ def _profile_fields(text: str) -> dict:
 
 
 def tiktok_main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='tiktok без входа')
+    parser = ToolArgumentParser(description='tiktok без входа')
     sub = parser.add_subparsers(dest='command', required=True)
 
     ex = sub.add_parser('exists', help='живы ли ручки (oembed, без браузера)')

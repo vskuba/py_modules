@@ -43,6 +43,7 @@ import httpx
 
 from config.config import config_get
 from json_.json_out import json_out
+from tool_.tool_cli import ToolArgumentParser
 
 # Валюта звёзд в Bot API. ⚠ Другой код (`USD`, `RUB`) требует платёжного
 # провайдера и `provider_token` — это уже не Stars.
@@ -256,7 +257,7 @@ async def telegram_stars_transactions(token: str, offset: int = 0, limit: int = 
 
 def main() -> None:
     """CLI: python -m telegram_.telegram_stars balance|transactions|link — токен из TELEGRAM_BOT_TOKEN."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = ToolArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='cmd', required=True)
     sub.add_parser('balance', help='звёзды на счету бота')
     p_tx = sub.add_parser('transactions', help='журнал поступлений и возвратов')

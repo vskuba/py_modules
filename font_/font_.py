@@ -11,6 +11,7 @@
 (`font_fit_size`). Подробности и грабли — `font_tooling.md`.
 """
 import re
+from tool_.tool_cli import ToolArgumentParser
 
 SUBSET_RE = re.compile(r"^[A-Z]{6}\+")
 
@@ -260,7 +261,7 @@ def main() -> None:
     import argparse
     import json
 
-    parser = argparse.ArgumentParser(prog="python -m font_.font_")
+    parser = ToolArgumentParser(prog="python -m font_.font_")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("info"); p.add_argument("font")

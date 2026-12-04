@@ -98,6 +98,7 @@ import urllib.error
 import urllib.request
 
 from config.config import ENV_LOCAL_PATH
+from tool_.tool_cli import ToolArgumentParser
 
 # '' — `.env.local` проекта: корень считает config от себя (родитель чекаута
 # py_modules), файла нет — только os.environ. Свой путь к env-файлу проект
@@ -307,7 +308,7 @@ def _join_sort(argv: list) -> list:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(prog="opensearch_", description=__doc__.splitlines()[1])
+    ap = ToolArgumentParser(prog="opensearch_", description=__doc__.splitlines()[1])
     ap.add_argument("--env-file", default=DEFAULT_ENV_FILE,
                     help="env-файл; по умолчанию .env.local проекта, файла нет — окружение процесса")
     sub = ap.add_subparsers(dest="cmd", required=True)

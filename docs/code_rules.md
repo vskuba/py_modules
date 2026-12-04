@@ -683,6 +683,10 @@ grep -rn "старое_имя" <code_dirs> <template_dirs> tests/
 Одно предложение, без «Данная функция» и «Возвращает объект типа». У `main` первая строка
 описывает CLI: `"""CLI: python -m image_.image_tone rows|band …"""`.
 
+CLI с подкомандами строится на `ToolArgumentParser` (`from tool_.tool_cli import
+ToolArgumentParser`) — он вместо сухих отказов argparse говорит `did you mean:
+<ближайшее>` и сам принимает вариант имени с `_` вместо `-`; подробности — `tool_cli.md`.
+
 ### 7.2 Объём — по сложности, а не по единому шаблону
 
 | Функция | Достаточно |

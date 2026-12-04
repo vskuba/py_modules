@@ -55,6 +55,7 @@ import urllib.parse
 from bs4 import BeautifulSoup, NavigableString, Tag
 
 from jira_.jira_api import jira_api_env, jira_api_multipart, jira_api_request
+from tool_.tool_cli import ToolArgumentParser
 
 
 def confluence_api_page_id(text: str) -> str:
@@ -310,7 +311,7 @@ def _confluence_children(node) -> str:
 
 
 def _confluence_main():
-    parser = argparse.ArgumentParser(description='Confluence Cloud: страница, дерево, выгрузка, поиск.')
+    parser = ToolArgumentParser(description='Confluence Cloud: страница, дерево, выгрузка, поиск.')
     parser.add_argument('--root', default='.', help='каталог проекта с .env.local')
     sub = parser.add_subparsers(dest='cmd', required=True)
     p_page = sub.add_parser('page', help='страница текстом')

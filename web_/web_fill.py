@@ -85,6 +85,7 @@ from datetime import datetime
 
 from logging_.logging_ import logger_info
 from mysql_.mysql_ import mysql_get_db_async
+from tool_.tool_cli import ToolArgumentParser
 
 # Дней молчания, после которых склад объявляется заброшенным. Две недели —
 # компромисс: витрины refresh'ят еженедельными пачками, и месяц без единого
@@ -315,7 +316,7 @@ if __name__ == '__main__':
     import argparse
     import asyncio
 
-    parser = argparse.ArgumentParser(
+    parser = ToolArgumentParser(
         description='Отпечаток наполнения витрины: note — запомнить срез, report — приговор.')
     sub = parser.add_subparsers(dest='mode', required=True)
 

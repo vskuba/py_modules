@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import time
+from tool_.tool_cli import ToolArgumentParser
 
 
 def docker_compose_restart_wait(service: str, ready: str = '', timeout: float = 90.0,
@@ -140,7 +141,7 @@ def _logs_since(cid: str, since, tail: int) -> tuple:
 
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(
+    ap = ToolArgumentParser(
         description='Рестарт сервиса с ожиданием готовности и журнал по шаблону.')
     sub = ap.add_subparsers(dest='mode', required=True)
     up = sub.add_parser('restart', help='рестарт и ждать, пока сервис жив')

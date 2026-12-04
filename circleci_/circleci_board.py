@@ -39,6 +39,7 @@ import sys
 import time
 
 from circleci_.circleci_api import circleci_api_latest_jobs
+from tool_.tool_cli import ToolArgumentParser
 
 # Префикс slug'ов для `--repos`: репы называют коротким именем.
 CIRCLECI_BOARD_PREFIX = 'gh/BlackrockM/'
@@ -191,7 +192,7 @@ def _shown(status: str) -> str:
 
 
 def _cli(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[1])
+    ap = ToolArgumentParser(description=__doc__.split('\n')[1])
     ap.add_argument('targets', nargs='*', help='цели `slug:branch`')
     ap.add_argument('--repos', default='', help='репы через запятую, без префикса gh/BlackrockM/')
     ap.add_argument('--branches', default='', help='ветки через запятую — произведение с --repos')

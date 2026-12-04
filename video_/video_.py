@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import urllib.request
 from pathlib import Path
+from tool_.tool_cli import ToolArgumentParser
 
 VIDEO_FRAMES_DIR = ''  # куда по умолчанию кладутся кадры; '' — рядом с видео
 VIDEO_FACES_SIZE = 256  # сторона кропа; больший апскейл мелкого лица — самообман
@@ -125,7 +126,7 @@ def video_faces(video, out: str = '', every_sec: float = 2.0, top: int = 12,
 
 
 def video_main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='видео → кадры и лица')
+    parser = ToolArgumentParser(description='видео → кадры и лица')
     sub = parser.add_subparsers(dest='command', required=True)
 
     dur = sub.add_parser('duration', help='секунды видео')

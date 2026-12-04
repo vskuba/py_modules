@@ -14,6 +14,7 @@ PDF: какой размер страницы записан на самом д�
 import json
 import os
 import re
+from tool_.tool_cli import ToolArgumentParser
 
 SUBSET_RE = re.compile(r"^[A-Z]{6}\+")
 # Расширения по формату вложенного потока — как их понимает font_.font_.
@@ -464,7 +465,7 @@ def main() -> None:
     import json
     import sys
 
-    parser = argparse.ArgumentParser(prog="python -m pdf_.pdf_")
+    parser = ToolArgumentParser(prog="python -m pdf_.pdf_")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("info"); p.add_argument("pdf")

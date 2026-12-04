@@ -44,6 +44,7 @@ import re
 import sys
 
 from text_.text_grammar import text_grammar_blocks
+from tool_.tool_cli import ToolArgumentParser
 
 TRANSLATE_FALSEFRIEND_RULES = os.path.join(os.path.dirname(__file__), 'translate_falsefriend_ru_uk.json')
 
@@ -98,7 +99,7 @@ def translate_falsefriend_fixes(found: list[dict]) -> list[dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog='python -m translate_.translate_falsefriend',
+    ap = ToolArgumentParser(prog='python -m translate_.translate_falsefriend',
                                  description=__doc__.split('\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
     sc = sub.add_parser('scan', help='найти ложных друзей и кальки')

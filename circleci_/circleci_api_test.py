@@ -5,6 +5,8 @@
 фильтр по ветке доверять нельзя — сравниваем на месте. Сюда же цепочка
 `circleci_api_latest_jobs`, которая ищет этим же поиском.
 """
+import pytest
+
 import circleci_.circleci_api as api
 
 _SLUG = 'gh/BlackrockM/app'
@@ -102,3 +104,31 @@ def test_latest_jobs_empty_branch_returns_empty(monkeypatch):
     monkeypatch.setattr(api, 'circleci_api_get', _Get(**{_PIPE_URL: []}))
 
     assert api.circleci_api_latest_jobs(_SLUG, branch='nov') == {}
+
+
+def test_cli_underscore_variant_of_command_is_accepted(monkeypatch, capsys):
+    """`job_log` вместо `job-log` — принимается как вариант с `_`≡`-`, джоба та же."""
+    monkeypatch.setattr(api, 'circleci_api_slug', lambda path=None: 'gh/o/r')
+    seen = {}
+
+    def _log(slug, job, step='', all_steps=False):
+        seen.update(slug=slug, job=job)
+        return 'step output'
+
+    monkeypatch.setattr(api, 'circleci_api_job_log', _log)
+
+    api._cli(['job_log', '--job', '3'])
+
+    assert seen == {'slug': 'gh/o/r', 'job': 3}
+    out_err = capsys.readouterr()
+    assert 'step output' in out_err.out and 'job_log → job-log' in out_err.err
+
+
+def test_cli_wrong_command_says_did_you_mean(capsys):
+    """`job_logs` — обычный отказ (код 2) плюс `did you mean: job-log`."""
+    with pytest.raises(SystemExit) as gone:
+        api._cli(['job_logs'])
+
+    assert gone.value.code == 2
+    err = capsys.readouterr().err
+    assert 'invalid choice' in err and 'did you mean: job-log' in err

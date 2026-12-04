@@ -60,6 +60,7 @@ import re
 import subprocess
 import urllib.parse
 import urllib.request
+from tool_.tool_cli import ToolArgumentParser
 
 BASE = 'https://circleci.com/api/v2'
 BASE_V1 = 'https://circleci.com/api/v1.1/project'
@@ -302,7 +303,7 @@ def _num(value) -> int:
 
 
 def _cli(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[1])
+    ap = ToolArgumentParser(description=__doc__.split('\n')[1])
     ap.add_argument('cmd', choices=['pipelines', 'pipeline', 'workflows', 'jobs', 'job-log'])
     ap.add_argument('--slug', default='', help='gh/org/repo; пусто — из git-remote каталога')
     ap.add_argument('--branch', default='')

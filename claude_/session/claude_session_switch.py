@@ -35,6 +35,7 @@ from dsh_.dsh_motor_badge import dsh_motor_badge, dsh_motor_badge_ask
 from gnome_.gnome_window import gnome_window_activate
 from jetbrains_.jetbrains_tab import jetbrains_tab_attach, jetbrains_tab_new, jetbrains_tab_select
 from tmux_.tmux_ import tmux_focus, tmux_pane_title, tmux_window_new
+from tool_.tool_cli import ToolArgumentParser
 
 # Адрес сервера переключения: только петля.
 CLAUDE_SESSION_SWITCH_HOST = '127.0.0.1'
@@ -705,7 +706,7 @@ class _ClaudeSessionSwitchHandler(http.server.BaseHTTPRequestHandler):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='переключение сессий Claude Code через tmux')
+    parser = ToolArgumentParser(description='переключение сессий Claude Code через tmux')
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('serve').add_argument('--port', type=int, default=CLAUDE_SESSION_SWITCH_PORT)
     table = sub.add_parser('table')

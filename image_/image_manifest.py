@@ -15,6 +15,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from tool_.tool_cli import ToolArgumentParser
 
 MANIFEST = 'manifest.json'
 IMAGE_MANIFEST_SHA = 8   # первых хэшей достаточно: имя+хэш различают кадры батча
@@ -78,7 +79,7 @@ def image_manifest_find(target, name='', sha='', since='', until='', **fields):
 
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(prog='image_manifest',
+    ap = ToolArgumentParser(prog='image_manifest',
                                  description='паспорт батча: сохранить/найти')
     sub = ap.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('save', help='дописать строки при создании файлов')
