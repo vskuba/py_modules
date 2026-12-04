@@ -111,8 +111,8 @@ PYTHONPATH=. python -m dsh_.dsh_board pause | resume              # рубиль
 
 Текст промпта у `ask`, `add`, `edit --text`, `new --ask` и файл `fanout` можно дать `-` —
 тогда он читается из stdin. `--json` (до или после подкоманды) — ответ JSON вместо текста,
-`--base host:port` — другой хост. Потолок ожидания ответа по умолчанию — 1800 с, общий на
-весь вызов.
+`--base host:port` — другой хост. Потолок ожидания ответа по умолчанию — 3 ч (10800 с, `DSH_BOARD_WAIT_TIMEOUT`),
+общий на весь вызов.
 
 Проект ставит её своей командой одной строкой — claude-shell: `dsh-board`
 (`src/dsh/dsh_board.py` зовёт `dsh_board_cli_main`).
