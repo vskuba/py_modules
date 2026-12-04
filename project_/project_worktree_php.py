@@ -351,7 +351,8 @@ def _php_digest(suite: str, output: str, code: int, filt: str = '') -> dict:
         bad = re.search(r'([\d,]+) errors? found', output)
         failures = re.findall(r'^(\S+\.php:\d+):\d+ (error \w+)', output, re.M)[:20]
         failed = int(bad.group(1).replace(',', '')) if bad else 0
-        passed = 1 if not bad and 'No errors detected' in output else 0
+        # разные версии psalm пишут то 'No errors detected', то 'No errors found!'
+        passed = 1 if not bad and re.search(r'No errors (detected|found)', output) else 0
         digest = (f'psalm: ошибок {failed}' if bad else
                   'psalm: чисто' if passed else 'psalm: прогон сломался — смотри журнал')
     broken = 'не разобран' in digest or 'сломался' in digest
