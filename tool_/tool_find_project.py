@@ -21,6 +21,11 @@
 котором человек и спрашивает. Поэтому поверх ранжированного списка ставятся свои находки,
 которых в нём нет, — см. `local()`.
 
+Многошаговый запрос («…, потом …») база отвечает цепочкой, как `tool_find_steps`: тот же
+закон для всех входов. Свои находки участвуют в шагах на равных с общими: запись местного
+индекса, которой цепочка не умеет читать (`kind`/`where`/`coverage`), база дописывает их на
+лету (`_chain_hit`). Плоский список остаётся по флагу `--flat`.
+
 ⚠⚠ Класс написан заранее, до второго наследника: `docs/code_rules.md` §4.2 зовёт
 абстракцию на третьем повторе, а здесь это **база запланированного семейства** — у каждого
 проекта со своими инструментами будет свой поиск словами, наследующий этот класс, и это
@@ -51,6 +56,12 @@ if __package__ in (None, ''):
 # `tool_find_text`/`tool_find_map_text` — второй реализации формата здесь нет.
 from tool_.tool_find import (TOOL_FIND_LIMIT, TOOL_FIND_WEAK, _roots, _roots_line,
                              tool_find, tool_find_map, tool_find_map_text, tool_find_text)
+
+# Цепочка берётся у `tool_find_steps` как есть: нарезка шагов, голосование формулировок и
+# формат шагов — его; второй реализации здесь нет. Задача базы — подставить в `search`
+# свой поиск (чтобы находки местных модулей участвовали в шагах) и дописать своей находке
+# поля, которые цепочка читает (`_chain_record`).
+from tool_.tool_find_steps import tool_find_steps, tool_find_steps_split, tool_find_steps_text
 
 # Сколько своих находок ставить над делегированным выводом. ⚠ Мало: первое читают
 # первыми, и местный индекс, поставивший десяток своих модулей, заглушил бы готовый
@@ -157,6 +168,70 @@ class ToolFindProject(ABC):
 
         return mine + shared
 
+    def _chain(self, query: str) -> dict | None:
+        """Цепочка для многошагового запроса: `tool_find_steps` поверх поиска проекта; None, если шаг один.
+
+        Тот же закон, что у общего слоя: `tool_find_steps_split` даёт больше одного шага —
+        запрос многошаговый, и отвечать надо цепочкой, а не мешком слов, где слова одного
+        шага топят другой (`tool_find_steps`). Один шаг — None: выдача остаётся обычным
+        ранжированным списком, байт в байт как была.
+
+        Пошаговый поиск — не `search()`, а `_halves` с обёрткой `_chain_hit`: цепочка зовёт
+        поиск несколько раз на шаг (формулировки, проверка частей при мягкой нарезке), а
+        `search()` на каждый вызов пишет запись в журнал — цепочка записала бы один запрос
+        раз десять. Журнал цепочки — по событию на шаг, как делает `tool_find_steps`, его
+        ведёт `main()`.
+
+        ⚠ Общий слой, который не позвался ни на одном шаге, говорит причину один раз в
+        `stderr`: цепочка, где все шаги закрыты только своим индексом, без этой строки
+        выглядела бы удачным ответом.
+        """
+        failed: list[Exception] = []
+
+        def probe(text: str, limit: int) -> list[dict]:
+            mine, shared, error = self._halves(text, limit)
+            if error is not None:
+                failed.append(error)
+            return [self._chain_hit(hit) for hit in mine + shared]
+
+        if len(tool_find_steps_split(query, search=probe)) < 2:
+            return None
+
+        result = tool_find_steps(query, roots=self._roots_all(), search=probe)
+        if failed:
+            print(f'⚠ общий поиск не позвался ({failed[0]}) — в цепочке только свои находки',
+                  file=sys.stderr)
+        return result
+
+    def _chain_text(self, result: dict) -> str:
+        """Выдача цепочки: тот же `tool_find_steps_text`, плюс строка корней и упоминание `--flat`.
+
+        Формат шагов — один, общий со слоем (`tool_find_steps_text`), здесь только шапка
+        корней как в `show()` и подсказка под цепочкой: без неё человек, которому нужен
+        обычный список, не узнает, что он всё ещё есть.
+        """
+        return '\n\n'.join([
+            _roots_line(_roots(self._roots_all())[0]),
+            tool_find_steps_text(result),
+            f'Одним ранжированным списком — `{self.entry()} --flat`; там слова соседних '
+            'шагов смешивают ранжирование.'])
+
+    def _chain_hit(self, hit: dict) -> dict:
+        """Своя находка — записью цепочки; запись общего слоя (`kind` есть) возвращается как есть.
+
+        Строку шага и признак слабости цепочка строит по полям `kind`/`where`/`coverage`,
+        которых у записей местного индекса нет: без `kind` формат шага падает, а шаг,
+        закрытый сильным местным модулем, считался бы слабым (в `local()` на поверхность
+        попадают только находки с `score >= strong` — покрытие их принимается полным).
+        Копия, а не правка на месте: `show()` различает свои и общие по отсутствию `kind`,
+        подменять его в выдаче нельзя.
+        """
+        if 'kind' in hit:
+            return hit
+
+        return {**hit, 'kind': 'module', 'where': _hit_path(hit, self._roots_all()),
+                'coverage': 1.0, 'weight': _score(hit, self.strong)}
+
     def _log(self, query: str, hits: list[dict]) -> None:
         """Запись поиска в журнал статистики (`tool_usage`): запрос и верхние находки-модули."""
         from tool_.tool_usage import TOOL_USAGE_HITS, tool_usage_key, tool_usage_log
@@ -207,11 +282,15 @@ class ToolFindProject(ABC):
         return '\n\n'.join(blocks)
 
     def main(self, argv=None) -> None:
-        """CLI: `<entry> «намерение» [--limit N] [--map]` — слова и флаги разбирает база.
+        """CLI: `<entry> «намерение» [--limit N] [--map] [--flat]` — слова и флаги разбирает база.
 
         Точка входа проекта: в `bin/cai find` достаточно `tool_find_project_main(CaiFind)`.
         Без слов подсказка уходит в `stderr` кодом 2 — так поиск не притворяется удавшимся
         списком.
+
+        Многошаговый запрос («…, потом …», «…; …») отвечает цепочкой шагов, как
+        `tool_find_steps`: каждый шаг ищется своим запросом и слова соседних шагов его
+        не топят. `--flat` — один ранжированный список, как было до цепочек.
         """
         import argparse
 
@@ -221,9 +300,11 @@ class ToolFindProject(ABC):
                         'сказанному словами.')
         ap.add_argument('query', nargs='*', help='что нужно сделать, обычными словами')
         ap.add_argument('--limit', type=int, default=self.limit,
-                        help='сколько кандидатов показать')
+                        help='сколько кандидатов показать (в плоском списке)')
         ap.add_argument('--map', action='store_true',
                         help='не искать, а показать карту namespace-ов и тем')
+        ap.add_argument('--flat', action='store_true',
+                        help='ответить один ранжированный список, не резать запрос на шаги')
         ns = ap.parse_args(argv)
 
         if ns.map:
@@ -235,7 +316,20 @@ class ToolFindProject(ABC):
                   f'(карта тем — {self.entry()} --map)', file=sys.stderr)
             raise SystemExit(2)
 
-        print(self.show(self.search(' '.join(ns.query), limit=ns.limit)))
+        query = ' '.join(ns.query)
+
+        if not ns.flat:
+            chain = self._chain(query)
+            if chain is not None:
+                print(self._chain_text(chain))
+                # Журнал — по событию на шаг, как у `tool_find_steps`: единым запросом
+                # цепочка не искалась, а целым запросом в журнале она выглядела бы
+                # неудачным поиском. Двойной записи нет: проб цепочки `_halves` не пишет.
+                for step in chain['steps']:
+                    self._log(step['text'], step['found'])
+                return
+
+        print(self.show(self.search(query, limit=ns.limit)))
 
     def _halves(self, query: str, cap: int) -> tuple[list[dict], list[dict], Exception | None]:
         """Две половины выдачи: свои находки (свои — в смысле «не видимые общим слоем») и общие.
