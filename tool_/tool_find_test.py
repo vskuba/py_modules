@@ -13,7 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from tool_.tool_find import TOOL_FIND_ROOTS_ENV, tool_find, tool_find_map
+from tool_.tool_find import TOOL_FIND_LIMIT, TOOL_FIND_ROOTS_ENV, tool_find, tool_find_map
+import tool_.tool_find as tf_module
+import tool_.tool_find_steps as steps_module
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -410,3 +412,54 @@ def test_yo_folds_to_ye_in_query_and_inventory(layer):
     hits = tool_find('снимок отчета', root=layer)
     hit = next(h for h in hits if h['name'] == 'ns2_report')
     assert hit['coverage'] == 1.0
+
+
+def test_cli_multi_step_answers_chain(monkeypatch, capsys):
+    """Общий CLI — тот же закон, что у проектного входа: многошаговый запрос — цепочка, не мешок слов."""
+    calls = _cli_layer(monkeypatch, {'базе': [_rec('db_query', 'db_/db_query.py')],
+                                     'консоль': [_rec('browser_open', 'browser_/browser_open.py', 4.0)]})
+
+    tf_module.main(['разовый', 'запрос', 'к', 'базе', 'потом', 'открыть', 'консоль'])
+
+    out = capsys.readouterr().out
+    assert calls == ['разовый запрос к базе', 'открыть консоль']  # не единым запросом
+    assert 'Цепочка из 2 шагов' in out and '→ db_query' in out and '→ browser_open' in out
+    assert '--flat' in out  # про плоский список сказано под цепочкой
+
+
+def test_cli_flat_flag_skips_chain(monkeypatch, capsys):
+    """`--flat` — старое поведение на том же запросе: цепочка не строится, ищется весь запрос."""
+    calls = _cli_layer(monkeypatch, {'базе': [_rec('db_query', 'db_/db_query.py')]})
+
+    tf_module.main(['разовый', 'запрос', 'к', 'базе', 'потом', 'открыть', 'консоль', '--flat'])
+
+    out = capsys.readouterr().out
+    assert calls == ['разовый запрос к базе потом открыть консоль']
+    assert 'Цепочка' not in out and '🔧 db_/db_query.py:db_query' in out
+
+
+def _cli_layer(monkeypatch, by_word):
+    """Подменный CLI-слой: выдача по слову запроса; `main` и цепочка вызывают только её."""
+    calls: list[str] = []
+
+    def fake(query, limit=TOOL_FIND_LIMIT, root=None, roots=None, tests=False):
+        calls.append(query)
+        for word, hits in by_word.items():
+            if word in query:
+                return [dict(hit) for hit in hits]
+        return []
+
+    monkeypatch.setattr(tf_module, 'tool_find', fake)
+    monkeypatch.setattr(tf_module, '_roots', lambda extra=None, root=None:
+                        ([{'base': 'pym', 'tag': 'pym', 'default': True, 'records': []}], []))
+    # Связанность областей — тесты `tool_find_steps`; здесь проверяется вход, а не выбор.
+    monkeypatch.setattr(steps_module, 'tool_find_affinity',
+                        lambda roots=None, journal=None: {'pairs': {}})
+    return calls
+
+
+def _rec(name, where, weight=5.0):
+    """Запись находки общего слоя — та форма, что отдаёт `tool_find()`."""
+    return {'kind': 'func', 'where': where, 'name': name, 'summary': f'О функции {name}',
+            'text': '', 'search': '', 'cli': False, 'line': 1,
+            'score': weight, 'coverage': 1.0, 'weight': weight}
