@@ -20,6 +20,9 @@
     python -m tool_.tool_find_affinity adb_ jira_    # оценка одной пары с разбором
     python -m tool_.tool_find_affinity               # самые связанные пары слоя
 
+Тот же обход служит и `tool_find_wraps`: какие функции общего слоя обёрнуты модулями
+проекта — проектный поиск по шагам выбирает на шаге обёртку, а не обёрнутое.
+
 ⚠ Связанность различает **области**, а не инструменты внутри одной: `ssh_put` и `ssh_x`
 она не рассудит — у них одни соседи. Это работа поиска по словам и голосования.
 ⚠ Пустой журнал не ошибка: остаются одни импорты.
@@ -83,6 +86,24 @@ def tool_find_affinity_namespace(record: dict) -> str:
     return _norm(where.replace('\\', '/').split('/')[0].split('.')[0])
 
 
+def tool_find_wraps(roots=None) -> dict:
+    """Кто что обёртывает: {(путь общего модуля, имя): путь модуля проекта}.
+
+    Нужна проектному поиску цепочкой: шаг нашёл функцию py_modules, а проект зовёт её
+    через свою обёртку — выбирать надо обёртку, а не обёрнутое. Скан — тот же, что у
+    импортов связанности (`file_walk` + AST по namespace-каталогам), только смотрит
+    импорты **из-за** корня: то, что лежит в самих корнях, проектной обёрткой не считается.
+
+    Args:
+        roots: корни проекта с namespace-подкаталогами; пусто — ничего не сканируется.
+
+    Returns:
+        dict: ключ — пара (путь общего модуля `a/b.py`, импортированное имя); при
+        импорте модуля целиком — имя `*`; обёрткой считается первый импортирующий модуль.
+    """
+    return _wraps(tuple(str(Path(r).resolve()) for r in roots or []))
+
+
 # ── приватное ──
 
 
@@ -124,6 +145,47 @@ def _imported(node) -> list:
         return [node.module.split('.')[0]]
     if isinstance(node, ast.Import):
         return [alias.name.split('.')[0] for alias in node.names]
+    return []
+
+
+@lru_cache(maxsize=8)
+def _wraps(bases: tuple) -> dict:
+    """Рёбра обёрток того же обхода, что `_imports`, но направление — из корня наружу.
+
+    Импорт области, которой в самих корнях нет, — это общий слой, которым пользуется
+    модуль корня. Имя после `import` сохраняем: это функция, а если импортируют модуль
+    целиком — `*`, обёртка тогда всего модуля. Чужие имена (стандартная библиотека)
+    попадают наравне и не мешают: в описи поиска их нет.
+    """
+    from file_.file_walk import file_walk
+    found = {}
+    for base in bases:
+        known = {p.name for p in Path(base).iterdir() if p.is_dir()}
+        for path in sorted(file_walk(base, suffixes=('.py',))):
+            rel = path.relative_to(base)
+            if len(rel.parts) < 2 or rel.parts[0] not in known:
+                continue
+            try:
+                tree = ast.parse(path.read_text(encoding='utf-8', errors='replace'))
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                for mod, name in _wrap_edges(node):
+                    if mod.split('/')[0] not in known:  # из-за корня — общий слой
+                        found.setdefault((mod, name), rel.as_posix())
+    return found
+
+
+def _wrap_edges(node) -> list:
+    """Рёбра обёртки с узла импорта: `(путь модуля, имя)`; имя `*` — модуль целиком."""
+    if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+        if '.' in node.module:  # from a.b import f — f живут в a/b.py
+            return [(node.module.replace('.', '/') + '.py', alias.name) for alias in node.names]
+        # from a import b — b либо модуль a/b.py, либо имя из пакета a: проверять здесь нечем,
+        # ключ с `*` поймает первую форму, а вторая просто никогда не совпадёт с находкой.
+        return [(f"{node.module}/{alias.name}.py", '*') for alias in node.names]
+    if isinstance(node, ast.Import):
+        return [(alias.name.replace('.', '/') + '.py', '*') for alias in node.names]
     return []
 
 

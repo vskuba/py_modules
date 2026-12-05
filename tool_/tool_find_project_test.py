@@ -329,6 +329,41 @@ def test_cli_flat_flag_keeps_list_for_multi_step_query(project, monkeypatch, cap
     assert calls == ['разовый запрос к базе потом какой CI собирает']  # один раз, целиком
 
 
+def test_cli_chain_step_prefers_project_wrapper(project, monkeypatch, capsys):
+    """Шаг выбрал обёрнутую функцию общего слоя — выбирают модуль проекта, адрес — в `wraps:`.
+
+    Обёртка участвует шагом как обычная проектная запись (с `run`); скан импортов
+    берётся у `tool_find_wraps` по корням проекта. Функция без обёртки в проекте
+    остаётся как есть — перестановки из головы здесь не бывает.
+    """
+    _write(project / 'logs_/logs_.py', '''
+        def logs_count(env):
+            """Сколько строк в логах за смену."""
+            from opensearch_.opensearch_ import opensearch_count
+    ''')
+    _layer_by(monkeypatch, {
+        'посчитать ошибки в логах': [_shared('opensearch_count', 'opensearch_/opensearch_.py',
+                                             weight=5.0),
+                                     {**_shared('logs_count', 'logs_/logs_.py', weight=2.0),
+                                      'run': 'bin/cai logs_.logs_count'}],
+        'найти файлы билда': [_shared('circleci_api_pipelines', 'circleci_/circleci_api.py')]})
+    _offline_affinity(monkeypatch)
+
+    _Finder([project]).main(['посчитать', 'ошибки', 'в', 'логах', 'потом', 'найти', 'файлы',
+                             'билда'])
+
+    out = capsys.readouterr().out
+    assert '→ logs_count' in out                                   # шаг закрыт обёрткой
+    assert 'wraps: opensearch_/opensearch_.py:opensearch_count' in out
+    assert 'запуск: bin/cai logs_.logs_count' in out              # чем звать, а не только имя
+    assert '→ circleci_api_pipelines' in out                      # без обёртки — как было
+    assert out.count('wraps:') == 1
+
+    _Finder([project]).main(['посчитать', 'ошибки', 'в', 'логах', 'потом', 'найти', 'файлы',
+                             'билда', '--flat'])
+    assert 'Цепочка' not in capsys.readouterr().out               # плоский путь обёрток не знает
+
+
 def test_main_helper_wires_project_entry_in_three_lines(project, monkeypatch, capsys):
     """`tool_find_project_main(класс)` — тот же CLI, что `класс().main()`: проект пишет два слова."""
     calls = _layer(monkeypatch, [_shared('db_query', 'db_/db_query.py')])
