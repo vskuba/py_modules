@@ -9,6 +9,8 @@
 httpx>=0.28
 requests>=2.32
 beautifulsoup4>=4.13
+# markdown → Confluence storage: confluence_ публикует .md-файлы страницами
+markdown>=3.10
 
 # конфиг: config/ грузит .env и .env.local проекта
 python-dotenv>=1.0
