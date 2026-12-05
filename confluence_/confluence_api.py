@@ -35,6 +35,9 @@ scopes) Confluence видит сразу; scoped — только с confluence-
 * `confluence_api_search` — CQL-поиск.
 * `confluence_api_storage_text` — storage XHTML → текст.
 * `confluence_api_page_create` / `confluence_api_page_update` / `confluence_api_attach` — создать, обновить страницу и приложить файлы (публикация — только по просьбе).
+* `confluence_api_page_appearance` — ширина страницы (полные свойства, идемпотентно).
+* `confluence_api_markdown_storage` / `confluence_api_markdown_title` — markdown → storage XHTML и заголовок из H1.
+* `confluence_api_markdown_publish` — опубликовать .md-файл как страницу (создать или обновить).
 
 CLI:
 
@@ -42,10 +45,13 @@ CLI:
     python -m confluence_.confluence_api tree CAS
     python -m confluence_.confluence_api export CAS /tmp/cas
     python -m confluence_.confluence_api search 'space = CAS AND text ~ "payout"'
+    python -m confluence_.confluence_api publish doc.md --space CAS --parent 1019904001
+    python -m confluence_.confluence_api publish doc.md --page 777 --dry
 
 `--root` — каталог проекта с `.env.local` (по умолчанию текущий).
 """
 import argparse
+import html
 import json
 import os
 import re
@@ -185,9 +191,7 @@ def confluence_api_page_create(space_key: str, parent_id: str, title: str, stora
         'spaceId': space['id'], 'status': 'current', 'title': title, 'parentId': str(parent_id),
         'body': {'representation': 'storage', 'value': storage}}, env=env, product='confluence')
     if appearance:
-        for key in ('content-appearance-draft', 'content-appearance-published'):
-            jira_api_request('POST', f"wiki/api/v2/pages/{page['id']}/properties",
-                             body={'key': key, 'value': appearance}, env=env, product='confluence')
+        confluence_api_page_appearance(page['id'], appearance, env)
     return page
 
 
@@ -207,6 +211,33 @@ def confluence_api_page_update(page_id: str, storage: str, title: str = '', mess
         env=env, product='confluence')
 
 
+def confluence_api_page_appearance(page_id: str, appearance: str = 'full-width',
+                                   env: dict | None = None) -> dict:
+    """Ширину страницы (`full-width` / `fixed-width`) — идемпотентно, обоим свойствам.
+
+    Ширина — не разметка, а свойства `content-appearance-draft` и `content-appearance-published`;
+    без них страница узкая, по центру. Существующее другое значение получает новую версию (PUT),
+    отсутствующее — POST; равное целевому не трогается вовсе.
+
+    Возвращает `{ключ свойства: значение}` после изменений.
+    """
+    env = env or jira_api_env()
+    props = _confluence_get(f'wiki/api/v2/pages/{page_id}/properties', None, env).get('results', [])
+    for key in ('content-appearance-draft', 'content-appearance-published'):
+        prop = next((p for p in props if p.get('key') == key), None)
+        if prop and prop.get('value') == appearance:
+            continue
+        if prop:
+            jira_api_request('PUT', f"wiki/api/v2/pages/{page_id}/properties/{prop['id']}", body={
+                'key': key, 'value': appearance,
+                'version': {'number': int(prop.get('version', {}).get('number', 0)) + 1}},
+                env=env, product='confluence')
+        else:
+            jira_api_request('POST', f'wiki/api/v2/pages/{page_id}/properties',
+                             body={'key': key, 'value': appearance}, env=env, product='confluence')
+    return {key: appearance for key in ('content-appearance-draft', 'content-appearance-published')}
+
+
 def confluence_api_attach(page_id: str, paths: list, env: dict | None = None) -> list:
     """Приложить файлы к странице; вернёт вложения (`id`, `title`).
 
@@ -218,6 +249,84 @@ def confluence_api_attach(page_id: str, paths: list, env: dict | None = None) ->
     result = jira_api_request('POST', f'wiki/rest/api/content/{page_id}/child/attachment',
                               env=env, timeout=60, raw=raw, headers=headers, product='confluence')
     return (result or {}).get('results', [])
+
+
+def confluence_api_markdown_storage(md: str) -> str:
+    """Markdown → Confluence storage XHTML: таблицы, fenced code, вложенные списки.
+
+    Движок — python-markdown (`markdown` импортируется внутри функции — нужен только
+    для публикации), расширения `tables`, `fenced_code`, `sane_lists`, вывод — XHTML.
+    Fenced-блоки (```lang) становятся макросом `code` с параметром `language` (без него
+    код едет обычным текстом); `<pre><code>` без языка — тот же макрос без параметра.
+    Инлайн-код остаётся `<code>`. Результат — well-formed XML: битый storage
+    Confluence отклоняет при сохранении.
+    """
+    import markdown
+
+    body = markdown.markdown(md, extensions=['tables', 'fenced_code', 'sane_lists'],
+                             output_format='xhtml')
+    return _CONFLUENCE_FENCE_RE.sub(_confluence_code_macro, body)
+
+
+def confluence_api_markdown_title(md: str) -> tuple[str, str]:
+    """Заголовок из первой непустой строки `# Title` и markdown без неё (с левым сдвигом).
+
+    Без H1 первой строкой — `('', md)`: заголовок тогда берут параметром.
+    """
+    lines = md.split('\n')
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        match = re.fullmatch(r'#\s+(.*\S)', line.strip())
+        if match:
+            return match.group(1), '\n'.join(lines[i + 1:]).lstrip()
+        break
+    return '', md
+
+
+def confluence_api_markdown_publish(source: str, space_key: str = '', parent_id: str = '',
+                                    page_id: str = '', title: str = '',
+                                    appearance: str = 'full-width', message: str = '',
+                                    env: dict | None = None) -> dict:
+    """Опубликовать Markdown-файл (или сам markdown) как страницу: создать или обновить.
+
+    ⚠ Публикация: страницу увидят все, кому видно пространство, — звать только по просьбе.
+    Ширина по умолчанию `full-width` — узкие страницы по центру не нужны; `appearance=''` —
+    не трогать текущую.
+
+    `source` — путь к .md-файлу или markdown текстом (файл, если `os.path.isfile`).
+    Заголовок: явный `title`, иначе H1 из текста (тогда он убран из тела), при
+    обновлении без них — прежний. Ровно один адресат: `page_id` (id или ссылка) —
+    обновить, `space_key` + `parent_id` — создать под родителем.
+
+    Возвращает `{'id', 'title', 'url', 'action': 'created'|'updated'}`.
+
+    Raises:
+        ValueError: адресат не один (или ни одного), либо у новой страницы нет заголовка.
+    """
+    env = env or jira_api_env()
+    if bool(page_id) == bool(space_key and parent_id):
+        raise ValueError('нужен ровно один адресат: `page_id` (обновить) '
+                         'или `space_key` с `parent_id` (создать)')
+    md = _confluence_md_text(source)
+    md_title, body = confluence_api_markdown_title(md)
+    title = title or md_title
+    storage = confluence_api_markdown_storage(body)
+    if page_id:
+        page_id = confluence_api_page_id(page_id)
+        page = confluence_api_page_update(page_id, storage, title=title, message=message, env=env)
+        if appearance:
+            confluence_api_page_appearance(page_id, appearance, env)
+        action = 'updated'
+    else:
+        if not title:
+            raise ValueError('заголовка нет: в тексте нет H1 строки `# Title`, а `title` не задан')
+        page = confluence_api_page_create(space_key, confluence_api_page_id(parent_id), title,
+                                         storage, env=env, appearance=appearance)
+        action = 'created'
+    page_id = str(page.get('id') or page_id)
+    url = f"{env['url']}/wiki/pages/viewpage.action?pageId={page_id}" if env.get('url') else ''
+    return {'id': page_id, 'title': page.get('title') or title, 'url': url, 'action': action}
 
 
 def confluence_api_storage_text(storage: str) -> str:
@@ -310,6 +419,26 @@ def _confluence_children(node) -> str:
     return ''.join(_confluence_node(c) for c in node.children)
 
 
+_CONFLUENCE_FENCE_RE = re.compile(r'<pre><code(?: class="language-([^"\s]+)")?>(.*?)</code></pre>', re.S)
+
+
+def _confluence_code_macro(match) -> str:
+    """`<pre><code class="language-X">` из fenced_code → макрос `code` с CDATA."""
+    lang, code = match.group(1), html.unescape(match.group(2))
+    code = code.replace(']]>', ']]]]><![CDATA[>')  # `]]>` закрыл бы CDATA раньше времени
+    param = f'<ac:parameter ac:name="language">{lang}</ac:parameter>' if lang else ''
+    return (f'<ac:structured-macro ac:name="code">{param}'
+            f'<ac:plain-text-body><![CDATA[{code}]]></ac:plain-text-body></ac:structured-macro>')
+
+
+def _confluence_md_text(source: str) -> str:
+    """Markdown из `source`: содержимое файла, если это путь к нему, иначе сама строка."""
+    if os.path.isfile(source):
+        with open(source) as fh:
+            return fh.read()
+    return source
+
+
 def _confluence_main():
     parser = ToolArgumentParser(description='Confluence Cloud: страница, дерево, выгрузка, поиск.')
     parser.add_argument('--root', default='.', help='каталог проекта с .env.local')
@@ -325,10 +454,25 @@ def _confluence_main():
     p_search = sub.add_parser('search', help='CQL-поиск')
     p_search.add_argument('cql')
     p_search.add_argument('--limit', type=int, default=50)
+    p_publish = sub.add_parser('publish', help='опубликовать Markdown-файл как страницу')
+    p_publish.add_argument('file', help='.md-файл или markdown текстом')
+    p_publish.add_argument('--space', default='', help='ключ пространства (создание)')
+    p_publish.add_argument('--parent', default='', help='родитель: id или ссылка (создание)')
+    p_publish.add_argument('--page', default='', help='страница: id или ссылка (обновление)')
+    p_publish.add_argument('--title', default='', help='заголовок вместо H1 из файла')
+    p_publish.add_argument('--width', default='full-width', choices=['full-width', 'fixed-width', 'none'],
+                           help='ширина страницы; none — не трогать')
+    p_publish.add_argument('--message', default='', help='комментарий к версии (обновление)')
+    p_publish.add_argument('--dry', action='store_true', help='заголовок и storage XHTML, без запросов к API')
     args = parser.parse_args()
 
-    env = jira_api_env(args.root)
     try:
+        if args.cmd == 'publish' and args.dry:
+            md_title, body = confluence_api_markdown_title(_confluence_md_text(args.file))
+            print(f'title: {args.title or md_title}')
+            print(confluence_api_markdown_storage(body))
+            return
+        env = jira_api_env(args.root)
         if args.cmd == 'page':
             page = confluence_api_page(args.page, env)
             print(json.dumps(page, ensure_ascii=False, indent=2) if args.json
@@ -341,7 +485,13 @@ def _confluence_main():
         elif args.cmd == 'search':
             for r in confluence_api_search(args.cql, args.limit, env):
                 print(f"{r['id']}\t{r['space']}\t{r['title']}\t{r['excerpt'][:120]}")
-    except RuntimeError as err:
+        elif args.cmd == 'publish':
+            result = confluence_api_markdown_publish(
+                args.file, space_key=args.space, parent_id=args.parent, page_id=args.page,
+                title=args.title, appearance='' if args.width == 'none' else args.width,
+                message=args.message, env=env)
+            print(f"{result['action']} {result['id']} {result['url']}")
+    except (RuntimeError, ValueError) as err:
         sys.exit(f'confluence: {err}')
 
 
