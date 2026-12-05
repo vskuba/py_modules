@@ -110,12 +110,31 @@ def test_latest_jobs_empty_branch_returns_empty(monkeypatch):
 
 
 def test_latest_jobs_marks_workflow_404_with_pipeline_card(monkeypatch):
-    """404 на workflow приходит с карточкой пайплайна на исключении — по ней
-    ждущие отличают свежий пайплайн (пережидать) от старого (поднимать)."""
+    """404 на workflow приходит с карточкой пайплайна на исключении — наличие
+    карточки говорит ждущим: пайплайн есть, workflow ещё не читаются (lag)."""
     def fake_get(path, params=None, **over):
         if path.endswith('/workflow'):
             raise api.CircleCiNotFound(404, f'https://circleci.com/api/v2/{path}',
                                        '{"message":"Pipeline run not found"}')
+        return {'items': [_MASTER_PIPE]}
+
+    monkeypatch.setattr(api, 'circleci_api_get', fake_get)
+
+    with pytest.raises(api.CircleCiNotFound) as bad:
+        api.circleci_api_latest_jobs(_SLUG, branch='master')
+
+    assert bad.value.pipeline['id'] == 'pipe-686'
+
+
+def test_latest_jobs_marks_jobs_404_with_pipeline_card(monkeypatch):
+    """404 с `workflow/<uuid>/job` — та же история: исключение тоже с карточкой,
+    иначе ждущий примет lag за отказ по чужому эндпоинту и выбросит трейсбэк."""
+    def fake_get(path, params=None, **over):
+        if path.endswith('/job'):
+            raise api.CircleCiNotFound(404, f'https://circleci.com/api/v2/{path}',
+                                       '{"message":"Pipeline run not found"}')
+        if path.endswith('/workflow'):
+            return {'items': [{'id': 'wf-1', 'name': 'build', 'status': 'running'}]}
         return {'items': [_MASTER_PIPE]}
 
     monkeypatch.setattr(api, 'circleci_api_get', fake_get)

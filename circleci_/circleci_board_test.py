@@ -1,15 +1,15 @@
-"""Тесты `circleci_board` — офлайн: API подменён, сеть не трогается.
+"""Тесты `circleci_board` — офлайн: API подменён, сеть и gh не трогается.
 
 Ценность доски целиком в решениях, их и проверяем: вердикт по статусам
 workflow (spawned `build-n-deploy` не даёт закрыть цель рано), ранжирование
-кодов выхода, цикл ожидания (строка на перемену, остановка на hold, таймаут)
-и пережидание 404 «Pipeline run not found» на свежем пайплайне — гонки или
-отставания API в дни инцидентов.
+кодов выхода, цикл ожидания (строка на перемену, остановка на hold, таймаут),
+пережидание 404 «Pipeline run not found» — гонки или отставания API в дни
+инцидентов — и запасной источник статусов, GitHub-статусы коммита, когда
+CircleCI API пайплайны не отдаёт.
 """
 import itertools
 import json
 import time
-from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -20,6 +20,16 @@ from circleci_.circleci_board import (circleci_board_exit, circleci_board_line,
                                       circleci_board_targets, circleci_board_wait)
 
 
+@pytest.fixture(autouse=True)
+def _gh_unavailable(monkeypatch):
+    """Запасной источник по умолчанию выключен: тесты офлайн, gh не дёргаем.
+    Тестам фолбэка подменять приходится самому."""
+    def boom(sha, repo='', repo_dir='.'):
+        raise RuntimeError('gh в тесте не вызывается')
+
+    monkeypatch.setattr(board, 'commit_status_checks', boom)
+
+
 def _got(number: int = 687, sha: str = 'a1b2c3d4e5f6', **workflows) -> dict:
     """Пайплайн таким, каким его отдаёт `circleci_api_latest_jobs` (подмена API)."""
     return {'number': number, 'state': 'running', 'revision': sha,
@@ -27,15 +37,23 @@ def _got(number: int = 687, sha: str = 'a1b2c3d4e5f6', **workflows) -> dict:
 
 
 def _wf404(url: str = 'https://circleci.com/api/v2/pipeline/p-1/workflow',
-           age: float = 0.0, number: int = 687) -> Exception:
+           age: float = 0.0, number: int = 687,
+           revision: str = 'a1b2c3d4e5f6') -> Exception:
     """404 «Pipeline run not found», каким его поднимает `circleci_api_latest_jobs`:
-    с карточкой пайплайна, живущего `age` секунд, — по ней и отличают гонку."""
+    с карточкой пайплайна, живущего `age` секунд, — наличие карточки и отличает
+    lag от отказа по чужому эндпоинту."""
     err = api.CircleCiNotFound(404, url, '{"message":"Pipeline run not found"}')
     err.pipeline = {'id': 'p-1', 'number': number, 'state': 'running',
-                    'vcs': {'branch': 'dev', 'revision': 'a1b2c3d4e5f6'},
-                    'created_at': (datetime.now(timezone.utc)
-                                   - timedelta(seconds=age)).isoformat().replace('+00:00', 'Z')}
+                    'vcs': {'branch': 'dev', 'revision': revision},
+                    'created_at': (time.time() - age)}
     return err
+
+
+def _gh_states(**jobs) -> dict:
+    """Ответ `commit_status_checks`: джобы под контекстом `ci/circleci: <джоба>`."""
+    return {'sha': 'a1b2c3d4e5f6', 'state': 'pending', 'branch_head': '',
+            'checks': {f'ci/circleci: {n}': {'state': s, 'target_url': ''}
+                       for n, s in jobs.items()}}
 
 
 def _raises(seq: list):
@@ -229,8 +247,10 @@ def test_wait_waits_out_incident_lag_until_timeout(monkeypatch, capsys):
     assert capsys.readouterr().err.count('CircleCI API lags') == 1
 
 
-def test_wait_workflow_404_of_old_pipeline_raises(monkeypatch):
-    """Пайплайн старше окна ожидания — 404 не гонка свежего: летит сразу."""
+def test_wait_workflow_404_of_old_pipeline_waits_too(monkeypatch):
+    """Возраст пайплайна — не довод: инцидент «Issues with loading pipeline
+    data» переживается часами, 404 с карточкой пайплайна ждём до timeout,
+    а не выбрасываем на первом тике, проживи пайплайн хоть 25, хоть 50 минут."""
     calls = []
 
     def fake(slug, branch):
@@ -239,10 +259,13 @@ def test_wait_workflow_404_of_old_pipeline_raises(monkeypatch):
 
     monkeypatch.setattr(board, 'circleci_api_latest_jobs', fake)
     monkeypatch.setattr(time, 'sleep', lambda s: None)
-    with pytest.raises(api.CircleCiNotFound):
-        circleci_board_wait([('gh/BlackrockM/app', 'dev')],
-                            timeout=100, interval=0, emit=lambda row: None)
-    assert len(calls) == 1
+    clock = itertools.count(0, 3)
+    monkeypatch.setattr(time, 'monotonic', lambda: next(clock))
+    rows, timed_out = circleci_board_wait([('gh/BlackrockM/app', 'dev')],
+                                          timeout=5, interval=0, emit=lambda row: None)
+    assert timed_out and len(calls) >= 2  # не один тик с трейсбэком, а цикл до окна
+    assert rows[0]['state'] == board.CIRCLECI_BOARD_LAG
+    assert circleci_board_exit(rows) == 3
 
 
 def test_wait_other_404_raises_at_once(monkeypatch):
@@ -268,11 +291,13 @@ def test_snapshot_without_wait_fresh_pipeline_404_is_pending(monkeypatch):
     assert 'нет пайплайнов' not in line and '#687' in line and '[pending (CircleCI API lag)]' in line
 
 
-def test_snapshot_without_wait_old_pipeline_404_raises(monkeypatch):
-    """Пайплайн старше окна — 404 не lag: летит сразу и в одиночном снимке."""
+def test_snapshot_without_wait_old_pipeline_404_is_pending(monkeypatch):
+    """Возраст пайплайна не меняет сути: 404 с его карточкой — lag и в
+    одиночном снимке, строка называет пайплайн, а не трейсбэк."""
     monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises([_wf404(age=99999)]))
-    with pytest.raises(api.CircleCiNotFound):
-        circleci_board_snapshot([('gh/BlackrockM/app', 'dev')])
+    rows = circleci_board_snapshot([('gh/BlackrockM/app', 'dev')])
+    assert rows[0]['state'] == board.CIRCLECI_BOARD_LAG and rows[0]['number'] == 687
+    assert circleci_board_exit(rows) == 3
 
 
 def test_snapshot_pipeline_with_empty_workflow_list_is_not_missing(monkeypatch):
@@ -282,6 +307,147 @@ def test_snapshot_pipeline_with_empty_workflow_list_is_not_missing(monkeypatch):
     rows = circleci_board_snapshot([('gh/BlackrockM/app', 'dev')])
     assert rows[0]['state'] == board.CIRCLECI_BOARD_LAG and rows[0]['number'] == 687
     assert 'нет пайплайнов' not in circleci_board_line(rows[0])
+
+
+# ── запасной источник: GitHub-статусы коммита ──
+
+def test_gh_jobs_maps_only_circleci_contexts(monkeypatch):
+    """Берутся только контексты `ci/circleci: <джоба>` — чужие check'и мимо;
+    состояния GitHub переводятся на язык доски; gh зовётся по org/repo и полному sha."""
+    seen = {}
+
+    def fake(sha, repo='', repo_dir='.'):
+        seen['call'] = (sha, repo)
+        return {'sha': sha, 'state': 'pending', 'branch_head': '',
+                'checks': {'ci/circleci: build': {'state': 'success', 'target_url': ''},
+                           'ci/circleci: tests': {'state': 'pending', 'target_url': ''},
+                           'ci/circleci: deploy': {'state': 'failure', 'target_url': ''},
+                           'ci/circleci: odd': {'state': 'weird', 'target_url': ''},
+                           'setup-app/check': {'state': 'success', 'target_url': ''}}}
+
+    monkeypatch.setattr(board, 'commit_status_checks', fake)
+    assert board.circleci_board_gh_jobs('gh/BlackrockM/app', 'a1b2c3d4e5f6') == {
+        'build': 'success', 'tests': 'running', 'deploy': 'failed', 'odd': 'running'}
+    assert seen['call'] == ('a1b2c3d4e5f6', 'BlackrockM/app')
+
+
+def test_gh_jobs_absent_where_gh_does_not_apply():
+    """Не GitHub (bitbucket) или пустой sha — запасного источника нет, gh не дёргается."""
+    assert board.circleci_board_gh_jobs('bb/org/app', 'a1b2c3d4e5f6') == {}
+    assert board.circleci_board_gh_jobs('gh/org/app', '') == {}
+
+
+def test_lag_row_falls_back_to_github_statuses(monkeypatch):
+    """CircleCI API молчит (404 workflow), gh-статусы живые: строка цели — по
+    ним, а не `pending (CircleCI API lag)` впустую; пайплайн назван номером."""
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises([_wf404()]))
+    monkeypatch.setattr(board, 'commit_status_checks', lambda *a, **kw:
+                        _gh_states(build='pending', tests='pending', deploy='pending'))
+    rows = circleci_board_snapshot([('gh/BlackrockM/app', 'dev')])
+    assert rows[0]['workflows'] == {'build': 'running', 'tests': 'running',
+                                    'deploy': 'running'}
+    assert rows[0]['state'] == 'running' and rows[0]['number'] == 687
+    line = circleci_board_line(rows[0])
+    assert 'build=running' in line and '#687' in line and 'нет пайплайнов' not in line
+
+
+def test_gh_status_failure_is_target_failure(monkeypatch):
+    """gh доложил провал джобы — цель `failed`, код выхода 4, а не lag до timeout."""
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises([_wf404()]))
+    monkeypatch.setattr(board, 'commit_status_checks', lambda *a, **kw:
+                        _gh_states(build='failure', tests='success', deploy='success'))
+    rows = circleci_board_snapshot([('gh/BlackrockM/app', 'dev')])
+    assert rows[0]['state'] == 'failed' and circleci_board_exit(rows) == 4
+
+
+def test_snapshot_empty_workflow_list_also_asks_github(monkeypatch):
+    """И в гонке без 404 (пустой список workflow) запасной источник тот же."""
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', lambda slug, branch: _got())
+    monkeypatch.setattr(board, 'commit_status_checks', lambda *a, **kw:
+                        _gh_states(build='success'))
+    rows = circleci_board_snapshot([('gh/BlackrockM/app', 'dev')])
+    assert rows[0]['workflows'] == {'build': 'success'} and rows[0]['state'] == 'success'
+
+
+def test_wait_finishes_on_github_statuses_without_circleci_recovery(monkeypatch):
+    """Ждущее ожидание доводится до финала по gh-статусам, не дожидаясь, пока
+    CircleCI API очнётся: pending → success, exit 0, ни одного трейсбэка."""
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', _raises([_wf404()]))
+    rounds = itertools.count(0, 2)  # по цели за круг; круг 0 — идёт, круг 2+ — success
+
+    def fake(sha, repo='', repo_dir='.'):
+        done = next(rounds) > 0
+        return _gh_states(build='success', tests='success',
+                          **{'deploy': 'success' if done else 'pending'})
+
+    monkeypatch.setattr(board, 'commit_status_checks', fake)
+    monkeypatch.setattr(time, 'sleep', lambda s: None)
+    emitted = []
+    rows, timed_out = circleci_board_wait([('gh/BlackrockM/app', 'dev')],
+                                          timeout=100, interval=0, emit=emitted.append)
+    assert not timed_out and rows[0]['state'] == 'success'
+    assert circleci_board_exit(rows) == 0
+    assert [r['state'] for r in emitted] == ['running', 'success']
+
+
+# ── инцидент 2026-12-04 19:54: обе цели в lag, --wait, трейсбэк и ранний выход ──
+
+def test_incident_cli_two_targets_waits_to_timeout_without_traceback(monkeypatch, capsys):
+    """Тот самый прогон 2026-12-04 19:54: `--wait` по dev+staging, CircleCI API
+    отдаёт 404 «Pipeline run not found» на workflow пайплайна #523, gh недоступен.
+    Ни трейсбэка, ни «выхода сразу»: цели pending, цикл держит до timeout, rc 3."""
+    def fake_jobs(slug, branch):
+        raise _wf404(url=f'https://circleci.com/api/v2/pipeline/p-{branch}/workflow',
+                     number=523, age=3600, revision='928350abcdef9')
+
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', fake_jobs)
+    monkeypatch.setattr(time, 'sleep', lambda s: None)
+    clock = itertools.count(0, 7)
+    monkeypatch.setattr(time, 'monotonic', lambda: next(clock))
+    with pytest.raises(SystemExit) as stop:
+        board._cli(['gh/BlackrockM/cashier-service-deposit:dev',
+                    'gh/BlackrockM/cashier-service-deposit:staging',
+                    '--wait', '--timeout', '10', '--interval', '0'])
+    assert stop.value.code == 3  # не 1 с трейсбэком
+    out = capsys.readouterr()
+    assert 'Traceback' not in out.err and 'Pipeline run not found' not in out.err
+    assert out.err.count('CircleCI API lags') == 2  # по разу на цель, не каждым тиком
+    assert '928350a' in out.out and '#523' in out.out
+    assert out.out.count('pending (CircleCI API lag)') == 2
+
+
+def test_incident_cli_waits_and_exits_zero_via_github_statuses(monkeypatch, capsys):
+    """Тот же прогон, но gh жив (как на инциденте и было): доска ждёт, ведёт
+    цели по build/tests/deploy из GitHub-статусов и выходит 0, когда все
+    джобы success, — не дождавшись, пока CircleCI API отдаст пайплайн."""
+    def fake_jobs(slug, branch):
+        raise _wf404(url=f'https://circleci.com/api/v2/pipeline/p-{branch}/workflow',
+                     number=523, age=3600, revision='928350abcdef9')
+
+    monkeypatch.setattr(board, 'circleci_api_latest_jobs', fake_jobs)
+    calls = []
+
+    def fake_gh(sha, repo='', repo_dir='.'):
+        calls.append((sha, repo))
+        done = len(calls) >= 3  # первый круг (обе цели) — ещё идёт, второй — success
+        return _gh_states(build='success' if done else 'pending',
+                          tests='success' if done else 'pending',
+                          deploy='success' if done else 'pending')
+
+    monkeypatch.setattr(board, 'commit_status_checks', fake_gh)
+    monkeypatch.setattr(time, 'sleep', lambda s: None)
+    with pytest.raises(SystemExit) as stop:
+        board._cli(['gh/BlackrockM/cashier-service-deposit:dev',
+                    'gh/BlackrockM/cashier-service-deposit:staging',
+                    '--wait', '--interval', '0'])
+    assert stop.value.code == 0
+    out = capsys.readouterr()
+    assert 'Traceback' not in out.err
+    assert out.err.count('CircleCI API lags') == 2
+    assert '#523' in out.out and '928350a' in out.out
+    assert 'deploy=success' in out.out and 'build=success' in out.out
+    assert all(s == '928350abcdef9' and r == 'BlackrockM/cashier-service-deposit'
+               for s, r in calls)
 
 
 # ── инцидент 2026-12-04 18:25: свежий пайплайн, workflow 404, первый снимок ──

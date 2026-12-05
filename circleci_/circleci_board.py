@@ -16,6 +16,9 @@
   ещё не отдаёт, — вердикт `pending (CircleCI API lag)`, а не «нет пайплайнов».
 * `circleci_board_state(workflows)` — вердикт по статусам workflow: `success` /
   `failed` / `hold` / `running` / `empty`.
+* `circleci_board_gh_jobs(slug, revision)` — запасной источник, когда workflow
+  нечитаемы: GitHub-статусы коммита (`ci/circleci: <джоба>`), которые CircleCI
+  докладывает исправно и в те часы, когда его собственный API молчит.
 * `circleci_board_wait(targets, ...)` — опрос до финала каждой цели, `(rows, timed_out)`.
 * `circleci_board_exit(rows)` — код выхода: 0 — всё success, 4 — есть провал,
   5 — ждёт approvals, 3 — ещё идёт или таймаут.
@@ -24,13 +27,17 @@
 считается финалом: ожидание ручного approvals — это итог, а не зависание
 (так же трактует его `circleci_release`).
 ⚠ workflow у свежего пайплайна поднимаются на секунды позже него, а в дни
-инцидентов CircleCI API отдаёт данные пайплайнов на десятки минут позже, чем
-создаёт их (status.circleci.com, «Issues with loading pipeline data»): 404
-«Pipeline run not found» на пайплайн не старше окна ожидания — вердикт
-`pending (CircleCI API lag)` в любом снимке, с номером и sha пайплайна и без
-`--wait`; `--wait` ждёт так до самого `timeout`, показав один раз заметку про
-отставание API. Строка «нет пайплайнов» — только про ветку без пайплайнов
-вовсе. 404 на старый пайплайн или с другого эндпоинта — отказ сразу.
+инцидентов CircleCI API отдаёт данные пайплайнов на десятки минут — иногда
+часы — позже, чем создаёт их (status.circleci.com, «Issues with loading
+pipeline data»). 404 «Pipeline run not found» на workflow пайплайна — lag в
+любом возрасте пайплайна: в `--wait` цель с ним pending, цикл опрашивает её
+до самого `timeout` и ни при каком раскладе не печатает трейсбэк; без `--wait`
+строка так же называет пайплайн номером и sha с lag-вердиктом. Пока workflow
+нечитаемы, статусы джоб доска берёт из GitHub-статусов ревижена
+(`circleci_board_gh_jobs`) — они выживают и в такие часы; не читается и там —
+вердикт остаётся `pending (CircleCI API lag)`. Строка «нет пайплайнов» —
+только про ветку без пайплайнов вовсе. 404 без карточки пайплайна (чужой
+эндпоинт) — отказ сразу.
 ⚠ workflow `setup` порождает `build-n-deploy` в том же пайплайне и появляется
 в списке workflow раньше порождённого: `setup=success` сам по себе ничего не
 значит — цель финальна, когда финальны **все** workflow пайплайна.
@@ -46,9 +53,9 @@ import argparse
 import json
 import sys
 import time
-from datetime import datetime, timezone
 
 from circleci_.circleci_api import CircleCiNotFound, circleci_api_latest_jobs
+from commit_.commit_status import commit_status_checks
 from tool_.tool_cli import ToolArgumentParser
 
 # Префикс slug'ов для `--repos`: репы называют коротким именем.
@@ -78,12 +85,22 @@ CIRCLECI_BOARD_BAD = ('failed', 'errored', 'error', 'canceled', 'not_run')
 # пустой список workflow. Строка при этом называет пайплайн, вердикт не финален.
 CIRCLECI_BOARD_LAG = 'pending (CircleCI API lag)'
 
-# 404 «Pipeline run not found» на пайплайн не старше окна ожидания — не отказ:
-# в дни инцидентов CircleCI (status.circleci.com, «Issues with loading pipeline
-# data») данные пайплайнов приходят на десятки минут позже самих пайплайнов.
-# `--wait` пережидает такое до `timeout` сам, отметившись этой заметкой один раз.
+# 404 «Pipeline run not found» с карточкой пайплайна на исключении — lag: в дни
+# инцидентов CircleCI (status.circleci.com, «Issues with loading pipeline
+# data») данные пайплайнов приходят на десятки минут — иногда часы — позже
+# самих пайплайнов. `--wait` пережидает такое до `timeout` сам, отметившись
+# этой заметкой один раз.
 CIRCLECI_BOARD_LAG_NOTE = ('CircleCI API lags (pipeline data not readable yet) '
                            '- see status.circleci.com')
+
+# Под таким context CircleCI докладывает каждую джобу в GitHub-статусы коммита
+# — они работают и тогда, когда API CircleCI данные пайплайнов не отдаёт.
+CIRCLECI_BOARD_GH_CONTEXT = 'ci/circleci: '
+
+# GitHub-состояние статуса → статус джобы на доске; `pending` у GitHub — это и
+# очередь CircleCI, и уже идущая джоба: на доске то же `running`.
+CIRCLECI_BOARD_GH_STATE = {'success': 'success', 'failure': 'failed',
+                           'error': 'errored', 'pending': 'running'}
 
 
 def circleci_board_targets(args=(), repos: str = '', branches: str = '') -> list:
@@ -152,21 +169,46 @@ def circleci_board_table(rows: list) -> str:
     return '\n'.join(circleci_board_line(r, width) for r in rows)
 
 
-def _lags(err: CircleCiNotFound, window: int) -> bool:
-    """404 от workflow пайплайна, прожившего меньше окна ожидания: API не
-    успел сделать пайплайн читаемым (гонка или отставание в дни инцидентов)."""
-    made = (err.pipeline or {}).get('created_at') or ''
+def circleci_board_gh_jobs(slug: str, revision: str) -> dict:
+    """Запасной источник статусов: GitHub-статусы коммита-ревижена пайплайна.
+
+    CircleCI докладывает каждую джобу в `gh api
+    repos/<org>/<repo>/commits/<sha>/status` контекстом `ci/circleci: <джоба>`;
+    эти доклады доходят и в часы инцидентов, когда собственный API CircleCI
+    («Issues with loading pipeline data») пайплайны не отдаёт.
+
+    Args:
+        slug: `gh/org/repo` — для чужого vcs (bitbucket, enterprise) запасного
+            источника через gh нет.
+        revision: полный sha пайплайна (не 7-символьный).
+
+    Returns:
+        `{джоба: статус}` с GitHub-состояниями, переведёнными на язык доски
+        (`running` / `success` / `failed` / `errored`); `{}` — взять оттуда
+        нечего: gh недоступен, статусов CircleCI на коммите ещё нет.
+    """
+    if not slug.startswith('gh/') or not revision:
+        return {}
     try:
-        made = datetime.fromisoformat(made.replace('Z', '+00:00'))
-        if made.tzinfo is None:
-            made = made.replace(tzinfo=timezone.utc)
-    except ValueError:
-        return False
-    return (datetime.now(timezone.utc) - made).total_seconds() < window
+        got = commit_status_checks(revision, repo=slug[len('gh/'):])
+    except RuntimeError:  # gh не установлен / не авторизован / отказ api.github.com
+        return {}
+    return {ctx[len(CIRCLECI_BOARD_GH_CONTEXT):]:
+            CIRCLECI_BOARD_GH_STATE.get(chk['state'], 'running')
+            for ctx, chk in got['checks'].items()
+            if ctx.startswith(CIRCLECI_BOARD_GH_CONTEXT)}
 
 
-def circleci_board_snapshot(targets: list, lag: set | None = None,
-                            window: int = CIRCLECI_BOARD_TIMEOUT) -> list:
+def _lag_view(slug: str, branch: str, revision: str, lag: set | None) -> tuple:
+    """Статусы и вердикт цели с нечитаемыми workflow: сначала GitHub-статусы
+    ревижена, нет их — lag-вердикт. Цель запоминается в `lag` в любом случае."""
+    if lag is not None:
+        lag.add((slug, branch))
+    gh = circleci_board_gh_jobs(slug, revision)
+    return gh, (circleci_board_state(gh) if gh else CIRCLECI_BOARD_LAG)
+
+
+def circleci_board_snapshot(targets: list, lag: set | None = None) -> list:
     """Один снимок всех целей, без ожидания: по строке на цель.
 
     Args:
@@ -175,13 +217,13 @@ def circleci_board_snapshot(targets: list, lag: set | None = None,
             снимками; если задан, отстающие в него записываются — по нему
             `--wait` показывает заметку про отставание API один раз. На сам
             снимок его наличие не влияет.
-        window: окно ожидания, сек; пайплайн старше него — не свежий, его 404
-            не гонка.
 
-    404 «Pipeline run not found» на workflow пайплайна не старше `window` —
-    pending, а не отказ, и без `--wait` тоже: в дни инцидентов CircleCI делает
-    пайплайны читаемыми на десятки минут позже, чем создаёт. Пайплайн старше
-    окна или 404 без карточки пайплайна (другой эндпоинт) — отказ сразу.
+    404 «Pipeline run not found» (или пустой список workflow) у пайплайна,
+    карточка которого читается, — lag в любом возрасте пайплайна: в дни
+    инцидентов CircleCI делает пайплайны читаемыми на часы позже, чем создаёт.
+    Статусы такой цели берутся из GitHub-статусов ревижена, а не читается и
+    там — вердикт `pending (CircleCI API lag)`. 404 без карточки пайплайна
+    (чужой эндпоинт) — отказ сразу, лаг он или нет.
 
     Returns:
         Список `{slug, branch, number, sha, workflows, state}`; в `workflows`
@@ -194,14 +236,15 @@ def circleci_board_snapshot(targets: list, lag: set | None = None,
         try:
             got = circleci_api_latest_jobs(slug, branch)
         except CircleCiNotFound as err:
-            if not _lags(err, window):
-                raise
-            if lag is not None:
-                lag.add((slug, branch))
-            card = err.pipeline or {}  # пайплайн есть — строка обязана его назвать
+            card = err.pipeline
+            if card is None:
+                raise  # не workflow пайплайна: 404 настоящий, не lag
+            wf, state = _lag_view(slug, branch,
+                                  (card.get('vcs') or {}).get('revision', ''), lag)
+            # пайплайн есть — строка обязана его назвать, даже без workflow
             rows.append({'slug': slug, 'branch': branch, 'number': card.get('number'),
                          'sha': (card.get('vcs') or {}).get('revision', '')[:7],
-                         'workflows': {}, 'state': CIRCLECI_BOARD_LAG})
+                         'workflows': wf, 'state': state})
             continue
         row = {'slug': slug, 'branch': branch, 'number': None, 'sha': '',
                'workflows': {}, 'state': 'empty'}
@@ -209,9 +252,12 @@ def circleci_board_snapshot(targets: list, lag: set | None = None,
             row['number'] = got['number']
             row['sha'] = got['revision'][:7]
             row['workflows'] = {name: _shown(w['status']) for name, w in got['workflows'].items()}
-            # пайплайн есть, список workflow пуст — та же гонка без 404: pending
-            row['state'] = (circleci_board_state(row['workflows']) if row['workflows']
-                            else CIRCLECI_BOARD_LAG)
+            if not row['workflows']:
+                # пайплайн есть, список workflow пуст — та же гонка без 404
+                row['workflows'], row['state'] = _lag_view(slug, branch,
+                                                          got['revision'], lag)
+            else:
+                row['state'] = circleci_board_state(row['workflows'])
         rows.append(row)
     return rows
 
@@ -223,11 +269,14 @@ def circleci_board_wait(targets: list, timeout: int = CIRCLECI_BOARD_TIMEOUT,
     Финалом вердикта считаются `success`, `failed` и `hold`: hold ждёт человека,
     а не таймера; `running`, `empty` (пайплайн ещё не поднялся после push) и
     `pending (CircleCI API lag)` (пайплайн есть, workflow API ещё не отдаёт)
-    ждём до `timeout`. 404 «Pipeline run not found» на workflow пайплайна не
-    старше `timeout` — тот же pending до `timeout` (в дни инцидентов CircleCI
-    делает пайплайны читаемыми на десятки минут позже; заметка про отставание
-    API показывается один раз), строка цели при этом называет пайплайн номером
-    и sha. Прочие 404 — отказ сразу.
+    ждём до `timeout`. 404 «Pipeline run not found» — lag в любом возрасте
+    пайплайна: цель остаётся pending и цикл опрашивает её до `timeout`, ни при
+    каком раскладе не прерываясь трейсбэком (в дни инцидентов CircleCI делает
+    пайплайны читаемыми на часы позже; заметка про отставание API показывается
+    один раз), строка цели при этом называет пайплайн номером и sha. Пока
+    workflow нечитаемы, статусы джоб — из GitHub-статусов ревижена, и по ним
+    цель вполне может дойти до финала, не дождавшись CircleCI API. Прочие 404
+    (без карточки пайплайна) — отказ сразу.
 
     Args:
         targets: цели из `circleci_board_targets`.
@@ -242,7 +291,7 @@ def circleci_board_wait(targets: list, timeout: int = CIRCLECI_BOARD_TIMEOUT,
     lag: set = set()
     noted: set = set()
     while True:
-        rows = circleci_board_snapshot(targets, lag, timeout)
+        rows = circleci_board_snapshot(targets, lag)
         for key in lag - noted:  # про отставание API — один раз, не каждым тиком
             print(f'{key[0]} {key[1]}: {CIRCLECI_BOARD_LAG_NOTE}', file=sys.stderr)
         noted |= lag
