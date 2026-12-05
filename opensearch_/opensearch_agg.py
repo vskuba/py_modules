@@ -25,6 +25,12 @@
   Для подстрочного поиска — по обычному text-полю без `.keyword`.
 * Ключи бакетов в rawResponse — служебные `_g0`, `_g1`, `_hist` (поля-ключи
   ломались бы на точках в имени поля); настоящие поля видит `opensearch_agg_rows`.
+* **Пустой `agg` не молчит** (дефект 2026-12-05: молчаливый ноль стоил агенту
+  четырёх бесполезных вызовов — «нет документов» и «сломанный запрос/поле»
+  выглядят одинаково). `opensearch_agg_report` всегда называет причину пустоты:
+  0 хитов — строка `# 0 документов по запросу (индекс …, окно …)`; хиты есть,
+  бакетов нет — `# N документов, но поле <f> пустое — не то поле?`. `count` и
+  `opensearch_timeline` печатают число всегда, тихим оставался только agg.
 """
 
 from __future__ import annotations
@@ -71,6 +77,27 @@ def opensearch_agg_rows(res: dict, groups=(), hist: str | None = None) -> list:
     return rows
 
 
+def opensearch_agg_report(index: str, groups=(), hist: str | None = None, interval: str = "1h",
+                          query: str = "all", filters=(), time_from: str | None = None,
+                          time_to: str | None = None, time_field: str = "timestamp",
+                          top: int = 20, env: dict | None = None) -> list:
+    """Строки отчёта agg: бакеты `count\\tпуть…`, а пустой результат — с явной причиной.
+
+    Пустота без объяснения нечитаема (пустой запрос? мёртвое поле? отказ кластера?),
+    поэтому вместо бакетов печатается поясняющая `# `-строка:
+    * 0 хитов — `0 документов по запросу (индекс …, окно …)`;
+    * хиты есть, бакетов нет — `N документов, но поле <f> пустое — не то поле?`.
+    """
+    res = opensearch_agg_run(index, groups=groups, hist=hist, interval=interval,
+                             query=query, filters=filters, time_from=time_from,
+                             time_to=time_to, time_field=time_field, top=top, env=env,
+                             raw=True)
+    rows = opensearch_agg_rows(res, groups, hist)
+    if rows:
+        return ["\t".join([str(c)] + [str(x) for x in p]) for c, p in rows]
+    return ["# " + _empty_note(_total(res), groups, hist, index, time_from, time_to)]
+
+
 def _walk(buckets: list, depth: int, path: list, rows: list) -> None:
     for b in buckets:
         p = path + [b.get("key_as_string") or b.get("key", "?")]
@@ -108,3 +135,23 @@ def _terms_chain(groups, top) -> dict | None:
             leaf["aggs"] = {"_g%d" % (i + 1): node}
         node = leaf
     return node
+
+
+def _total(res: dict) -> int:
+    """Число хитов из rawResponse: dict {value} (OS 2+) либо голое число (старые)."""
+    total = res.get("hits", {}).get("total", 0)
+    return total.get("value", 0) if isinstance(total, dict) else int(total or 0)
+
+
+def _empty_note(total: int, groups, hist, index: str,
+                time_from: str | None, time_to: str | None) -> str:
+    """Почему agg пуст: нет документов — или документы есть, а поле мёртвое."""
+    if not total:
+        win = f"{time_from or '…'}…{time_to or '…'}" if (time_from or time_to) else "не задано"
+        return (f"0 документов по запросу (индекс {index}, окно {win}) — "
+                "кластер запрос принял, совпадений нет; проверь запрос и поле")
+    fields = list(groups) + ([hist] if hist else [])
+    if len(fields) == 1:
+        return f"{total} документов, но поле {fields[0]} пустое — не то поле?"
+    return (f"{total} документов, но поля {', '.join(fields)} пустые — "
+            "не те поля? (у text-полей terms идёт по .keyword — поле точно существует?)")

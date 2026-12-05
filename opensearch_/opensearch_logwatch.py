@@ -29,8 +29,12 @@ Baseline — файл проекта, в общий слой он не попа�
 ## Что здесь
 
 * `opensearch_logwatch_sig(src)` — подпись одного хита (service, подпись);
-* `opensearch_logwatch(...)` — сверка; вернуть {'new','known','samples'}:
-  счётчики новых и известных подписей + число снятых хитов по индексам.
+* `opensearch_logwatch(...)` — сверка; вернуть {'new','new_by_env','known','samples'}:
+  счётчики новых и известных подписей + число снятых хитов по индексам;
+  `new_by_env` — новые подписи по отдельности на каждую среду.
+* `opensearch_logwatch_lines(got, envs)` — печать сводки: при нескольких средах
+  в скобках среда, `[stage cashier-api-gateway]`, при одной — как прежде, `[svc]`
+  (дефект 2026-12-05: без env строку «где случилось» добывали шестью запросами).
 
 ⚠ Окно и size — на одно: при `size` меньше числа событий окна unseen-часть
 молча не попадёт в статистику (агрегации здесь нет, это выборка).
@@ -98,8 +102,10 @@ def opensearch_logwatch(window: str = '2h', envs=('prod', 'stage', 'dev'),
         env: конфиг opensearch_ (cookie-сессия); пусто — по умолчанию модуля.
 
     Returns:
-        {'new': Counter{(svc, sig): n}, 'known': Counter{ключ: n},
-         'samples': {индекс: снято хитов}}.
+        {'new': Counter{(svc, sig): n}, 'new_by_env': Counter{(env, svc, sig): n},
+         'known': Counter{ключ: n}, 'samples': {индекс: снято хитов}}.
+        `new_by_env` — та же статистика, но подписи не сливаются между средами:
+        у одинаковой беды в prod и stage счётчики остаются раздельными.
     """
     fmt = index_fmt or os.environ.get('OPENSEARCH_INDEX_FMT', '')
     if not fmt:
@@ -110,7 +116,7 @@ def opensearch_logwatch(window: str = '2h', envs=('prod', 'stage', 'dev'),
         {'range': {'timestamp': {'gte': f'now-{window}'}}},
     ]}})
     known = _known(known_file)
-    new, tot_known, samples = Counter(), Counter(), {}
+    new, new_by_env, tot_known, samples = Counter(), Counter(), Counter(), {}
     for name in envs:
         index = fmt.format(env=name)
         hits = opensearch_hits(index, query, env, sort='timestamp', size=size)
@@ -123,7 +129,22 @@ def opensearch_logwatch(window: str = '2h', envs=('prod', 'stage', 'dev'),
                     break
             else:
                 new[key] += 1
-    return {'new': new, 'known': tot_known, 'samples': samples}
+                new_by_env[(name,) + key] += 1
+    return {'new': new, 'new_by_env': new_by_env, 'known': tot_known, 'samples': samples}
+
+
+def opensearch_logwatch_lines(got: dict, envs=()) -> list:
+    """Сигнатурные строки сводки: при нескольких средах — со средой в скобках.
+
+    Одна подпись, найденная в двух средах, — две строки со своими счётчиками:
+    «где именно случилось» должно читаться из вывода, а не из переспрашивания
+    каждой среды по очереди (дефект 2026-12-05: stage-only ошибку api-gateway
+    искали шестью запросами). Одна среда — прежняя компактная строка `[svc]`.
+    """
+    if len(tuple(envs)) > 1:
+        return [f'{n:6}  [{env} {svc}]  {sig[:110]}'
+                for (env, svc, sig), n in got.get('new_by_env', Counter()).most_common(40)]
+    return [f'{n:6}  [{svc}]  {sig[:110]}' for (svc, sig), n in got['new'].most_common(40)]
 
 
 def _known(path: str = '') -> list:
@@ -153,10 +174,10 @@ if __name__ == '__main__':
             fh.write(_C.add.rstrip('\n') + '\n')
         print(f'дописано в {_known_file}')
         raise SystemExit(0)
-    got = opensearch_logwatch(_C.window, tuple(e for e in _C.envs.split(',') if e),
-                              _C.index_fmt, known_file=_C.known, size=_C.size)
-    for (svc, sig), n in got['new'].most_common(40):
-        print(f'{n:6}  [{svc}]  {sig[:110]}')
+    envs = tuple(e for e in _C.envs.split(',') if e)
+    got = opensearch_logwatch(_C.window, envs, _C.index_fmt, known_file=_C.known, size=_C.size)
+    for line in opensearch_logwatch_lines(got, envs):
+        print(line)
     if not got['new']:
         print(f"(чисто: за {_C.window} нового нет; известных: "
               f"{sum(got['known'].values())})")
