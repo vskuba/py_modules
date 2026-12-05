@@ -25,6 +25,9 @@ def sandbox(tmp_path, monkeypatch):
     """Хост, git и файлы слоя — подставные; `DSH_HOME` — в tmp, `~/.dsh` не трогаем."""
     home = tmp_path / 'dsh-home'
     monkeypatch.setenv('DSH_HOME', str(home))
+    # Область revive и метки ждуна читают заводилу из окружения: в терминале агента
+    # оно бывает названо — убираем, тесты, которым он нужен, ставят его сами.
+    monkeypatch.delenv('CLAUDE_CODE_SESSION_ID', raising=False)
     posts, calls = [], []
 
     def post(route, body, **_kw):
@@ -1116,3 +1119,194 @@ def test_cli_add_from_terminal_leaves_no_mark(sandbox, monkeypatch, capsys):
     assert rc == 0
     assert not (sandbox.home / dsh_wait.DSH_WAIT_FILE).exists()
     capsys.readouterr()
+
+
+# ── область revive: карточки заводилы (04.12) ──
+
+def _cut_cards(sandbox, monkeypatch, cards=('own-1', 'foreign-2'), ago=300):
+    """Доска `cards` роботов, все круги оборваны перезапуском хоста — заготовка области `revive`."""
+    import time
+    monkeypatch.setattr(dsh_session, 'dsh_api_call',
+                        lambda route, body, **_kw: sandbox.calls.append((route, body)) or {})
+    monkeypatch.setattr(dsh_board, 'dsh_api_get', lambda route, **kw: {
+        'workspaces': [], 'robots': list(cards), 'archived': [],
+        'models': [MODEL], 'sessionModel': MODEL})
+    monkeypatch.setattr(dsh_board, 'dsh_session_list', lambda **kw: [
+        {'sessionId': c, 'running': False, 'updatedAt': (time.time() - ago) * 1000} for c in cards])
+    monkeypatch.setattr(dsh_board, 'dsh_session_history', lambda s, span=2, **kw: [
+        {'type': 'turn/end', 'seq': 42, 'time': (time.time() - ago) * 1000,
+         'data': {'reason': {'kind': 'interrupted'}}}])
+
+
+def test_resume_from_session_continues_only_its_cards(sandbox, monkeypatch):
+    """04.12: `revive` из сессии продолжал круги чужих карточек — чужой проект правит не тот,
+    кто доводил. Область — заводила: свои — те, что эта сессия завела или на которые ждёт."""
+    from dsh_ import dsh_saving, dsh_wait
+    _cut_cards(sandbox, monkeypatch)
+    dsh_saving.dsh_saving_owner_mark('own-1', owner='orch-7')
+    dsh_saving.dsh_saving_owner_mark('foreign-2', owner='orch-9')
+    monkeypatch.setenv('CLAUDE_CODE_SESSION_ID', 'orch-7')
+
+    rows = dsh_board.dsh_board_resume(base='http://h')
+
+    assert [(r['session'], bool(r.get('foreign'))) for r in rows] == [('own-1', False), ('foreign-2', True)]
+    prompts = [c[1]['request']['sessionId'] for c in sandbox.calls if c[0] == 'session/prompt']
+    assert prompts == ['own-1']                                  # в чужую карточку не послано ничего
+    assert dsh_wait.dsh_wait_pending('orch-7') == ['own-1']
+    assert dsh_wait.dsh_wait_pending('orch-9') == []             # и чужой ждун не разбужен
+
+
+def test_resume_all_sessions_touches_foreign_cards(sandbox, monkeypatch):
+    """`revive --all` — прежний хост целиком: чужие карточки тоже продолжены, метки на строках нет."""
+    from dsh_ import dsh_saving
+    _cut_cards(sandbox, monkeypatch)
+    dsh_saving.dsh_saving_owner_mark('own-1', owner='orch-7')
+    dsh_saving.dsh_saving_owner_mark('foreign-2', owner='orch-9')
+    monkeypatch.setenv('CLAUDE_CODE_SESSION_ID', 'orch-7')
+
+    rows = dsh_board.dsh_board_resume(all_sessions=True, base='http://h')
+
+    assert [r['session'] for r in rows] == ['own-1', 'foreign-2']
+    assert not any(r.get('foreign') for r in rows)
+    prompts = [c[1]['request']['sessionId'] for c in sandbox.calls if c[0] == 'session/prompt']
+    assert sorted(prompts) == ['foreign-2', 'own-1']
+
+
+def test_resume_from_terminal_touches_cards_of_known_owners(sandbox, monkeypatch):
+    """У человека в терминале заводилы в окружении нет: отделить своё от чужого нельзя —
+    трогать всё, как раньше, и строки чужими не помечать."""
+    from dsh_ import dsh_saving
+    _cut_cards(sandbox, monkeypatch)
+    dsh_saving.dsh_saving_owner_mark('own-1', owner='orch-7')
+    dsh_saving.dsh_saving_owner_mark('foreign-2', owner='orch-9')
+
+    rows = dsh_board.dsh_board_resume(base='http://h')
+
+    assert [r['session'] for r in rows] == ['own-1', 'foreign-2']
+    assert not any(r.get('foreign') for r in rows)
+
+
+def test_resume_treats_card_waited_for_by_caller_as_own(sandbox, monkeypatch):
+    """Карточку завёл другой, но ответ ждёт эта сессия — карточка своя: метка ждуна
+    свежее реестра заводов, хозяин берётся по ней."""
+    from dsh_ import dsh_saving, dsh_wait
+    _cut_cards(sandbox, monkeypatch, cards=('own-1',))
+    dsh_saving.dsh_saving_owner_mark('own-1', owner='orch-9')
+    dsh_wait.dsh_wait_expect('own-1', owner='orch-7')
+    monkeypatch.setenv('CLAUDE_CODE_SESSION_ID', 'orch-7')
+
+    rows = dsh_board.dsh_board_resume(base='http://h')
+
+    assert [r['session'] for r in rows] == ['own-1'] and not rows[0].get('foreign')
+
+
+def test_resume_skips_foreign_half_answer_card(sandbox, monkeypatch):
+    """Полумысль на чужой карточке — ни клада в бокс, ни промпта: показать чужой и пройти мимо;
+    приход заводилы карточку не снимает — она продолжится на его круге."""
+    from dsh_ import dsh_saving, dsh_wait
+    posts = _half_answer_board(sandbox, monkeypatch, card='foreign-2')
+    dsh_saving.dsh_saving_owner_mark('foreign-2', owner='orch-9')
+    monkeypatch.setenv('CLAUDE_CODE_SESSION_ID', 'orch-7')
+
+    rows = dsh_board.dsh_board_resume(base='http://h')
+
+    assert rows[0]['session'] == 'foreign-2' and rows[0]['foreign'] is True
+    assert not [body for route, body in posts if route == 'continuous-agent.tool']
+    assert not sandbox.calls
+    assert dsh_wait.dsh_wait_pending('orch-7') == [] and dsh_wait.dsh_wait_pending('orch-9') == []
+
+    monkeypatch.setenv('CLAUDE_CODE_SESSION_ID', 'orch-9')       # пришёл хозяин — продолжил
+    rows = dsh_board.dsh_board_resume(base='http://h')
+    assert rows[0]['session'] == 'foreign-2' and not rows[0].get('foreign')
+    assert [body for route, body in posts if route == 'continuous-agent.tool']
+
+
+def test_cli_revive_lists_foreign_cards_skipped(sandbox, monkeypatch, capsys):
+    """CLI `revive`: свои — строкой, чужие — списком ниже, с подсказкой `--all`."""
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_resume', lambda dry=False, **kw: [
+        {'session': 'own-1', 'title': 'обзор', 'reason': 'interrupted'},
+        {'session': 'foreign-2', 'title': 'сборка', 'reason': 'interrupted', 'foreign': True}])
+
+    rc = dsh_board_cli_main(['revive'])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert '🤖 обзор — круг оборван перезапуском хоста, продолжен' in out
+    assert '🤖 сборка' not in out
+    assert 'чужих карточек не тронуто: 1' in out
+    assert '· сборка' in out and 'dsh-board revive --all' in out
+
+
+# ── id карточки в финальной строке (04.12) ──
+
+def test_cli_ask_wait_ends_with_card_line(sandbox, monkeypatch, capsys):
+    """Ответ `ask --wait` не говорил, чей он — id искали грёбом каталога хоста. Последняя
+    строка — якорь карточки, с веткой копии, если она есть."""
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_ask', lambda *a, **kw: 'SUMMARY: готово')
+    _dsh_json(sandbox.meta, {'card-1': _tree()})
+
+    rc = dsh_board_cli_main(['ask', 'card-1', 'сделай', '--wait', '--timeout', '5'])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert out.rstrip().endswith('карточка card-1 — ветка dsh/pravka')
+
+
+def test_cli_ask_without_wait_says_box_not_queue(sandbox, monkeypatch, capsys):
+    """`ask` без `--wait`: задача лежит не в очереди карточки, а в боксе доски, и строка
+    говорит это прямо — ниже, чем в какой карточке, и кто ответ заберёт."""
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_ask', lambda *a, **kw: '')
+
+    rc = dsh_board_cli_main(['ask', 'card-1', 'задача'])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert 'в боксе доски' in out and 'dsh-board wait' in out
+    assert 'карточка card-1' in out
+
+
+def test_cli_new_ask_wait_ends_with_card_and_branch(sandbox, monkeypatch, capsys):
+    """`new --worktree --ask --wait`: ветку копии было видно только в stderr — оркестратору
+    она не доходила. Теперь ветка на последней строке, рядом с id карточки."""
+    monkeypatch.setattr(dsh_board_cli, 'dsh_worktree_new', lambda cwd, title: _tree())
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_session_new', lambda *a, **kw: 'card-1')
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_ask', lambda *a, **kw: 'SUMMARY: готово')
+    _dsh_json(sandbox.meta, {'card-1': _tree()})
+
+    rc = dsh_board_cli_main(['new', '/repo', 'правка', '--worktree', '--ask', 'сделай',
+                             '--wait', '--timeout', '5'])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert out.splitlines()[0] == 'card-1'
+    assert out.rstrip().endswith('карточка card-1 — ветка dsh/pravka')
+
+
+def test_cli_collect_names_card_of_every_task(sandbox, monkeypatch, capsys):
+    """Строка задачи `collect` начинается с id карточки: заголовок ответа для `land` неказал, кого мержить."""
+    monkeypatch.setattr(dsh_board_cli, 'dsh_fanout_log_collect', lambda *a, **kw: [
+        {'session': 'card-1', 'title': 'первая', 'state': 'done'},
+        {'session': 'card-2', 'title': 'вторая', 'state': 'done', 'branch': 'dsh/x'}])
+
+    rc = dsh_board_cli_main(['collect', str(sandbox.tmp / 'out')])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert '✓ #1 card-1 — первая' in out
+    assert '✓ #2 card-2 — ветка dsh/x — вторая' in out
+
+
+def test_cli_fanout_row_names_branch_of_copy(sandbox, monkeypatch, capsys):
+    """Строка результата `fanout`: задаче с копией — ветка, откуда её потом мержить."""
+    tasks = sandbox.tmp / 'tasks.json'
+    tasks.write_text(json.dumps([{'text': 'раз', 'worktree': True}]), encoding='utf-8')
+    monkeypatch.setattr(dsh_board_cli, 'dsh_fanout_log_same', lambda *a, **kw: False)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_fanout',
+                        lambda task_list, timeout, on_start=None, on_done=None, **kw: [
+                            {'session': 'card-1', 'error': '', 'answer': 'готово',
+                             'worktree': COPY, 'branch': 'dsh/task'}])
+
+    rc = dsh_board_cli_main(['fanout', str(tasks), '--timeout', '5'])
+
+    assert rc == 0
+    assert '#1 card-1 — ветка dsh/task' in capsys.readouterr().out

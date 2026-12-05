@@ -117,14 +117,19 @@ def _run(args) -> int:
         answer = dsh_board_ask(session, asked, args.wait, args.timeout, args.image,
                                base=base)
         return _answer_exit(args, session, answer, asked,
-                            lambda v: f"{v['session']}\n{_answer_text(v)}".rstrip())
+                            lambda v: f"{v['session']}\n{_answer_text(v)}".rstrip() + f"\n{_card_note(v['session'])}")
 
     if command == 'ask':
         asked = _asked(args, args.text)
         answer = dsh_board_ask(args.session, asked, args.wait, args.timeout, args.image,
                                base=base)
+        # Без `wait` ответа нет, и строка обязана сказать, где задача: она легла в бокс
+        # доски, и доска сама поднимет на неё карточку — даже если та сейчас простой.
         return _answer_exit(args, args.session, answer, asked,
-                            lambda v: _answer_text(v) or 'принято в очередь карточки')
+                            lambda v: (_answer_text(v)
+                                       or 'принято: задача в боксе доски — доска поднимет карточку '
+                                          'на круг, ответ заберёт dsh-board wait')
+                            + f"\n{_card_note(v['session'])}")
 
     if command == 'fanout':
         raw = sys.stdin.read() if args.file == '-' else open(args.file, encoding='utf-8').read()
@@ -276,7 +281,8 @@ def _run(args) -> int:
         return _print(args, rows + [dsh_saving_report(account_of=owner, base=base)], _saving_text)
 
     if command == 'revive':
-        rows = dsh_board_revive_auto(base=base) if args.auto else dsh_board_resume(args.dry, base=base)
+        rows = (dsh_board_revive_auto(all_sessions=args.all, base=base) if args.auto
+                else dsh_board_resume(args.dry, all_sessions=args.all, base=base))
         return _print(args, rows, lambda v: _revive_text(v, args.dry))
 
     if command == 'answer':
@@ -458,6 +464,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         '--all', action='store_true', help='все карточки хоста, а не только агентские')
     revive = command('revive', 'продолжить агентские круги, оборванные перезапуском хоста')
     revive.add_argument('--dry', action='store_true', help='только показать')
+    revive.add_argument('--all', action='store_true',
+                        help='все карточки хоста, а не только свои (зов из сессии Claude Code)')
     revive.add_argument('--auto', action='store_true',
                         help='свежие обрывы, не чаще раза в минуту — для статусной строки')
     inbox = command('inbox', 'агентские карточки с непрочитанными ответами')
@@ -636,6 +644,16 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
+def _card_note(session: str) -> str:
+    """Последняя строка вывода `new`/`ask`: id карточки и, если она с копией, её ветка.
+
+    Дождавшись ответа, оркестратор не знал, кого лендить, и грёб id по каталогу хоста
+    руками (04.12). `fanout` с 03.12 начинает каждую задачу с `#1 <session>` — тот же
+    якорь, только одной строкой ниже ответа."""
+    branch = dsh_board_worktree_row(session).get('branch') or ''
+    return f'карточка {session}' + (f' — ветка {branch}' if branch else '')
+
+
 def _worktree_note(session: str) -> str:
     """Для worktree-карточки — состояние копии репозитория: обрыв мог оставить в ней
     незакоммиченную работу, и человеку решать — поднимать круг или выбрасывать копию."""
@@ -670,7 +688,7 @@ def _wait_line(row: dict) -> str:
 def _fanout_text(rows: list) -> str:
     blocks = []
     for index, row in enumerate(rows, 1):
-        head = f"#{index} {row['session'] or '—'}"
+        head = f"#{index} {row['session'] or '—'}" + (f" — ветка {row['branch']}" if row.get('branch') else '')
         if row.get('pending'):
             blocks.append(f"{head}  ⏳ ещё работает — не ошибка; ответ придёт сам "
                           f"(`dsh-board wait` / `inbox` / `collect <каталог>`)")
@@ -695,7 +713,12 @@ def _collect_text(rows: list) -> str:
     lines = []
     for index, row in enumerate(rows, 1):
         mark = {'done': '✓', 'error': '✗', 'running': '…'}.get(row.get('state'), '?')
-        lines.append(f"{mark} #{index} {row.get('title') or row.get('session') or '—'}"
+        head = f"{mark} #{index} {row.get('session') or '—'}"
+        if row.get('branch'):
+            head += f" — ветка {row['branch']}"
+        if row.get('title'):
+            head += f" — {row['title']}"
+        lines.append(head
                      + (f"\n{dsh_board_brief(_read(row['out']))}\n(полный ответ: {row['out']})"
                         if row.get('state') == 'done' and row.get('out') else '')
                      + (f"\n" + _incomplete_note(row.get('title') or row.get('session') or 'карточка',
@@ -775,20 +798,31 @@ def _revive_text(rows: list, dry: bool) -> str:
     `interrupted` — от перезапуска хоста, его продолжает сам прямой промпт; прочие причины —
     от `dsh_board_answer_incomplete`, ответ в них половина мысли, и продолжение ложится
     задачей в бокс доски. С `error` — цель не легла, в строке причина с подсказкой `add`.
-    У карточки с копией репо — недоработанная кругом работа в этой копии."""
+    У карточки с копией репо — недоработанная кругом работа в этой копии. Чужие карточки
+    (зов из сессии Claude Code) — отдельным списком, в них не тронуто ничего."""
     if not rows:
         return 'оборванных агентских кругов нет'
+
+    def what(row: dict) -> str:
+        why = row.get('reason') or ''
+        return ('круг оборван перезапуском хоста' if why == 'interrupted'
+                else f'ответ оборван: {why}' if why else 'оборван')
+
     lines = []
     for row in rows:
-        why = row.get('reason') or ''
-        what = ('круг оборван перезапуском хоста' if why == 'interrupted'
-                else f'ответ оборван: {why}' if why else 'оборван')
-        line = f"🤖 {row['title'] or row['session']} — {what}, {'продолжим' if dry else 'продолжен'}"
+        if row.get('foreign'):
+            continue
+        line = f"🤖 {row['title'] or row['session']} — {what(row)}, {'продолжим' if dry else 'продолжен'}"
         if row.get('error'):
             line += f'\nне продолжен: {row["error"]}'
         if row.get('worktree'):
             line += _worktree_note(row['session'])
         lines.append(line)
+    foreign = [row for row in rows if row.get('foreign')]
+    if foreign:
+        lines.append(f"чужих карточек не тронуто: {len(foreign)} — их завёл другой оркестратор;"
+                     f" тронуть все — dsh-board revive --all")
+        lines += [f"  · {row['title'] or row['session']} — {what(row)}" for row in foreign]
     return '\n'.join(lines)
 
 
