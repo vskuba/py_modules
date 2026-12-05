@@ -52,7 +52,9 @@ OpenSearch за Google SSO: запросы через Dashboards по SAML-се�
 * `opensearch_hits` — хиты одним списком (index/id/ts/_source), удобно в pipe.
 * `opensearch_count` — только число попаданий.
 * `opensearch_agg_run` (файл `opensearch_agg.py`) — terms-разбиения и
-  date_histogram; `.keyword` к text-полям подставляется сам.
+  date_histogram; `.keyword` к text-полям подставляется сам. `opensearch_agg_report`
+  — те же строки для CLI: пустой результат назван (`0 документов по запросу…`),
+  молчаливого нуля у agg больше нет.
 
 CLI (паттерн индекса — свой, из настроек проекта):
 
@@ -347,17 +349,21 @@ def main() -> None:
         if not (args.group or args.hist):
             ap.error("нужен хотя бы один --group или --hist")
         # импорт здесь: opensearch_agg зовёт этот модуль, наверху было бы кольцо
-        from opensearch_.opensearch_agg import opensearch_agg_run
-        out = opensearch_agg_run(args.index, groups=args.group, hist=args.hist,
-                                 interval=args.interval, query=args.query, filters=args.filter,
-                                 time_from=args.time_from, time_to=args.time_to,
-                                 time_field=args.time_field, top=args.top, env=env,
-                                 raw=args.raw)
+        from opensearch_.opensearch_agg import opensearch_agg_report, opensearch_agg_run
         if args.raw:
-            print(json.dumps(out))
+            print(json.dumps(opensearch_agg_run(args.index, groups=args.group, hist=args.hist,
+                                                interval=args.interval, query=args.query,
+                                                filters=args.filter, time_from=args.time_from,
+                                                time_to=args.time_to, time_field=args.time_field,
+                                                top=args.top, env=env, raw=True)))
         else:
-            for count, path in out:
-                print("\t".join([str(count)] + [str(x) for x in path]))
+            # report, а не rows: пустой agg обязан называть причину, а не молчать
+            for line in opensearch_agg_report(args.index, groups=args.group, hist=args.hist,
+                                             interval=args.interval, query=args.query,
+                                             filters=args.filter, time_from=args.time_from,
+                                             time_to=args.time_to, time_field=args.time_field,
+                                             top=args.top, env=env):
+                print(line)
         return
     if args.cmd == "count":
         print(opensearch_count(args.index, args.query, env, filter=args.filter,
