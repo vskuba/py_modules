@@ -24,7 +24,9 @@
 Многошаговый запрос («…, потом …») база отвечает цепочкой, как `tool_find_steps`: тот же
 закон для всех входов. Свои находки участвуют в шагах на равных с общими: запись местного
 индекса, которой цепочка не умеет читать (`kind`/`where`/`coverage`), база дописывает их на
-лету (`_chain_hit`). Плоский список остаётся по флагу `--flat`.
+лету (`_chain_hit`). Шаг, выбравший функцию общего слоя, которую проект импортирует, база
+переставляет на свою обёртку — инструмент, которым проект и пользуется, — с пометкой
+`wraps:` (`_wrapped`). Плоский список остаётся по флагу `--flat`.
 
 ⚠⚠ Класс написан заранее, до второго наследника: `docs/code_rules.md` §4.2 зовёт
 абстракцию на третьем повторе, а здесь это **база запланированного семейства** — у каждого
@@ -54,8 +56,9 @@ if __package__ in (None, ''):
 # быть тем же текстом, что печатает CLI общего слоя, а не его вторым вариантом (там же и
 # правила: корень с нулём записей в заголовок не попадает). Печать же берётся публичными
 # `tool_find_text`/`tool_find_map_text` — второй реализации формата здесь нет.
-from tool_.tool_find import (TOOL_FIND_LIMIT, TOOL_FIND_WEAK, _roots, _roots_line,
+from tool_.tool_find import (TOOL_FIND_LIMIT, TOOL_FIND_WEAK, _roots, _roots_line, _run,
                              tool_find, tool_find_map, tool_find_map_text, tool_find_text)
+from tool_.tool_find_affinity import tool_find_wraps
 
 # Цепочка берётся у `tool_find_steps` как есть: нарезка шагов, голосование формулировок и
 # формат шагов — его; второй реализации здесь нет. Задача базы — подставить в `search`
@@ -201,6 +204,36 @@ class ToolFindProject(ABC):
         if failed:
             print(f'⚠ общий поиск не позвался ({failed[0]}) — в цепочке только свои находки',
                   file=sys.stderr)
+        return self._wrapped(result)
+
+    def _wrapped(self, result: dict) -> dict:
+        """Выбор шага — обёртка проекта: тот инструмент, которым проект и пользуется.
+
+        Если выбор шага — функция общего слоя, которую модуль проекта импортирует
+        (скан импортов — `tool_find_wraps`, тот же обход, что у связанности), и этот
+        модуль рядом в находках, шагом правит он, а обёрнутая функция уходит в пометку
+        `wraps:`. Обёртки нет в находках — выбор не трогаем: значит, в её докстринге нет
+        слов намерения, и выдать вслепую чужой адрес честнее уверенной подсказки не про то.
+
+        Слабость шага считается до перестановки и здесь не правится: перестановка — выбор
+        формулировки запуска, а не покрытие запроса.
+        """
+        wraps = tool_find_wraps(self._roots_all())
+        for step in result['steps']:
+            found = step['found']
+            if not wraps or not found:
+                continue
+            for hit in found:
+                if hit['kind'] != 'func' or 'run' in hit:  # тема, своя или уже проектная
+                    continue
+                way = (wraps.get((hit['where'], hit.get('name', '')))
+                       or wraps.get((hit['where'], '*')))
+                alt = next((a for a in found if a['where'] == way and a is not hit), None)
+                if way and alt:
+                    alt['wraps'] = f"{hit['where']}:{hit['name']}"
+                    if alt is not found[0]:
+                        step['found'] = [alt] + [x for x in found if x is not alt]
+                    break
         return result
 
     def _chain_text(self, result: dict) -> str:
@@ -229,8 +262,17 @@ class ToolFindProject(ABC):
         if 'kind' in hit:
             return hit
 
-        return {**hit, 'kind': 'module', 'where': _hit_path(hit, self._roots_all()),
-                'coverage': 1.0, 'weight': _score(hit, self.strong)}
+        record = {**hit, 'kind': 'module', 'where': _hit_path(hit, self._roots_all()),
+                  'coverage': 1.0, 'weight': _score(hit, self.strong)}
+        raw = hit.get('path') or hit.get('where') or ''
+        if raw and record['where'].endswith('.py'):
+            # та же строка запуска, что печатает плоский список: шаг, выбравший обёртку,
+            # обязан показать, её звать (`_run` сам решает, `bin/…` или `python -m …`).
+            for base in self._roots_all():
+                if str(base) and Path(base).resolve() in Path(raw).resolve().parents:
+                    record['run'] = _run(Path(base), record['where'])
+                    break
+        return record
 
     def _log(self, query: str, hits: list[dict]) -> None:
         """Запись поиска в журнал статистики (`tool_usage`): запрос и верхние находки-модули."""

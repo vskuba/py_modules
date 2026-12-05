@@ -3,8 +3,8 @@ import textwrap
 from pathlib import Path
 
 from tool_.tool_find_affinity import (TOOL_FIND_AFFINITY_MAX, TOOL_FIND_AFFINITY_WINDOW_S, _imports,
-                                      tool_find_affinity, tool_find_affinity_namespace,
-                                      tool_find_affinity_pair)
+                                      _wraps, tool_find_affinity, tool_find_affinity_namespace,
+                                      tool_find_affinity_pair, tool_find_wraps)
 
 
 def test_imports_link_namespaces(tmp_path):
@@ -40,6 +40,21 @@ def test_saturation_caps_at_max(tmp_path):
 def test_namespace_of_record_and_module():
     assert tool_find_affinity_namespace({'where': 'adb_/adb_input.py'}) == 'adb_'
     assert tool_find_affinity_namespace('logs_.logs_x') == 'logs_'
+
+
+def test_wraps_maps_project_imports_to_wrapper_modules(tmp_path):
+    """Обёртка — импорт из-за корня; импорт своего namespace обёрткой не считается."""
+    src = tmp_path / 'proj' / 'src'
+    _write(src / 'logs_/logs_.py', 'from opensearch_.opensearch_ import opensearch_count\n'
+                                   'from opensearch_ import opensearch_\n')
+    _write(src / 'logs_/logs_auth.py', 'from logs_.logs_ import logs_login\nimport os.path\n')
+    _wraps.cache_clear()
+
+    found = tool_find_wraps([src])
+
+    assert found[('opensearch_/opensearch_.py', 'opensearch_count')] == 'logs_/logs_.py'
+    assert found[('opensearch_/opensearch_.py', '*')] == 'logs_/logs_.py'    # модуль целиком
+    assert ('logs_/logs_.py', 'logs_login') not in found                     # своё — не наружу
 
 
 # ————— подставные —————
