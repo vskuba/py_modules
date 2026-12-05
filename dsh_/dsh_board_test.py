@@ -305,7 +305,8 @@ def test_fanout_places_in_box_order_and_waits_afterward(sandbox, monkeypatch):
     assert [r['answer'] for r in rows] == ['ответ-1', 'ответ-2']
     assert not any(r['error'] for r in rows)
     order = [e[3]['text'] for e in events if e[0] == 'tool' and e[2] == 'continuous_add']
-    assert order == ['первая', 'вторая']                       # порядок бокса — порядок задач
+    # текст клада — задача плюс постоянные правила в хвосте; порядок — по первой строке
+    assert [line.split('\n', 1)[0] for line in order] == ['первая', 'вторая']   # порядок бокса — порядок задач
     last_add = max(i for i, e in enumerate(events) if e[0] == 'tool' and e[2] == 'continuous_add')
     first_wait = min(i for i, e in enumerate(events) if e[0] == 'wait')
     assert first_wait > last_add                               # нити ждут, а не заводят
@@ -323,6 +324,73 @@ def test_fanout_error_task_keeps_goal_and_others_answer(sandbox, monkeypatch):
     assert rows[1]['error'] == '' and rows[1]['pending'] and rows[1]['session'] == 'card-2'
     drops = [e[3]['goal'] for e in events if e[0] == 'tool' and e[2] == 'continuous_drop']
     assert drops == ['goal-1']
+
+
+# ── постоянные правила и надзор за проектом (ретроспектива 12.05) ──
+
+_SNAP = {'path': '/repo', 'head': 'a3f9c21', 'dirty': ''}
+
+
+def test_repo_guard_spots_head_shift_and_dirt(sandbox, monkeypatch):
+    """Надзор: снимок сдвинулся — ⚠-строка с деталями; не сдвинулся — пусто."""
+    monkeypatch.setattr(dsh_board, 'dsh_worktree_snapshot', lambda path: _SNAP)
+    assert dsh_board.dsh_board_repo_guard({}) == ''                     # сравнивать не с чем
+    assert dsh_board.dsh_board_repo_guard(_SNAP) == ''                  # проект не тронут
+    monkeypatch.setattr(dsh_board, 'dsh_worktree_snapshot', lambda path: dict(_SNAP, head='b7d1e44'))
+    line = dsh_board.dsh_board_repo_guard(_SNAP)
+    assert line.startswith('⚠') and 'a3f9c21 → b7d1e44' in line and 'коммит' in line
+    monkeypatch.setattr(dsh_board, 'dsh_worktree_snapshot',
+                        lambda path: dict(_SNAP, dirty=' M a.py\n?? b.py'))
+    line = dsh_board.dsh_board_repo_guard(_SNAP)
+    assert line.startswith('⚠') and 'a.py' in line and 'b.py' in line
+    # грязь человека была до круга и не менялась во время него — на карточку не пишут
+    monkeypatch.setattr(dsh_board, 'dsh_worktree_snapshot', lambda path: dict(_SNAP, dirty=' M a.py'))
+    assert dsh_board.dsh_board_repo_guard(dict(_SNAP, dirty=' M a.py')) == ''
+
+
+def test_fanout_tasks_carry_standing_rules(sandbox, monkeypatch):
+    """В промпте каждой задачи: про креды — всем; про «только читать» — тем, у кого нет копии."""
+    monkeypatch.setattr(dsh_board, 'dsh_worktree_new', lambda cwd, title: _tree())
+    events = _box(monkeypatch, sandbox, {'первая': 'раз', 'вторая': 'два'})
+    rows = dsh_board.dsh_board_fanout([{'cwd': '/p/1', 'text': 'первая'},
+                                       {'cwd': '/repo', 'text': 'вторая', 'worktree': True}], timeout=5)
+    assert not any(r['error'] for r in rows)
+    texts = [e[3]['text'] for e in events if e[0] == 'tool' and e[2] == 'continuous_add']
+    assert 'THIS SESSION HAS NO REPOSITORY COPY' in texts[0] and 'NEVER guess' in texts[0]
+    # у задачи с копией свой рабочий каталог: читаемость выкладки держит шапка, креды — при ней
+    assert 'THIS SESSION HAS NO REPOSITORY COPY' not in texts[1] and 'NEVER guess' in texts[1]
+
+
+def test_fanout_row_warns_about_edits_in_live_checkout(sandbox, monkeypatch):
+    """Карточка без копии правила живую выкладку во время круга — ⚠ в строке и в тексте раздачи."""
+    monkeypatch.setattr(dsh_board, 'dsh_worktree_snapshot',
+                        lambda path: dict(_SNAP, dirty=' M a.py') if path == '/repo' else _SNAP)
+    _box(monkeypatch, sandbox, {'первая': 'готово'})
+    rows = dsh_board.dsh_board_fanout([{'cwd': '/p/1', 'text': 'первая'}], timeout=5)
+    assert rows[0]['touched'].startswith('⚠') and 'a.py' in rows[0]['touched']
+    assert '⚠ карточка без копии изменила проект' in dsh_board_cli._fanout_text(rows)
+
+
+def test_cli_new_prompt_carries_rules_both_ways(sandbox, monkeypatch, capsys):
+    """CLI `new --ask`: без `--worktree` — правило «проект только читать», с копией — только креды."""
+    asked = []
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_ask', lambda session, text, *a, **kw: asked.append(text) or 'ok')
+    dsh_board_cli_main(['new', '/repo', 'debug', '--ask', 'найди причину', '--json'])
+    assert 'THIS SESSION HAS NO REPOSITORY COPY' in asked[0] and 'NEVER guess' in asked[0]
+    monkeypatch.setattr(dsh_board_cli, 'dsh_worktree_new', lambda repo, name: _tree())
+    dsh_board_cli_main(['new', '/repo', 'правка', '--worktree', '--ask', 'починь', '--json'])
+    assert 'THIS SESSION HAS NO REPOSITORY COPY' not in asked[1] and 'NEVER guess' in asked[1]
+
+
+def test_cli_ask_prompt_carries_rules_by_metadata(sandbox, monkeypatch, capsys):
+    """Правила доходят и в продолжение: есть ли у карточки копия — берут из метаданных."""
+    asked = []
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_ask', lambda session, text, *a, **kw: asked.append(text) or 'ok')
+    dsh_board_cli_main(['ask', 'card-1', 'ещё раз', '--json'])
+    assert 'THIS SESSION HAS NO REPOSITORY COPY' in asked[0] and 'NEVER guess' in asked[0]
+    _dsh_json(sandbox.meta, {'card-1': _tree()})        # карточка копийная: cwd копии — не выкладка
+    dsh_board_cli_main(['ask', 'card-1', 'допиши тесты', '--json'])
+    assert 'THIS SESSION HAS NO REPOSITORY COPY' not in asked[1] and 'NEVER guess' in asked[1]
 
 
 def _box(monkeypatch, sandbox, answers):
@@ -354,7 +422,10 @@ def _box(monkeypatch, sandbox, answers):
 
     def turn_reply(session, mark, asked, timeout, **_kw):
         events.append(('wait', session, asked, mark))
-        answer = answers.get(asked)
+        # ключ — текст задачи; в промпте к задаче могут быть добавлены шапка копии и
+        # постоянные правила — ищем ключ внутри собранного промпта, а не равенством
+        wanted = ' '.join(str(asked).split())
+        answer = next((v for k, v in answers.items() if k and ' '.join(k.split()) in wanted), None)
         if answer is None:
             return None                                    # круг ещё идёт — не дождались
         return {'text': answer, 'reason': 'completed', 'seq': mark + 1}
@@ -450,6 +521,7 @@ def test_verify_takes_task_from_journal_not_from_tail(sandbox, monkeypatch):
     _verify_setup(sandbox, monkeypatch, {'task': 'собери статистику', 'answer': 'готово', 'via': 'user'}, asked)
     dsh_board.dsh_board_verify('card-1', base='x:1')
     assert 'собери статистику' in asked[0] and 'готово' in asked[0]
+    assert 'NEVER guess' in asked[0]                              # постоянные правила — и проверяющему
 
 
 def test_verify_without_task_in_journal_asks_for_it_by_words(sandbox, monkeypatch):

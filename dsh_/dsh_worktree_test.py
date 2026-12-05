@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 from dsh_.dsh_worktree import DshWorktreeError, dsh_worktree_diff, dsh_worktree_dirt, dsh_worktree_drop, \
-    dsh_worktree_land, dsh_worktree_merged, dsh_worktree_new
+    dsh_worktree_land, dsh_worktree_merged, dsh_worktree_new, dsh_worktree_snapshot
 
 
 def _git(cwd, *args):
@@ -311,3 +311,24 @@ def test_drop_refuses_copy_dirty_inside_submodule(tmp_path, git_identity):
     assert os.path.isdir(copy)
     dsh_worktree_drop(copy, force=True)
     assert not os.path.isdir(copy)
+
+
+# ── надзор: снимок проекта «до круга» (ретроспектива 12.05) ──
+
+def test_snapshot_shows_head_and_dirt(tmp_path, git_identity):
+    """Чистый снимок — HEAD и пустой porcelain; круг сдвинул HEAD или правит файл — видно в снимке после."""
+    repo = _repo(tmp_path)
+    snap = dsh_worktree_snapshot(str(repo))
+    assert snap['path'] == os.path.realpath(str(repo))
+    assert snap['head'] == _git(repo, 'rev-parse', '--short', 'HEAD').strip()
+    assert snap['dirty'] == ''
+    (repo / 'f.txt').write_text('B\n')
+    assert dsh_worktree_snapshot(str(repo))['dirty'] != snap['dirty']   # самовольная правка видна
+    _git(repo, 'commit', '-q', '-am', 'правлю без спроса')
+    assert dsh_worktree_snapshot(str(repo))['head'] != snap['head']     # и сдвиг HEAD виден
+
+
+def test_snapshot_outside_repo_is_empty(tmp_path):
+    """Вне git-репозитория сравнивать нечего: пустой dict, git не зовём."""
+    assert dsh_worktree_snapshot('') == {}
+    assert dsh_worktree_snapshot(str(tmp_path)) == {}
