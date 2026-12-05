@@ -25,6 +25,10 @@ python -m jira_.jira_api branches TIER-1632 --owner BlackrockM --prefix cashier-
 python -m jira_.jira_api branches TIER-1632 --gaps  # дошло до dev/staging, но ещё не в master
 python -m jira_.jira_api search 'assignee = currentUser() AND statusCategory != Done'
 python -m jira_.jira_api comment KEY-1 'текст'            # публикация — только по просьбе
+python -m jira_.jira_api comment KEY-1 'Отчёт: [^report.pdf]' --append 256359 --attach report.pdf
+#   дописать абзацы в конец комментария 256359, его тело (картинки, списки) не трогая;
+#   `[^файл]` — ссылка на скачивание приложенного файла, `--edit ID` — наоборот,
+#   заменить текст целиком (флаги взаимоисключающие)
 python -m jira_.jira_api prod-pushed CAS-1 CAS-2         # «@QA I pushed to Prod» по задачам релиза (публикация!)
 python -m jira_.jira_api prod-pushed CAS-1 --dry         # кого упомянет и что опубликует, не публикуя
 python -m jira_.jira_api prod-pushed CAS-1 --mention ID  # кого упомянуть, если QA не нашёлся
@@ -46,6 +50,10 @@ python -m confluence_.confluence_api search 'space = CAS AND text ~ "payout"'
 - Jira-поиск — `POST rest/api/3/search/jql` (старый `/search` — 410), курсор `nextPageToken`.
 - Тексты Jira — ADF (JSON-дерево), Confluence — storage XHTML с макросами `ac:`;
   оба модуля переводят в текст сами.
+- **`comment --edit` переписывает комментарий целиком** — ADF строится с нуля, прежнее
+  тело (картинки, списки) теряется. Дописать — `--append`: GET `…/comment/<id>`, к узлам
+  дописываются абзацы, обратно PUT; с `--attach` файл крепится, а `[^файл]` в тексте —
+  ссылка на его URL скачивания (`content` ответа attach), `!файл!` — картинка.
 - Confluence: пространство в API — числовой id, не ключ; CQL только в v1 `rest/api/search`.
 - **`prod-pushed` без упоминания не публикует**: QA — автор последнего перевода в
   «QA Verified» из `…/changelog`, у части записей смены статуса `author` нет — их
