@@ -633,10 +633,29 @@ STATUSES = ('Backlog', 'Ready for Dev', 'In Progress', 'Code Review',
 QA_SCREEN = {'customfield_10207': {'required': True, 'name': 'Deployment plan'},
              'customfield_10385': {'required': True, 'name': 'Migrations'},
              'timespent': {'required': True, 'name': 'Time Spent'}}
+# схемы — как их отдаёт живой `rest/api/3/field` (сверено 2026-12-05 на CAS-2175)
+TEXTAREA = 'com.atlassian.jira.plugin.system.customfieldtypes:textarea'
 FIELDS_META = [
-    {'id': 'customfield_10207', 'name': 'Deployment plan', 'schema': {'type': 'df'}},
-    {'id': 'customfield_10385', 'name': 'Migrations', 'schema': {'type': 'df'}},
+    {'id': 'customfield_10207', 'name': 'Deployment plan',
+     'schema': {'type': 'string', 'custom': TEXTAREA, 'customId': 10207}},
+    {'id': 'customfield_10385', 'name': 'Migrations',
+     'schema': {'type': 'string', 'custom': TEXTAREA, 'customId': 10385}},
+    {'id': 'resolution', 'name': 'Resolution', 'schema': {'type': 'resolution', 'system': 'resolution'}},
+    {'id': 'summary', 'name': 'Summary', 'schema': {'type': 'string', 'system': 'summary'}},
 ]
+
+
+def test_resolve_fields_shapes_value_by_live_schema(monkeypatch):
+    monkeypatch.setattr(jira_api, 'jira_api_request', lambda *a, **kw: FIELDS_META)
+    meta = jira_api._jira_field_meta({})
+
+    out = jira_api._jira_resolve_fields(
+        {'Deployment plan': 'No', 'Migrations': 'No', 'Resolution': 'Done', 'Summary': 'x'}, meta)
+
+    assert out['customfield_10207']['type'] == 'doc'
+    assert out['customfield_10385']['type'] == 'doc'
+    assert out['resolution'] == {'name': 'Done'}
+    assert out['summary'] == 'x'
 PROJECT_STATUSES = {'CAS': {'10001': {'name': 'Workflow CAS (Task)',
                                       'statuses': [{'name': s} for s in STATUSES]}}}
 

@@ -584,16 +584,23 @@ def _jira_field_meta(env: dict) -> dict:
     for f in jira_api_request('GET', 'rest/api/3/field', env=env) or []:
         if not isinstance(f, dict) or not f.get('id'):
             continue
-        by_id[f['id']] = {'name': f.get('name', ''),
-                          'type': (f.get('schema') or {}).get('type') or ''}
+        schema = f.get('schema') or {}
+        by_id[f['id']] = {'name': f.get('name', ''), 'type': schema.get('type') or '',
+                          'custom': schema.get('custom') or '', 'system': schema.get('system') or ''}
         if f.get('name'):
             by_name[f['name'].strip().lower()] = f['id']
     return {'by_id': by_id, 'by_name': by_name}
 
 
 def _jira_resolve_fields(fields: dict, meta: dict) -> dict:
-    """Имена полей → id; простую строку для ADF-текстового поля оборачивает в ADF —
-    с текстом прямо Jira отвечает 400, что нужен ADF-документ."""
+    """Имена полей → id; простую строку приводит к форме, которую ждёт тип поля.
+
+    Многострочное текстовое (`…:textarea`, системные `description`/`environment`) — в ADF:
+    с текстом прямо Jira отвечает 400 «Operation value must be an Atlassian Document».
+    `resolution`/`priority` — `{'name': …}`, выпадающий список (`option`) — `{'value': …}`:
+    голой строкой Jira отвечает 400 «Specify the Resolution (id or name)». Признак берётся
+    из `schema` поля (`rest/api/3/field`): тип textarea там `string` + `custom`, не свой тип.
+    """
     out = {}
     for name, value in fields.items():
         fid = name if name in meta['by_id'] else meta['by_name'].get(name.strip().lower(), '')
@@ -601,9 +608,23 @@ def _jira_resolve_fields(fields: dict, meta: dict) -> dict:
             raise RuntimeError(f'поле «{name}» не найдено среди полей сайта — передай его id '
                                f'(customfield_NNNNN)')
         fid = fid or name
-        out[fid] = (jira_api_text_adf(value) if isinstance(value, str)
-                    and meta['by_id'].get(fid, {}).get('type') == 'df' else value)
+        out[fid] = _jira_field_value(value, meta['by_id'].get(fid, {}))
     return out
+
+
+def _jira_field_value(value, schema: dict):
+    """Строку — в форму поля по его схеме (см. `_jira_resolve_fields`); не строку — как есть."""
+    if not isinstance(value, str):
+        return value
+    kind = schema.get('type', '')
+    if (schema.get('custom', '').endswith(':textarea')
+            or schema.get('system') in ('description', 'environment')):
+        return jira_api_text_adf(value)
+    if kind in ('resolution', 'priority'):
+        return {'name': value}
+    if kind == 'option':
+        return {'value': value}
+    return value
 
 
 def _jira_is_time(fid: str, meta: dict) -> bool:
