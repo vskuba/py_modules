@@ -287,8 +287,24 @@ def _main() -> None:
                     help='каталог проекта, чьи подкаталоги — namespace-ы; повторяемо')
     ns = ap.parse_args()
 
-    print(tool_find_steps_text(tool_find_steps(' '.join(ns.query), per_step=ns.per_step,
-                                                roots=ns.root)))
+    result = tool_find_steps(' '.join(ns.query), per_step=ns.per_step, roots=ns.root)
+    print(tool_find_steps_text(result))
+    _log(result)
+
+
+def _log(result: dict) -> None:
+    """Каждый шаг — событие `find` журнала `tool_usage`: его видят счётчик поисков и `tool_find_grow`.
+
+    ⚠ Без этого цепочка невидима журналу: `tool_find` пишет событие только из своего CLI,
+    а здесь он зовётся функцией. Запись не бросает.
+    """
+    from tool_.tool_usage import TOOL_USAGE_HITS, tool_usage_key, tool_usage_log
+    for step in result['steps']:
+        found = step.get('found', [])
+        keys = list(dict.fromkeys(k for k in (tool_usage_key(f) for f in found) if k))[:TOOL_USAGE_HITS]
+        best = max((f.get('coverage', 0.0) for f in found), default=0.0)
+        tool_usage_log('find', 'tool_find_steps', query=step['text'], hits=keys, n=len(found),
+                       best=round(best, 2), weak=bool(step.get('weak')), repo=Path.cwd().name)
 
 
 if __name__ == '__main__':

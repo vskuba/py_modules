@@ -149,6 +149,7 @@ def claude_gate_tool_exists_check_format(verdict) -> str:
         '«не тех» оказывается теми) и либо взять его, либо повторить запись — вторая',
         'попытка проходит. Ничего не подошло — уточнить словами:',
         '    PYTHONPATH=py_modules python -m tool_.tool_find "<что делаете>"',
+        '    PYTHONPATH=py_modules python -m tool_.tool_find_steps "<шаг>, потом <шаг> | <иначе>"',
     ))
 
 

@@ -166,6 +166,8 @@ def claude_gate_find_first_format(verdict: dict) -> str:
         'Спроси словами, что делаешь, — и повтори вызов:',
         '    cd <проект> && bin/cai find "…"                         # у проекта свой поиск',
         '    PYTHONPATH=py_modules python -m tool_.tool_find "…"     # иначе — общий слой',
+        '    PYTHONPATH=py_modules python -m tool_.tool_find_steps "шаг, потом шаг | иначе"'
+        '   # задача из нескольких действий',
         '',
         'Нашлось — бери готовое (докстринг целиком); не нашлось — пиши своё, застава пропустит.',
         f'Клапан на крайний случай: {CLAUDE_GATE_FIND_FIRST_PASS}=1.',
