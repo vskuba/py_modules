@@ -15,6 +15,8 @@ import pytest
 from tool_.tool_find import TOOL_FIND_LIMIT, TOOL_FIND_ROOTS_ENV, tool_find_text
 from tool_.tool_find_project import ToolFindProject, tool_find_project_main
 import tool_.tool_find_project as base_module
+import tool_.tool_find_steps as steps_module
+import tool_.tool_usage as usage_module
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -249,6 +251,84 @@ def test_cli_map_shows_namespaces_of_project_and_shared_layers(project, monkeypa
     assert '📦 NAMESPACE' in out and '[proj/src]' in out and '📄 ТЕМЫ' in out
 
 
+def test_cli_multi_step_answers_chain_with_local_module(project, monkeypatch, capsys):
+    """Многошаговый запрос — цепочка: каждый шаг ищется своим запросом, модуль проекта закрывает свой шаг.
+
+    Цепочку база не реализует — она отдаёт её `tool_find_steps`; проверяется склейка:
+    запись местного индекса без `kind` входит в шаг, а общий слой шага не утонул в
+    словах соседнего."""
+    calls = _layer_by(monkeypatch, {'разовый запрос к базе': [_shared('db_query', 'db_/db_query.py')],
+                                    'какой CI собирает': []})
+    _offline_affinity(monkeypatch)
+    mine = _mine('cashier_ci_which', project / 'ci_/cashier_ci_which.py')
+
+    class Local(_Finder):
+        def local(self, query, limit):
+            return [mine] if 'какой CI' in query else []
+
+    Local([project]).main(['разовый', 'запрос', 'к', 'базе', 'потом', 'какой', 'CI', 'собирает'])
+
+    out = capsys.readouterr().out
+    assert calls == ['разовый запрос к базе', 'какой CI собирает']  # не единым запросом
+    assert 'Цепочка из 2 шагов' in out and 'Корни поиска:' in out
+    assert '→ db_query' in out                            # шаг 1 — общий слой, своим запросом
+    assert '→ cashier_ci_which' in out                    # шаг 2 — своим модулем, не «не нашлось»
+    assert '⚠ слабо' not in out                     # сильная своя находка шага не слабый
+    assert '`bin/proj find --flat`' in out           # про плоский список сказано под цепочкой
+
+
+def test_cli_chain_journals_one_event_per_step(project, monkeypatch, capsys):
+    """Цепочка в журнале — по событию на шаг, как у `tool_find_steps`: не весь запрос и не дважды."""
+    _layer_by(monkeypatch, {'разовый запрос к базе': [_shared('db_query', 'db_/db_query.py')],
+                            'какой CI собирает': []})
+    _offline_affinity(monkeypatch)
+    events = _journal(monkeypatch)
+    mine = _mine('cashier_ci_which', project / 'ci_/cashier_ci_which.py')
+
+    class Local(_Finder):
+        def local(self, query, limit):
+            return [mine] if 'какой CI' in query else []
+
+    Local([project]).main(['разовый', 'запрос', 'к', 'базе', 'потом', 'какой', 'CI', 'собирает'])
+    capsys.readouterr()
+
+    assert [e['query'] for e in events] == ['разовый запрос к базе', 'какой CI собирает']
+    assert events[0]['source'] == 'proj' and events[0]['hits'] == ['db_.db_query']
+    assert events[1]['hits'] == ['ci_.cashier_ci_which']
+    assert events[1]['weak'] is False  # шаг закрыт сильно — журнал не должен врать про слабость
+
+
+def test_cli_single_step_is_flat_list_to_the_byte(project, monkeypatch, capsys):
+    """Одношаговый запрос — выдача и журнал как до цепочек: `main` их не различает."""
+    _layer_by(monkeypatch, {'разовый запрос к базе': [_shared('db_query', 'db_/db_query.py')]})
+    _offline_affinity(monkeypatch)
+    events = _journal(monkeypatch)
+    finder = _Finder([project], [_mine('db_query', project / 'db_/db_query.py')])
+
+    finder.main(['разовый', 'запрос', 'к', 'базе'])
+    plain = capsys.readouterr().out
+
+    finder.main(['разовый', 'запрос', 'к', 'базе', '--flat'])
+    flat = capsys.readouterr().out
+
+    assert plain == flat and 'Цепочка' not in plain
+    assert [e['query'] for e in events] == ['разовый запрос к базе'] * 2  # без проб цепочки
+
+
+def test_cli_flat_flag_keeps_list_for_multi_step_query(project, monkeypatch, capsys):
+    """`--flat` на том же запросе — старое поведение: цепочка не строится и не ищется по шагам."""
+    calls = _layer_by(monkeypatch, {'разовый запрос к базе потом какой CI собирает':
+                                    [_shared('db_query', 'db_/db_query.py')]})
+    _offline_affinity(monkeypatch)
+
+    _Finder([project]).main(['разовый', 'запрос', 'к', 'базе', 'потом', 'какой', 'CI',
+                             'собирает', '--flat'])
+
+    out = capsys.readouterr().out
+    assert 'Цепочка' not in out and 'Корни поиска:' in out
+    assert calls == ['разовый запрос к базе потом какой CI собирает']  # один раз, целиком
+
+
 def test_main_helper_wires_project_entry_in_three_lines(project, monkeypatch, capsys):
     """`tool_find_project_main(класс)` — тот же CLI, что `класс().main()`: проект пишет два слова."""
     calls = _layer(monkeypatch, [_shared('db_query', 'db_/db_query.py')])
@@ -347,3 +427,33 @@ def _layer(monkeypatch, hits):
 
     monkeypatch.setattr(base_module, 'tool_find', fake)
     return calls
+
+
+def _layer_by(monkeypatch, by_query):
+    """Подменный общий слой для цепочки: выдача по запросу шага, список запросов — по порядку."""
+    calls: list[str] = []
+
+    def fake(query, limit=TOOL_FIND_LIMIT, roots=None, **fields):
+        calls.append(query)
+        return [dict(hit) for hit in by_query.get(query, [])]
+
+    monkeypatch.setattr(base_module, 'tool_find', fake)
+    return calls
+
+
+def _offline_affinity(monkeypatch):
+    """Связанность областей — дело `tool_find_steps`, не склейки базы: пустая таблица без скана репозитория."""
+    monkeypatch.setattr(steps_module, 'tool_find_affinity',
+                        lambda roots=None, journal=None: {'pairs': {}})
+
+
+def _journal(monkeypatch):
+    """Журнал `tool_usage` — список в тесте: чем именно поиск записался (под pytest он молчит)."""
+    events: list[dict] = []
+
+    def fake(kind, project, path='', **fields):
+        events.append(dict(kind=kind, source=project, **fields))
+        return False
+
+    monkeypatch.setattr(usage_module, 'tool_usage_log', fake)
+    return events

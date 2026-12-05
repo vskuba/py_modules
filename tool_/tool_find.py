@@ -18,6 +18,11 @@
 доводки не помогли, вместо выдуманной выдачи печатается карта — namespace'ы и темы
 документации, по которым видно, куда идти дальше.
 
+Многошаговый запрос («…, потом …») CLI отвечает цепочкой шагов, как `tool_find_steps`:
+каждый шаг ищется своим запросом, а не одним мешком слов; `--flat` — один ранжированный
+список, как было до цепочек. `tool_find()` из кода остаётся списком: цепочка — свойство
+входа, а не ранжировщика.
+
 Функций из `*_test.py` и с именем `test_*` в выдаче нет: заголовок теста описывает
 проверку, а не инструмент. Совпал тест — его вес передаётся функциям проверяемого
 модуля (`--tests` возвращает тесты в выдачу как есть).
@@ -242,15 +247,21 @@ def tool_find_map(root=None, roots=None, warn: bool = True) -> dict:
             'topics': topics}
 
 
-def main() -> None:
-    """CLI: `python -m tool_.tool_find «намерение» [--limit N] [--root DIR] [--map] [--tests]`."""
+def main(argv: list[str] | None = None) -> None:
+    """CLI: `python -m tool_.tool_find «намерение» [--limit N] [--root DIR] [--map] [--tests] [--flat]`.
+
+    Многошаговый запрос («…, потом …», «…; …») отвечает цепочкой шагов, как
+    `tool_find_steps`: каждый шаг ищется своим запросом, слова соседних шагов его не
+    топят. `--flat` — один ранжированный список, как было до цепочек.
+    """
     import argparse
 
     ap = argparse.ArgumentParser(
         description='Найти инструмент по намерению, сказанному словами: общий слой '
                     'py_modules и корни инструментов проекта.')
     ap.add_argument('query', nargs='*', help='что нужно сделать, обычными словами')
-    ap.add_argument('--limit', type=int, default=TOOL_FIND_LIMIT)
+    ap.add_argument('--limit', type=int, default=TOOL_FIND_LIMIT,
+                    help='сколько кандидатов показать (в плоском списке)')
     ap.add_argument('--root', action='append', default=[], metavar='DIR',
                     help='каталог проекта, чьи подкаталоги — namespace-ы (`src`); '
                          'повторяемо; ещё корни читаются из TOOL_FIND_ROOTS')
@@ -259,7 +270,9 @@ def main() -> None:
     ap.add_argument('--tests', action='store_true',
                     help='держать в выдаче функции из `*_test.py` и `test_*`,'
                          ' по умолчанию их нет, а вес их находки уходит функциям модуля')
-    ns = ap.parse_args()
+    ap.add_argument('--flat', action='store_true',
+                    help='ответить один ранжированный список, не резать запрос на шаги')
+    ns = ap.parse_args(argv)
 
     if ns.map or not ns.query:
         print(tool_find_map_text(tool_find_map(roots=ns.root)))
@@ -267,6 +280,14 @@ def main() -> None:
 
     query = ' '.join(ns.query)
     print(_roots_line(_roots(ns.root)[0]))  # что реально ищем — слепоту видно сразу
+
+    if not ns.flat:
+        chain = _steps_answer(query, ns.root, ns.tests)
+        if chain is not None:
+            print()
+            print(chain)
+            return
+
     found = tool_find(query, limit=ns.limit, roots=ns.root, tests=ns.tests)
     best = max((f['coverage'] for f in found), default=0.0)
     _log(query, found)
@@ -291,6 +312,33 @@ def _log(query: str, found: list[dict]) -> None:
     best = max((f.get('coverage', 0.0) for f in found), default=0.0)
     tool_usage_log('find', 'tool_find', query=query, hits=keys, n=len(found),
                    best=round(best, 2), weak=best < TOOL_FIND_WEAK, repo=Path.cwd().name)
+
+
+def _steps_answer(query: str, roots, tests: bool) -> str | None:
+    """Выдача цепочкой для многошагового запроса; None, если шаг один — тогда плоский список.
+
+    Тот же закон, что у проектного входа (`tool_find_project`), — чтобы агент, зовущий
+    просто `tool_find`, не получал мешок слов там, где один шаг тонит другой. Журнал —
+    по событию на шаг: единым запросом цепочка не искалась, а единой записью выглядела
+    бы неудачным поиском.
+
+    ⚠ Импорт внутри функции: `tool_find_steps` импортирует `tool_find` на верхнем
+    уровне, встречный импорт на верхнем уровне был бы циклом.
+    """
+    from tool_.tool_find_steps import tool_find_steps, tool_find_steps_split, tool_find_steps_text
+
+    def search(text: str, limit: int) -> list[dict]:
+        return tool_find(text, limit=limit, roots=roots, tests=tests)
+
+    if len(tool_find_steps_split(query, search=search)) < 2:
+        return None
+
+    result = tool_find_steps(query, roots=roots, search=search)
+    for step in result['steps']:
+        _log(step['text'], step['found'])
+    return tool_find_steps_text(result) + '\n\n' + (
+        'Одним ранжированным списком — `--flat`; там слова соседних шагов '
+        'смешивают ранжирование.')
 
 
 def tool_find_text(found: list[dict]) -> str:
