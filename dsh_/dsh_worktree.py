@@ -78,6 +78,28 @@ def dsh_worktree_dirty(path: str) -> bool:
     return bool(dsh_worktree_dirt(path))
 
 
+def dsh_worktree_snapshot(path: str) -> dict:
+    """Снимок состояния проекта «до круга»: корень, HEAD и `git status --porcelain`.
+
+    Карточка без копии (`new`/`fanout` без `--worktree`) работает в живой выкладке
+    человека; сделанный до круга снимок сравнивают с состоянием после ответа — так видны
+    самовольные правки в то, что круг трогать не должен (ретроспектива 12.05).
+
+    Returns:
+        `{path, head, dirty}` — реальный корень репо, короткий HEAD, porcelain-строки;
+        пустой dict — путь не git-репозиторий, сравнивать нечего.
+    """
+    if not path or not os.path.isdir(path):
+        return {}
+    try:
+        root = os.path.realpath(_git(path, 'rev-parse', '--show-toplevel').strip())
+        return {'path': root,
+                'head': _git(root, 'rev-parse', '--short', 'HEAD').strip(),
+                'dirty': _git(root, 'status', '--porcelain').strip()}
+    except (DshWorktreeError, OSError):
+        return {}
+
+
 def dsh_worktree_dirt(path: str) -> list:
     """Пофайловый список незакоммиченного в копии — пустой, если копия чистая или её нет.
 

@@ -49,7 +49,7 @@ from dsh_.dsh_mode import dsh_mode_inside
 from dsh_.dsh_saving import DSH_SAVING_OWNER_ENV, dsh_saving_owner_mark, dsh_saving_owner_of, dsh_saving_sent
 from dsh_.dsh_wait import dsh_wait_dead_rounds, dsh_wait_done, dsh_wait_expect, dsh_wait_owner_of
 from dsh_.dsh_worktree import DshWorktreeError, dsh_worktree_dirty, dsh_worktree_drop, dsh_worktree_merged, \
-    dsh_worktree_new
+    dsh_worktree_new, dsh_worktree_snapshot
 from dsh_.dsh_session import dsh_session_archive, dsh_session_cancel, dsh_session_cursor, \
     dsh_session_find, dsh_session_history, dsh_session_image_part, dsh_session_list, \
     dsh_session_prompt, dsh_session_round_pair, dsh_session_title, dsh_session_turn_log, \
@@ -127,6 +127,21 @@ DSH_BOARD_WORKTREE_WORKSPACE = 'dsh-worktrees'
 DSH_BOARD_WORKTREES = 'dsh-board.worktrees.json'   # карточка → {path, branch, root} копии
 DSH_BOARD_WORKTREE_HEAD = ('Your repository copy: {path}. Start every command in it with '
                            '`cd {path}`; open files only by absolute paths inside it{tail}.\n\n')
+# Постоянные правила промпта задачи (ретроспектива 12.05): карточка без копии репо
+# по отладочной задаче отредактировала и закоммитила в живую выкладку человека; другая
+# подбирала креды к песочнице провайдера. Правила кладутся в хвост промпта каждой задачи
+# (`dsh_board_rules`), а правок в живой выкладке — ещё и механическая проверка после круга
+# (`dsh_board_repo_guard`).
+DSH_BOARD_READONLY_ASK = (
+    '\n\nTHIS SESSION HAS NO REPOSITORY COPY: your working directory is the user\'s live '
+    'checkout — read-only for this task. Do NOT edit, create, delete or commit any file in the '
+    'project and do not run commands that change it (git add/commit/checkout, formatters, '
+    'installers). If the task needs a code fix, describe it in your answer (file, lines, exact '
+    'change) instead of applying it.')
+DSH_BOARD_CREDENTIAL_ASK = (
+    '\n\nNEVER guess, brute-force or try credential combinations against any login, form or '
+    'API, provider sandboxes included. If credentials are missing, stop and report exactly '
+    'what is needed.')
 DSH_BOARD_WORKTREE_README = (
     '# dsh-worktrees\n\n'
     'Технический workspace доски `dsh-board`: здесь живут карточки всех пишущих задач '
@@ -899,7 +914,7 @@ def dsh_board_verify(session: str, timeout: float = DSH_BOARD_WAIT_TIMEOUT, task
     else:
         verifier = dsh_board_session_new(item.get('cwd') or '.', title, base=base)
         prompt = DSH_BOARD_VERIFY_ASK.format(task=task, answer=answer)
-    prompt += DSH_BOARD_BRIEF_ASK
+    prompt += DSH_BOARD_BRIEF_ASK + dsh_board_rules(bool(row.get('path')))
     return {'session': session, 'verifier': verifier,
             'answer': dsh_board_ask(verifier, prompt, wait=True, timeout=timeout, base=base)}
 
@@ -1203,6 +1218,9 @@ def dsh_board_fanout(tasks: list, timeout: float = DSH_BOARD_WAIT_TIMEOUT, on_st
                                  time.time() + timeout, base=base)
             results[index] = {'session': session, 'answer': answer, 'error': '',
                               **({'worktree': tree['path'], 'branch': tree['branch']} if tree else {})}
+            touched = dsh_board_repo_guard(plan['guard'])
+            if touched:
+                results[index]['touched'] = touched     # ⚠ строка уйдёт в строку результата и в журнал
             why = dsh_board_answer_incomplete(answer, plan['text'])
             if why:
                 # Круг кончился «нормально», а отчёта нет — половина мысли, задача не сделана
@@ -1241,6 +1259,13 @@ def dsh_board_fanout(tasks: list, timeout: float = DSH_BOARD_WAIT_TIMEOUT, on_st
                 session = dsh_board_session_new(cwd, task.get('title') or 'задача',
                                                 bool(task.get('fullAccess', True)), base=base,
                                                 worktree=tree or None)
+            # Постоянные правила — в хвост промпта каждой задачи (ретроспектива 12.05);
+            # «проект только читать» — тем, у кого нет своей копии (и у старых карточек —
+            # по метаданным копии). Задача без копии подглядывается ещё и механически:
+            # снимок репо до клада, сравнение — после ответа.
+            copy = bool(tree) or bool(dsh_board_worktree_row(session).get('path'))
+            text += dsh_board_rules(copy)
+            guard = {} if copy else dsh_worktree_snapshot(task.get('cwd') or '')
             tell(on_start, index, {'session': session, **({'worktree': tree['path'], 'branch': tree['branch']}
                                                          if tree else {})})
             dsh_saving_sent(session, text)
@@ -1252,7 +1277,7 @@ def dsh_board_fanout(tasks: list, timeout: float = DSH_BOARD_WAIT_TIMEOUT, on_st
             # процесс уже этот: за окно раздачи застава не должна объявлять «никто не ждёт».
             dsh_board_wait_mark([session])
             plans.append({'index': index, 'task': task, 'session': session, 'tree': tree,
-                          'goal': goal_id, 'mark': mark, 'text': text})
+                          'goal': goal_id, 'mark': mark, 'text': text, 'guard': guard})
         except Exception as error:   # noqa: BLE001 — контракт: у каждой задачи строка результата
             results[index] = {'session': session, 'answer': '', 'error': f'{type(error).__name__}: {error}'}
             tell(on_done, index, results[index])
@@ -1263,6 +1288,39 @@ def dsh_board_fanout(tasks: list, timeout: float = DSH_BOARD_WAIT_TIMEOUT, on_st
     for thread in threads:
         thread.join()
     return results
+
+
+def dsh_board_rules(worktree: bool = False) -> str:
+    """Хвост промпта задачи: постоянные правила субагента (ретроспектива 12.05).
+
+    Правило про креды — каждой задаче; правило «проект только на чтение» — задачам без
+    своей копии репозитория: их cwd — живая выкладка человека, править в ней нечему.
+    """
+    return DSH_BOARD_CREDENTIAL_ASK if worktree else DSH_BOARD_READONLY_ASK + DSH_BOARD_CREDENTIAL_ASK
+
+
+def dsh_board_repo_guard(before: dict) -> str:
+    """Громкая ⚠-строка, если карточка без копии тронула проект во время круга.
+
+    Снимок до круга — `dsh_worktree_snapshot(cwd)` (сразу перед кладом), сравнение — после
+    ответа: сдвинулся HEAD (коммиты) или изменился `git status --porcelain` (свой набор
+    файлов был и до круга — правки человека, сравниваем снимки, а не с пустотой). Пустая
+    строка — проект не тронут или сравнивать нечего (не git, снимка нет).
+    """
+    if not before:
+        return ''
+    now = dsh_worktree_snapshot(before.get('path') or '')
+    if not now or (now['head'] == before['head'] and now['dirty'] == before['dirty']):
+        return ''
+    parts = []
+    if now['head'] != before['head']:
+        parts.append(f"HEAD сдвинулся {before['head']} → {now['head']}: есть коммиты")
+    if now['dirty'] != before['dirty']:
+        files = [line.split(maxsplit=1)[-1] for line in now['dirty'].splitlines()]
+        parts.append(f"незакоммиченных файлов: {len(files)}"
+                     + (f" ({', '.join(files[:6])})" if files else ''))
+    return ('⚠ карточка без копии изменила проект во время круга — '
+            f'{before["path"]}: ' + '; '.join(parts) + '; сверь diff и откати, если задача была только читать')
 
 
 def dsh_board_worktree_head(tree: dict) -> str:

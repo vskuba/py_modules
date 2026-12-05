@@ -35,6 +35,7 @@ from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_CONTINUE_TEXT, DSH_BOA
     dsh_board_fanout, dsh_board_goal_session, dsh_board_model_of, dsh_board_motors_busy, \
     dsh_board_motors_set, dsh_board_session_new, \
     dsh_board_sessions, dsh_board_settings, dsh_board_state, dsh_board_tool, \
+    dsh_board_repo_guard, dsh_board_rules, \
     dsh_board_worktree_forget, dsh_board_worktree_head, dsh_board_worktree_row, \
     dsh_board_worktree_test_ask
 from dsh_.dsh_fanout_log import (dsh_fanout_log_collect, dsh_fanout_log_done, dsh_fanout_log_same,
@@ -48,7 +49,7 @@ from dsh_.dsh_session import dsh_session_answer_last, dsh_session_asking, \
 from dsh_.dsh_motor_badge import dsh_motor_badge, dsh_motor_badge_ask
 from dsh_.dsh_working_log import dsh_working_log_link, dsh_working_log_write
 from dsh_.dsh_worktree import dsh_worktree_diff, dsh_worktree_dirt, dsh_worktree_drop, dsh_worktree_land, \
-    dsh_worktree_new, DshWorktreeError
+    dsh_worktree_new, dsh_worktree_snapshot, DshWorktreeError
 
 # Код выхода «круг оборван и не поднят»: не ошибка (1) и не «ещё работает» (0) —
 # карточке нужен человек с `dsh-board revive`.
@@ -113,14 +114,22 @@ def _run(args) -> int:
         if args.ask is None:
             return _print(args, {'session': session}, lambda v: v['session'])
         asked = (dsh_board_worktree_head(tree) if tree else '') + _asked(args, args.ask) \
-            + (dsh_board_worktree_test_ask(tree) if tree else '')
+            + (dsh_board_worktree_test_ask(tree) if tree else '') + dsh_board_rules(bool(tree))
+        # Круг без копии — ещё и под механическим надзором: снимок репо до клада, сравнение
+        # после ответа (ретроспектива 12.05: по отладочной задаче коммит лег в выкладку человека).
+        guard = {} if tree else dsh_worktree_snapshot(args.cwd)
         answer = dsh_board_ask(session, asked, args.wait, args.timeout, args.image,
                                base=base)
+        touched = dsh_board_repo_guard(guard) if answer else ''
         return _answer_exit(args, session, answer, asked,
-                            lambda v: f"{v['session']}\n{_answer_text(v)}".rstrip() + f"\n{_card_note(v['session'])}")
+                            lambda v: f"{v['session']}\n{_answer_text(v)}".rstrip()
+                            + (f'\n{touched}' if touched else '')
+                            + f"\n{_card_note(v['session'])}")
 
     if command == 'ask':
-        asked = _asked(args, args.text)
+        # Постоянные правила — и в допрос карточки: круг без них мог бы залезть в чужое.
+        asked = _asked(args, args.text) \
+            + dsh_board_rules(bool(dsh_board_worktree_row(args.session).get('path')))
         answer = dsh_board_ask(args.session, asked, args.wait, args.timeout, args.image,
                                base=base)
         # Без `wait` ответа нет, и строка обязана сказать, где задача: она легла в бокс
@@ -704,6 +713,9 @@ def _fanout_text(rows: list) -> str:
             blocks.append(f"{head}\n{row['brief']}\n(полный ответ: {row['out']})")
         else:
             blocks.append(f"{head}\n{row['answer']}")
+        if row.get('touched'):
+            # Карточка без копии тронула проект во время круга — ⚠ над ответом не тонет.
+            blocks[-1] += f"\n{row['touched']}"
     return '\n\n'.join(blocks)
 
 
