@@ -1,6 +1,6 @@
-"""Тесты `tool_find_steps`: нарезка шагов, мягкая проверка, рецепты, выдача — офлайн.
+"""Тесты `tool_find_steps`: нарезка шагов, мягкая проверка, голосование, связанность, выдача — офлайн.
 
-Поиск и опись подставные: шаги режутся по правилам, а не по живому корпусу. На
+Поиск и таблица связанности подставные: шаги режутся по правилам, а не по живому корпусу. На
 настоящем репозитории только последний тест — дымовой: CLI режет запрос на шаги
 и не падает.
 """
@@ -12,33 +12,6 @@ from pathlib import Path
 from tool_.tool_find_steps import tool_find_steps, tool_find_steps_split, tool_find_steps_text
 
 REPO = Path(__file__).resolve().parents[1]
-
-
-def _rec(name, where='', kind='func', text='', coverage=0.9, weight=7.0):
-    """Запись вида записей `tool_find`: нужные поля, без остального опися."""
-    return {'kind': kind, 'where': where or f'ns_/{name}.py', 'name': name,
-            'summary': '', 'text': text, 'cli': False, 'subs': (),
-            'coverage': coverage, 'weight': weight}
-
-
-def _search(strong=True):
-    """Поддельный поиск: на любой запрос одна запись с покрытием сильным или слабым."""
-    def search(query, limit=12, **_):
-        return [_rec('ns_hit', coverage=0.9 if strong else 0.2)][:limit]
-    return search
-
-
-def _search_by(mapping):
-    """Поддельный поиск по таблице «текст шага → находки»; прочее — пусто."""
-    def search(query, limit=12, **_):
-        return mapping.get(query, [])[:limit]
-    return search
-
-
-def _chain(declared, name='ns_recipe'):
-    """Запись описи, объявившая рецепт строкой «Цепочка: …» в докстринге."""
-    return _rec(name, where='ns_/ns_recipe.py',
-                text=f'Делает всё сразу.\n\n    Цепочка: {declared}\n    ')
 
 
 # ————— нарезка на шаги —————
@@ -86,51 +59,7 @@ def test_leftover_punctuation_is_stripped():
     assert steps == ['сделать отчёт', 'отправить в чат']
 
 
-# ————— рецепты —————
-
-def test_recipe_covers_steps_in_order():
-    """Цепочка a→b→c, найденная на шагах 1–3 тем же порядком, покрывает все три."""
-    result = tool_find_steps(
-        'шаг один, потом шаг два, потом шаг три',
-        search=_search_by({'шаг один': [_rec('aa_one')],
-                           'шаг два': [_rec('bb_two')],
-                           'шаг три': [_rec('cc_three')]}),
-        catalog=[_chain('aa_one → bb_two → cc_three')])
-
-    assert [s['text'] for s in result['steps']] == ['шаг один', 'шаг два', 'шаг три']
-    assert result['recipes'][0]['covers'] == [0, 1, 2]
-
-
-def test_recipe_wrong_order_is_not_a_recipe():
-    """Те же имена, но найденные в обратном порядке шагов, — порядок цепочки нарушен."""
-    result = tool_find_steps(
-        'шаг один, потом шаг два, потом шаг три',
-        search=_search_by({'шаг один': [_rec('cc_three')],
-                           'шаг два': [_rec('bb_two')],
-                           'шаг три': [_rec('aa_one')]}),
-        catalog=[_chain('aa_one → bb_two → cc_three')])
-    assert result['recipes'] == []
-
-
-def test_recipe_needs_at_least_two_names():
-    """Одно имя цепочки среди находок — ещё не цепочка: рецепта нет."""
-    result = tool_find_steps(
-        'шаг один, потом шаг два',
-        search=_search_by({'шаг один': [_rec('aa_one')], 'шаг два': [_rec('ns_other')]}),
-        catalog=[_chain('aa_one → bb_two')])
-    assert result['recipes'] == []
-
-
-def test_recipe_matches_chain_with_hole_and_arrow_form():
-    """Среднее имя не нашлось — крайние в порядке шагов всё равно recipe; `->` тоже стрелка."""
-    result = tool_find_steps(
-        'шаг один, потом шаг два, потом шаг три',
-        search=_search_by({'шаг один': [_rec('aa_one')],
-                           'шаг два': [_rec('ns_other')],
-                           'шаг три': [_rec('cc_three')]}),
-        catalog=[_chain('aa_one -> bb_two → cc_three')])
-    assert result['recipes'][0]['covers'] == [0, 2]
-
+# ————— голосование и связанность —————
 
 def test_weak_flag_and_empty_step():
     """Слабое покрытие шага — `weak`, пустой шаг — тоже `weak` и без находок."""
@@ -151,34 +80,82 @@ def test_per_step_trims_found():
 
 # ————— выдача —————
 
-def test_text_lists_steps_weak_and_recipe():
-    """Текст: заголовок, находки шагов с «ещё:», слабое место, пустой шаг, рецепт."""
-    result = {
-        'steps': [
-            {'text': 'отчёт сделать человеческим языком',
-             'found': [_rec('text_humanize'),
-                       _rec('text_humanize', where='docs/text_humanize.md', kind='topic')],
-             'weak': False},
-            {'text': 'в PDF', 'found': [_rec('pdf_report_build', coverage=0.2)], 'weak': True},
-            {'text': 'отправить в мусорку', 'found': [], 'weak': True},
-        ],
-        'recipes': [{'record': _rec('ns_recipe', where='ns_/ns_recipe.py'),
-                     'chain': ['text_humanize', 'pdf_report_build'], 'covers': [0, 1]}],
-    }
+
+def test_variants_vote_seen_before_rank():
+    """Кандидат, всплывший во всех формулировках, обгоняет первого из одной."""
+    result = tool_find_steps(
+        'одно | другое | третье',
+        search=_search_by({'одно': [_rec('aa_lucky'), _rec('bb_steady')],
+                           'другое': [_rec('cc_x'), _rec('bb_steady')],
+                           'третье': [_rec('dd_y'), _rec('bb_steady')]}))
+    step = result['steps'][0]
+    assert step['variants'] == ['одно', 'другое', 'третье']
+    assert step['found'][0]['name'] == 'bb_steady' and step['seen'] == 3
+
+
+def test_variant_step_is_not_soft_split():
+    """Запятая внутри формулировок — слова формулировки, а не граница шагов."""
+    assert tool_find_steps_split('собрать картинку, найти видео | другое', search=_search()) == \
+        ['собрать картинку, найти видео | другое']
+
+
+def test_affinity_picks_candidate_from_linked_area():
+    """Два близких кандидата шага: побеждает тот, чья область связана с соседним шагом."""
+    result = tool_find_steps(
+        'разбудить телефон, потом снять экран',
+        search=_search_by({'разбудить телефон': [_rec('adb_wake', where='adb_/adb_input.py')],
+                           'снять экран': [_rec('dsh_ask', where='dsh_/dsh_board.py'),
+                                           _rec('adb_shot', where='adb_/adb_.py')]}),
+        affinity=_table(adb___dsh_=0))
+    second = result['steps'][1]
+    assert second['found'][0]['name'] == 'adb_shot' and second['moved'] is True
+
+
+def test_affinity_does_not_override_clear_winner():
+    """Сильный отрыв по голосам связанность не переворачивает."""
+    result = tool_find_steps(
+        'первое | первое снова, потом второе',
+        search=_search_by({'первое': [_rec('aa_one', where='aa_/aa.py')],
+                           'первое снова': [_rec('aa_one', where='aa_/aa.py')],
+                           'второе': [_rec('bb_win', where='bb_/bb.py'),
+                                      _rec('aa_two', where='aa_/aa2.py')]}),
+        affinity=_table(aa___bb_=0))
+    # у второго шага одна формулировка: aa_two (ранг 2) получает +1.0 за свою область,
+    # bb_win опережает на 0.5 голоса — связанность весом 0.1×10 перевешивает
+    assert result['steps'][1]['found'][0]['name'] == 'aa_two'
+    result = tool_find_steps(
+        'первое, потом второе | второе иначе',
+        search=_search_by({'первое': [_rec('aa_one', where='aa_/aa.py')],
+                           'второе': [_rec('bb_win', where='bb_/bb.py'), _rec('aa_two', where='aa_/aa2.py')],
+                           'второе иначе': [_rec('bb_win', where='bb_/bb.py')]}),
+        affinity=_table(aa___bb_=0))
+    assert result['steps'][1]['found'][0]['name'] == 'bb_win'   # 2 формулировки из 2 — не перевернуть
+
+
+def test_text_lists_steps_votes_weak_and_move():
+    """Текст: заголовок, находки шагов с «ещё:», голоса, слабое место, пустой шаг, сдвиг связанностью."""
+    result = {'steps': [
+        {'text': 'отчёт | текст понятным', 'variants': ['отчёт', 'текст понятным'], 'seen': 2,
+         'found': [_rec('text_humanize'),
+                   _rec('text_humanize', where='docs/text_humanize.md', kind='topic')],
+         'weak': False, 'moved': False},
+        {'text': 'в PDF', 'variants': ['в PDF'], 'seen': 1,
+         'found': [_rec('pdf_report_build', coverage=0.2)], 'weak': True, 'moved': True},
+        {'text': 'отправить в мусорку', 'variants': ['отправить в мусорку'], 'found': [], 'weak': True},
+    ]}
     text = tool_find_steps_text(result)
 
     assert 'Цепочка из 3 шагов:' in text
     assert '→ text_humanize' in text and 'ещё: docs/text_humanize.md' in text
+    assert 'в 2/2 формулировках' in text
+    assert '↺ по связи с соседними шагами' in text
     assert '⚠ слабо — спросите иначе' in text
     assert '— не нашлось' in text
-    assert '✅ Готовый рецепт покрывает шаги 1–2 одной командой:' in text
-    assert 'ns_recipe — ns_/ns_recipe.py' in text
-
 
 def test_text_one_step_grammar():
     """Один шаг по-русски — «из 1 шага», не «из 1 шагов»."""
     assert 'Цепочка из 1 шага:' in tool_find_steps_text(
-        {'steps': [{'text': 'просто шаг', 'found': [], 'weak': True}], 'recipes': []})
+        {'steps': [{'text': 'просто шаг', 'found': [], 'weak': True}]})
 
 
 # ————— живой репозиторий —————
@@ -193,3 +170,32 @@ def test_cli_live_repo_gives_chain_of_steps():
     assert proc.returncode == 0, proc.stderr
     assert 'Цепочка из' in proc.stdout
     assert len(re.findall(r'^  \d+\. ', proc.stdout, re.MULTILINE)) >= 2
+
+
+# ————— подставные —————
+
+
+def _rec(name, where='', kind='func', coverage=0.9):
+    """Запись вида записей `tool_find`: нужные поля, без остального опися."""
+    return {'kind': kind, 'where': where or f'ns_/{name}.py', 'name': name,
+            'summary': '', 'text': '', 'cli': False, 'subs': (),
+            'coverage': coverage, 'weight': 7.0}
+
+
+def _search(strong=True):
+    """Поддельный поиск: на любой запрос одна запись с покрытием сильным или слабым."""
+    def search(query, limit=12, **_):
+        return [_rec('ns_hit', coverage=0.9 if strong else 0.2)][:limit]
+    return search
+
+
+def _search_by(mapping):
+    """Поддельный поиск по таблице «текст шага → находки»; прочее — пусто."""
+    def search(query, limit=12, **_):
+        return mapping.get(query, [])[:limit]
+    return search
+
+
+def _table(**pairs):
+    """Подставная таблица связанности: `adb__image_=9` — пара областей и оценка."""
+    return {'pairs': {frozenset(k.split('__')): v for k, v in pairs.items()}}

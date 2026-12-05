@@ -1,22 +1,39 @@
 """
-Режим шагов поиска: многоступенчатый запрос — цепочка инструментов, каждый — своим запросом.
+Цепочка инструментов по многошаговому запросу: каждый шаг ищется отдельно, шаги согласуются областями.
 
 `tool_find` отвечает на один вопрос одним списком; человек же спрашивает сразу несколько:
 «сделать отчёт человеческим языком, потом в PDF, потом отправить клиенту в WhatsApp».
-Разрезанный по разделителям («потом», «затем», «→», «;») и спросанный по частям, каждый
-шаг находит своё: шумные слова соседних шагов больше не размазывают ранжирование.
+Одним мешком слов такой запрос размазывает ранжирование — слова соседних шагов топят
+нужное (первого шага в выдаче может не оказаться вовсе). Здесь запрос режется на шаги
+(«потом», «затем», «→», «;»), и у каждого свой поиск.
 
-Вторая половина — готовые рецепты: если функция уже умеет проходить весь путь сразу,
-она лучше трёх отдельных находок. Объявляет она это строкой докстринга
-«Цепочка: text_humanize → pdf_report_build → whatsapp_draft» (стрелка «→» или «->»).
-Рецепт засчитывается, когда минимум два имени его цепочки нашлись на разных шагах —
-в том же порядке, что и шаги.
+Две доводки, обе замерены на трёх цепочках из 13 шагов с известным ответом:
 
-⚠ Строки «Цепочка:» в докстрингах слоя нет — раздел `recipes` пуст: рецепты не
-выдумываются, а только читаются из деклараций самих функций.
+* **Формулировки через `|`**: `убрать канцелярит | текст понятным человеку; в PDF | …`.
+  Каждая ищется отдельно, кандидаты шага — голосованием: сначала в скольких формулировках
+  всплыл, потом сумма `1/(ранг+1)`; темы документации — после функций. Первым верный
+  9/13 → 11/13, в первых двух — 11/13 → 13/13. Сумма рангов без счёта формулировок в
+  прототипе вышла хуже — порядок ключа не случаен.
+* **Связанность областей** (`tool_find_affinity`): из топа каждого шага выбирается то
+  сочетание, где соседние шаги из теснее связанных namespace. Предназначена для ошибки
+  «не та область». ⚠ На замере пользы пока не показала: обе оставшиеся ошибки — внутри
+  одной области, а межобластную («скриншот телефона» → `dsh_board_ask`) уже чинит
+  голосование. Не ухудшила ни одного шага; доказательство пользы — на большем наборе.
+
+Хранимых рецептов нет намеренно: цепочка собирается заново на каждый запрос, связанность
+считается из импортов и журнала — устаревать нечему.
+
+    python -m tool_.tool_find_steps "отчёт простым языком, потом в PDF, потом отправить в WhatsApp"
+    python -m tool_.tool_find_steps "разбудить экран | включить экран телефона; снять скриншот | снимок экрана устройства"
+
+⚠ Связанность не различает инструменты **одной** области (`ssh_put` против `ssh_x`) — у
+них одни соседи. Против этого — формулировки и две находки на шаг: в первых двух верный
+стоял во всех 13 шагах замера.
 """
+import itertools
 import re
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 # Файл запускают и путём (`python3 py_modules/tool_/tool_find_steps.py`). Тогда первым в
@@ -26,11 +43,15 @@ if __package__ in (None, ''):
     sys.path[:] = [item for item in sys.path if item not in ('', '.', _here)]
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tool_.tool_catalog import tool_catalog, tool_catalog_cli_mark
+from tool_.tool_catalog import TOOL_CATALOG_ROOT, tool_catalog_cli_mark
 from tool_.tool_find import TOOL_FIND_WEAK, tool_find
+from tool_.tool_find_affinity import tool_find_affinity, tool_find_affinity_namespace, tool_find_affinity_pair
 
 TOOL_FIND_STEPS_PER_STEP = 2        # находок на шаг в выдаче
 TOOL_FIND_STEPS_PROBE = 3           # кандидатов при проверке части мягким разделителем
+TOOL_FIND_STEPS_POOL = 5            # находок на одну формулировку для голосования
+TOOL_FIND_STEPS_CHOICE = 3          # кандидатов шага, между которыми выбирает связанность
+TOOL_FIND_STEPS_AFFINITY = 0.1      # вес связанности соседних шагов (0–10) против голосов
 TOOL_FIND_STEPS_MIN_WORDS = 2       # значимых слов в части: меньше — это не самостоятельная задача
 TOOL_FIND_STEPS_MIN_WORD = 3        # длина слова, короче не считается значимым
 TOOL_FIND_STEPS_PUNCT = ' \t.,;:!?-–—()[]{}«»"\'…/\\'
@@ -45,9 +66,7 @@ TOOL_FIND_STEPS_HARD = re.compile(
 # Мягкие — запятая и союз: режут только когда каждая часть уверенно ищется сама.
 TOOL_FIND_STEPS_SOFT = re.compile(r',|\bи\b|\band\b', re.IGNORECASE)
 
-# Строка докстринга «Цепочка: a → b → c» — декларация готового рецепта.
-TOOL_FIND_STEPS_RECIPE = re.compile(r'^[ \t]*Цепочка[ \t]*:[ \t]*(.+?)[ \t]*$', re.MULTILINE)
-TOOL_FIND_STEPS_ARROW = re.compile(r'\s*(?:→|->)\s*')
+TOOL_FIND_STEPS_VARIANT = '|'       # разделитель формулировок одного шага
 
 
 def tool_find_steps_split(query: str, search=None) -> list[str]:
@@ -62,17 +81,17 @@ def tool_find_steps_split(query: str, search=None) -> list[str]:
     Args:
         query: что нужно сделать, возможно несколькими действиями в одну строку.
         search: callable `(text, limit=N) -> list[dict]` для мягкой проверки;
-            по умолчанию `tool_find`. Подменяется в тестах и там, где нужно
-            передать свои корни.
+            по умолчанию `tool_find`.
 
     Returns:
         list[str]: шаги по порядку запроса; шага нет — список с исходным запросом.
+        Формулировки шага (`a | b`) остаются внутри шага строкой.
 
     ⚠ «картинки и видео» остаётся одним шагом: по одному слову в части — это слова
     одного запроса, а не две задачи; по отдельности они ищутся хуже, чем вместе.
 
-    ⚠ Мягкая проверка режет фрагмент целиком или не режет вовсе: из «А, и Б, и В»
-    получаются либо три шага (когда все части уверенные), либо один — «А, и Б, и В».
+    ⚠ Шаг с формулировками (`|`) мягкими разделителями не режется: запятая внутри
+    формулировки — её слова, шаги в таком запросе разделяют `;` или «потом».
     """
     probe = search or tool_find
 
@@ -81,78 +100,92 @@ def tool_find_steps_split(query: str, search=None) -> list[str]:
 
     for piece in hard:
         soft = [item for item in (_tidy(p) for p in TOOL_FIND_STEPS_SOFT.split(piece)) if item]
-        if len(soft) > 1 and all(_piece_strong(p, probe) for p in soft):
+        if (TOOL_FIND_STEPS_VARIANT not in piece and len(soft) > 1
+                and all(_piece_strong(p, probe) for p in soft)):
             steps += soft
         else:
             steps.append(piece)
 
-    return steps if len(steps) != 1 else [query]
+    return steps if len(steps) != 1 else [query.strip()]
 
 
 def tool_find_steps(query: str, per_step: int = TOOL_FIND_STEPS_PER_STEP, root=None,
-                    roots=None, search=None, catalog=None) -> dict:
-    """Найти инструмент на каждый шаг многоступенчатого запроса и готовые рецепты.
+                    roots=None, search=None, affinity=None) -> dict:
+    """Найти цепочку инструментов: инструмент на каждый шаг, шаги согласованы связанностью областей.
 
     Args:
-        query: что нужно сделать; режется на шаги — `tool_find_steps_split`.
+        query: что нужно сделать; режется на шаги — `tool_find_steps_split`; формулировки
+            одного шага — через `|`.
         per_step: не больше скольких находок на шаг.
         root: корень py_modules; пусто — тот, где лежит этот файл.
         roots: дополнительные корни проекта — тот же смысл, что `--root` у `tool_find`.
         search: callable `(text, limit=N) -> list[dict]`; по умолчанию `tool_find`
             с переданными root/roots.
-        catalog: опись, из которой читаются рецепты; по умолчанию `tool_catalog(root)`.
+        affinity: таблица `tool_find_affinity` (тесты); по умолчанию считается по тем же
+            корням и журналу — только когда шагов больше одного.
 
     Returns:
-        dict: `steps` — список `{'text', 'found', 'weak'}`; `weak` — лучшее
-        `coverage` шага ниже `TOOL_FIND_WEAK` либо находок нет вовсе. `recipes` —
-        список `{'record', 'chain', 'covers'}` (`covers` — индексы покрытых шагов),
-        отсортированный по числу покрытых шагов убыванию.
+        dict: `steps` — список `{'text', 'variants', 'found', 'weak', 'seen', 'moved'}`:
+        `found` — находки шага, первой — выбранная в цепочку; `seen` — в скольких
+        формулировках она всплыла; `moved` — связанность поменяла первое место шага;
+        `weak` — лучшее `coverage` шага по всем формулировкам ниже `TOOL_FIND_WEAK`
+        либо находок нет вовсе.
 
-    ⚠ Рецепт — функция, объявившая в докстринге строку «Цепочка: a → b → c»
-    (стрелка «→» или «->»). Нет в слое таких строк — `recipes` пуст: рецепты
-    не выдумываются, а читаются из деклараций; заводят их там, где один вызов
-    честно делает весь путь (см. `whatsapp_report_prepare`).
+    ⚠ Цепочка выбирается перебором топ-`TOOL_FIND_STEPS_CHOICE` каждого шага: на шести
+    шагах это 729 сочетаний — мгновенно; к десяткам шагов перебор не масштабируется.
     """
     probe = search or (lambda text, limit: tool_find(text, limit=limit, root=root, roots=roots))
 
     steps = []
     for text in tool_find_steps_split(query, search=probe):
-        found = list(probe(text, limit=per_step))[:per_step]
-        best = max((r.get('coverage', 0.0) for r in found), default=0.0)
-        steps.append({'text': text, 'found': found,
-                      'weak': not found or best < TOOL_FIND_WEAK})
+        variants = [v for v in (_tidy(p) for p in text.split(TOOL_FIND_STEPS_VARIANT)) if v] or [text]
+        pool, best = _vote(variants, probe)
+        steps.append({'text': text, 'variants': variants, 'pool': pool,
+                      'weak': not pool or best < TOOL_FIND_WEAK})
 
-    records = catalog if catalog is not None else tool_catalog(root)
-    recipes = _recipes(records, steps)
-    recipes.sort(key=lambda r: (-len(r['covers']), r['record']['where'], r['record']['name']))
+    if len(steps) > 1 and any(step['pool'] for step in steps):
+        if affinity is None:
+            affinity = tool_find_affinity(_affinity_roots(root, roots))
+        _choose(steps, affinity)
 
-    return {'steps': steps, 'recipes': recipes}
+    for step in steps:
+        pool = step.pop('pool')
+        step['found'] = [entry['record'] for entry in pool][:per_step]
+        step['seen'] = pool[0]['seen'] if pool else 0
+        step.setdefault('moved', False)
+    return {'steps': steps}
 
 
 def tool_find_steps_text(result: dict) -> str:
-    """Выдача по шагам тем же текстом, которым её печатает CLI: шаги, слабые места, рецепты.
+    """Выдача по шагам тем же текстом, которым её печатает CLI: шаги, голоса, слабые места.
 
     Args:
         result: что вернула `tool_find_steps()`.
 
     Returns:
-        str: заголовок «Цепочка из N …»; на шаг — строка с первой находкой (вес,
-        метка CLI), ниже — «ещё:» на остальные; шаг слабый — «⚠ слабо — спросите
-        иначе», пустой — «— не нашлось»; рецепты — блоки «✅ Готовый рецепт».
+        str: заголовок «Цепочка из N …»; на шаг — строка с выбранной находкой (вес,
+        метка CLI, «в K/N формулировках»), ниже — «ещё:» на остальные; шаг слабый —
+        «⚠ слабо — спросите иначе», пустой — «— не нашлось», выбор по связанности —
+        «↺ по связи с соседними шагами».
     """
     steps = result['steps']
     lines = [f'Цепочка из {len(steps)} {_count_form(len(steps))}:']
 
     for number, step in enumerate(steps, 1):
+        label = ' | '.join(step.get('variants') or [step['text']])
         if not step['found']:
-            lines.append(f"  {number}. «{step['text']}» — не нашлось")
+            lines.append(f'  {number}. «{label}» — не нашлось')
             continue
 
         top = step['found'][0]
-        head = f"  {number}. «{step['text']}» → {top['name']}"
+        head = f"  {number}. «{label}» → {top['name']}"
         if top['kind'] == 'func':
             head += tool_catalog_cli_mark(top)
         head += f"  (вес {top.get('weight', 0.0):.1f})"
+        if len(step.get('variants') or []) > 1:
+            head += f"  в {step.get('seen', 0)}/{len(step['variants'])} формулировках"
+        if step.get('moved'):
+            head += '  ↺ по связи с соседними шагами'
         if step['weak']:
             head += '  ⚠ слабо — спросите иначе'
         lines.append(head)
@@ -161,31 +194,7 @@ def tool_find_steps_text(result: dict) -> str:
             tail = extra['where'] + (f":{extra['name']}" if extra['kind'] == 'func' else '')
             lines.append(f'       ещё: {tail}')
 
-    for recipe in result['recipes']:
-        lines.append('')
-        lines.append('✅ Готовый рецепт покрывает шаги '
-                     f"{_range_text(recipe['covers'])} одной командой:")
-        lines.append(f"  {recipe['record']['name']} — {recipe['record']['where']}")
-
     return '\n'.join(lines)
-
-
-def main() -> None:
-    """CLI: `python -m tool_.tool_find_steps «запрос» [--per-step N] [--root DIR]`."""
-    import argparse
-
-    ap = argparse.ArgumentParser(
-        description='Многоступенчатый запрос — цепочка инструментов: разбить запрос '
-                    'на шаги и найти инструмент на каждый шаг, плюс готовые рецепты.')
-    ap.add_argument('query', nargs='*', help='что нужно сделать, возможно несколькими действиями')
-    ap.add_argument('--per-step', type=int, default=TOOL_FIND_STEPS_PER_STEP, metavar='N',
-                    help='сколько находок показывать на шаг')
-    ap.add_argument('--root', action='append', default=[], metavar='DIR',
-                    help='каталог проекта, чьи подкаталоги — namespace-ы; повторяемо')
-    ns = ap.parse_args()
-
-    print(tool_find_steps_text(tool_find_steps(' '.join(ns.query), per_step=ns.per_step,
-                                                roots=ns.root)))
 
 
 # ── детали реализации ──
@@ -196,7 +205,7 @@ def _tidy(text: str) -> str:
 
 
 def _piece_strong(piece: str, probe) -> bool:
-    """Часть режется мягким разделителем: две значимых буквы-слова и уверенный поиск."""
+    """Часть режется мягким разделителем: два значимых слова и уверенный поиск."""
     if _words_count(piece) < TOOL_FIND_STEPS_MIN_WORDS:
         return False
     best = max((r.get('coverage', 0.0) for r in probe(piece, limit=TOOL_FIND_STEPS_PROBE)),
@@ -210,42 +219,53 @@ def _words_count(text: str) -> int:
                if len(word) >= TOOL_FIND_STEPS_MIN_WORD)
 
 
-def _recipes(records: list[dict], steps: list[dict]) -> list[dict]:
-    """Рецепты описи, покрывающие хотя бы два шага: имена цепочки ищутся по шагам."""
-    by_step = [{r['name'] for r in step['found'] if r.get('kind') == 'func'} for step in steps]
-    out = []
-    for record in records:
-        chain = _chain_of(record)
-        covers = _covers_of(chain, by_step)
-        if len(covers) >= 2:
-            out.append({'record': record, 'chain': chain, 'covers': covers})
-    return out
+def _vote(variants: list, probe) -> tuple:
+    """Кандидаты шага голосованием формулировок; вернуть (пул по убыванию, лучшее coverage).
 
-
-def _chain_of(record: dict) -> list[str]:
-    """Имена из строки «Цепочка: …» докстринга записи; нет строки — пустой список."""
-    line = TOOL_FIND_STEPS_RECIPE.search(record.get('text') or '')
-    if not line:
-        return []
-    return [item for item in (name.strip() for name in TOOL_FIND_STEPS_ARROW.split(line.group(1)))
-            if item]
-
-
-def _covers_of(chain: list[str], by_step: list[set]) -> list[int]:
-    """Индексы шагов, которые покрывает цепочка, — по порядку имён, шаги строго вперёд.
-
-    Жадный выбор самого раннего шага для каждого имени: он даёт максимум имён,
-    вписывающихся в порядок шагов; имя, которому не нашлось шага вперёд, пропускается.
+    Ключ порядка — сначала в скольких формулировках кандидат всплыл, потом сумма
+    `1/(ранг+1)`: так на замере верный стоял в первых двух во всех 13 шагах.
+    Темы документации идут после функций: шаг цепочки — инструмент, а тема с
+    общими словами («отчёт», «экран») иначе занимает его место и ход выбора.
     """
-    covers: list[int] = []
-    last = -1
-    for name in chain:
-        for index in range(last + 1, len(by_step)):
-            if name in by_step[index]:
-                covers.append(index)
-                last = index
-                break
-    return covers
+    votes, seen, records = defaultdict(float), defaultdict(int), {}
+    best = 0.0
+    for variant in variants:
+        for rank, record in enumerate(list(probe(variant, limit=TOOL_FIND_STEPS_POOL))[:TOOL_FIND_STEPS_POOL]):
+            key = (record.get('where'), record.get('name'))
+            votes[key] += 1 / (rank + 1)
+            seen[key] += 1
+            records.setdefault(key, record)
+            best = max(best, record.get('coverage', 0.0))
+    order = sorted(votes, key=lambda k: (records[k].get('kind') == 'topic', -seen[k], -votes[k]))
+    return [{'record': records[k], 'votes': votes[k], 'seen': seen[k]} for k in order], best
+
+
+def _choose(steps: list, affinity: dict) -> None:
+    """Сочетание топов шагов с наибольшей суммой голосов и связанности соседей; выбранное — вперёд пула."""
+    options = [[e for e in step['pool'] if e['record'].get('kind') != 'topic'][:TOOL_FIND_STEPS_CHOICE]
+               or step['pool'][:1] or [None] for step in steps]
+
+    def total(combo):
+        score = sum(entry['votes'] for entry in combo if entry)
+        for left, right in zip(combo, combo[1:]):
+            if left and right:
+                score += TOOL_FIND_STEPS_AFFINITY * tool_find_affinity_pair(
+                    tool_find_affinity_namespace(left['record']),
+                    tool_find_affinity_namespace(right['record']), affinity)
+        return score
+
+    best = max(itertools.product(*options), key=total)
+    for step, entry in zip(steps, best):
+        if entry and step['pool'] and entry is not step['pool'][0]:
+            step['pool'].remove(entry)
+            step['pool'].insert(0, entry)
+            step['moved'] = True
+
+
+def _affinity_roots(root, roots) -> list:
+    """Корни для связанности: проектные, если заданы, и общий слой."""
+    extra = [roots] if isinstance(roots, (str, Path)) else list(roots or [])
+    return [*extra, root or TOOL_CATALOG_ROOT]
 
 
 def _count_form(count: int) -> str:
@@ -253,13 +273,23 @@ def _count_form(count: int) -> str:
     return 'шага' if count % 10 == 1 and count % 100 != 11 else 'шагов'
 
 
-def _range_text(covers: list[int]) -> str:
-    """Шаги для строки рецепта: «1–3» сплошняком (с 1-го номера), иначе «1, 3»."""
-    numbers = [index + 1 for index in covers]
-    if len(numbers) > 1 and numbers == list(range(numbers[0], numbers[-1] + 1)):
-        return f'{numbers[0]}–{numbers[-1]}'
-    return ', '.join(str(number) for number in numbers)
+def _main() -> None:
+    """CLI: `python -m tool_.tool_find_steps «запрос» [--per-step N] [--root DIR]`."""
+    import argparse
+
+    ap = argparse.ArgumentParser(
+        description='Многошаговый запрос — цепочка инструментов: запрос режется на шаги '
+                    '(«потом», «;»), у шага может быть несколько формулировок через «|».')
+    ap.add_argument('query', nargs='*', help='что нужно сделать, возможно несколькими действиями')
+    ap.add_argument('--per-step', type=int, default=TOOL_FIND_STEPS_PER_STEP, metavar='N',
+                    help='сколько находок показывать на шаг')
+    ap.add_argument('--root', action='append', default=[], metavar='DIR',
+                    help='каталог проекта, чьи подкаталоги — namespace-ы; повторяемо')
+    ns = ap.parse_args()
+
+    print(tool_find_steps_text(tool_find_steps(' '.join(ns.query), per_step=ns.per_step,
+                                                roots=ns.root)))
 
 
 if __name__ == '__main__':
-    main()
+    _main()
