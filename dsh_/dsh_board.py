@@ -46,7 +46,7 @@ import time
 from dsh_.dsh_api import DSH_API_ADDR_DEFAULT, DSH_API_HOME_DEFAULT, DshApiError, \
     DshApiUnavailable, DshApiUnreachable, dsh_api_call, dsh_api_get, dsh_api_poll, dsh_api_post
 from dsh_.dsh_mode import dsh_mode_inside
-from dsh_.dsh_saving import dsh_saving_owner_mark, dsh_saving_owner_of, dsh_saving_sent
+from dsh_.dsh_saving import DSH_SAVING_OWNER_ENV, dsh_saving_owner_mark, dsh_saving_owner_of, dsh_saving_sent
 from dsh_.dsh_wait import dsh_wait_dead_rounds, dsh_wait_done, dsh_wait_expect, dsh_wait_owner_of
 from dsh_.dsh_worktree import DshWorktreeError, dsh_worktree_dirty, dsh_worktree_drop, dsh_worktree_merged, \
     dsh_worktree_new
@@ -693,7 +693,8 @@ def dsh_board_inbox_count(*, base: str = DSH_API_ADDR_DEFAULT) -> int:
     return len(_inbox_scan(base))
 
 
-def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH_API_ADDR_DEFAULT) -> list:
+def dsh_board_resume(dry: bool = False, recent: float = None, all_sessions: bool = False, *,
+                     base: str = DSH_API_ADDR_DEFAULT) -> list:
     """Продолжить агентские круги, оборванные на середине, — у карточек, которых никто не ждёт.
 
     Обрывы бывают двух родов.
@@ -720,15 +721,26 @@ def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH
     заводила — из метки, а без неё из реестра заводов) ждун сессии прошёл бы мимо
     возобновлённой карточки со словами «ждать было нечего» (02.12).
 
+    Область — по заводиле: из сессии Claude Code (в окружении есть
+    `CLAUDE_CODE_SESSION_ID`) чужие карточки не трогаем. Хозяин карточки — сессия,
+    которая её завела (`dsh_saving_owner_of`, тот же реестр, что у экономии), либо
+    которая на неё ждёт (метка `dsh_wait`); продолжение чужого круга — правка не в
+    своём проекте (04.12: `revive` из одной сессии доводил круги карточек других
+    проектов). Чужие возвращаются в списке с меткой `foreign` — в них не послано
+    ничего. С `all_sessions` (CLI `--all`) — трогать все; у человека из терминала,
+    где заводилы в окружении нет, область тоже не действует.
+
     Args:
         dry: только показать, ничего не отправлять.
         recent: только карточки, обновлявшиеся за столько секунд: давний обрыв могли
             бросить сознательно. None — все.
+        all_sessions: не смотреть на заводилу — все обрывы хоста (CLI `--all`).
 
     Returns:
         `[{session, title, reason}]` — продолженные (или найденные, при `dry`); в `reason`
         — `interrupted` или причина обрыва от правила ('нет SUMMARY', 'обрван на ":"');
-        у карточки с копией репо — ещё `worktree` (её путь, грязь считает CLI).
+        у карточки с копией репо — ещё `worktree` (её путь, грязь считает CLI);
+        чужие при ограниченной области — с `foreign`, и эти не продолжены.
     """
     state = dsh_board_state(base=base)
     robots = set(state.get('robots') or [])
@@ -739,6 +751,8 @@ def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH
     edge = (time.time() - recent) * 1000 if recent else 0
     waited = dsh_board_waited()
     revived = dsh_board_revived()
+    # Заводила, из которого зовут: пусто — область не действует (терминал человека или `--all`).
+    me = '' if all_sessions else os.environ.get(DSH_SAVING_OWNER_ENV) or ''
     rows = []
     for item in dsh_session_list(base=base):
         session = item.get('sessionId') or ''
@@ -754,13 +768,17 @@ def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH
         end = ends[-1]
         reason = (((end.get('data') or {}).get('reason')) or {}).get('kind') or ''
         if reason == 'interrupted':
+            row = {'session': key, 'title': dsh_session_title(item), 'reason': 'interrupted'}
+            owner = dsh_wait_owner_of(session) or dsh_saving_owner_of(session)
+            if me and owner != me:
+                rows.append({**row, 'foreign': True})
+                continue
             if not dry:
                 dsh_session_prompt(session, DSH_BOARD_RESUME_TEXT, base=base)
                 revived[key] = end.get('seq')
                 _json_write(_home_path(DSH_BOARD_REVIVED), revived)
-                owner = dsh_wait_owner_of(session) or dsh_saving_owner_of(session)
                 dsh_wait_expect(key, owner)   # без заводилы — мимо: чей будильник, того и карточка
-            rows.append({'session': key, 'title': dsh_session_title(item), 'reason': 'interrupted'})
+            rows.append(row)
             continue
         # Круг кончился «нормально» — посмотрим, не половина ли мысли в нём ответом.
         # Ход дорогой (пара кругов доходит до страницы журнала), поэтому не на всякий
@@ -781,6 +799,10 @@ def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH
         path = dsh_board_worktree_row(key).get('path') or ''
         if path:
             row['worktree'] = path
+        owner = dsh_wait_owner_of(session) or dsh_saving_owner_of(session)
+        if me and owner != me:
+            rows.append({**row, 'foreign': True})
+            continue
         if not dry:
             try:
                 _box_place(session, DSH_BOARD_CONTINUE_TEXT + DSH_BOARD_BRIEF_ASK,
@@ -792,7 +814,6 @@ def dsh_board_resume(dry: bool = False, recent: float = None, *, base: str = DSH
                 continue
             revived[key] = end.get('seq')
             _json_write(_home_path(DSH_BOARD_REVIVED), revived)
-            owner = dsh_wait_owner_of(session) or dsh_saving_owner_of(session)
             # `fmt`: ответ продолжения без итога — снова не ответ, ждун обязан заметить.
             dsh_wait_expect(key, owner, fmt=True)
         rows.append(row)
@@ -815,12 +836,14 @@ def _revive_touched(events: list) -> bool:
     return False
 
 
-def dsh_board_revive_auto(*, base: str = DSH_API_ADDR_DEFAULT) -> list:
+def dsh_board_revive_auto(*, all_sessions: bool = False, base: str = DSH_API_ADDR_DEFAULT) -> list:
     """Продолжить свежие обрывы сами — раз в `DSH_BOARD_REVIVE_EVERY` секунд на машину.
 
     Зовёт статусная строка: после перезапуска хоста агентские круги поднимаются без
     человека. Смотрятся только карточки, обновлявшиеся за `DSH_BOARD_REVIVE_RECENT`, —
     обычно их ноль, и вызов почти ничего не стоит. Сбой не роняет зовущего.
+    Область — как у `dsh_board_resume`: статусная строка сессии Claude Code поднимает
+    свои карточки, машинная (без заводилы в окружении) — все, как раньше.
     """
     stamp = _home_path(DSH_BOARD_REVIVE_STAMP)
     try:
@@ -830,7 +853,7 @@ def dsh_board_revive_auto(*, base: str = DSH_API_ADDR_DEFAULT) -> list:
         pass
     _json_write(stamp, {'at': time.time()})
     try:
-        return dsh_board_resume(recent=DSH_BOARD_REVIVE_RECENT, base=base)
+        return dsh_board_resume(recent=DSH_BOARD_REVIVE_RECENT, all_sessions=all_sessions, base=base)
     except (DshApiError, DshBoardError, OSError):
         return []
 
