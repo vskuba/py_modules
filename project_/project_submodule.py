@@ -24,6 +24,15 @@
 
 Коммит указателя остаётся человеком: модуль называет sha, а `git add py_modules`
 и сообщение — дело того, кто коммитит.
+
+От 05.12.2026 модуль сперва отвечает и на вопрос **против какого проекта** он
+работает: проект берётся из cwd (или из `--project`), а не из того чекаута, где
+лежит файл модуля. PYTHONPATH на самостоятельный чекаут уводил команду в него:
+`state` молча отвечал `gitlink: ""`, а `bump` переставлял самостоятельный
+чекаут на отсоединённый HEAD, оставляя его без ветки. Теперь без проекта с
+указателем команда отказывается словами, а `bump` не трогает чекаут, стоящий
+на ветке; в ответе обеих команд — проект и чекаут, которые использованы
+(подробности — `docs/project_submodule.md`, §4).
 """
 import argparse
 import json
@@ -40,22 +49,34 @@ if __package__ in (None, ''):
 
 from project_.project_ import project_git
 
+# Имя submodule одинаково во всех проектах: указатель лежит в корне репозитория
+# по этому пути; по нему и ищем gitlink и чекаут.
+PROJECT_SUBMODULE_DIR = 'py_modules'
 
-def project_submodule_state(fetch: bool = True) -> dict:
+
+def project_submodule_state(fetch: bool = True, project: str = '') -> dict:
     """Что сейчас: gitlink, чекаут, родство линий, долетел ли push, чем отличаются.
 
-    Вне submodule-контекста (самостоятельный чекаут общего слоя) gitlink пуст —
-    это не ошибка, а факт: здесь правят линию сразу, а не указатель.
-
     Ищут словами: проверить подмодуль py_modules в проекте; сошёлся ли gitlink
-    с линией; долетел ли push до origin; чем подмодуль отличается от указателя.
+    с линией; долетел ли push до origin; чем подмодуль отличается от указателя;
+    к какому проекту относится команда.
+
+    Работает **против проекта**, а не против чекаута, откуда его запустили:
+    проект — из cwd или из `project`, чекаут — `<проекта>/py_modules`. Над
+    самостоятельным чекаутем проекта нет — команда отказывается словами, а не
+    отвечает пустым gitlink: молчаливый пустой ответ и был симптомом чужого
+    таргета (05.12.2026, `_target`).
 
     Args:
         fetch: взглянуть на origin свежим взглядом (`fetch -q`, тихий); сеть
             могла не доехать — тогда вердикт по последним привезённым линиям.
+        project: каталог проекта, чей указатель спрашиваем; по умолчанию —
+            проект из cwd, а если его там нет — тот, внутри которого живёт
+            сам модуль (когда он submodule-чекаут).
 
     Returns:
-        {'gitlink': sha из дерева проекта ('' — submodule-контекста нет),
+        {'project': корень проекта, 'layer': путь чекаута py_modules,
+         'gitlink': sha из дерева проекта,
          'checkout': HEAD чекаута, 'synced': равны, 'ancestor': gitlink предок
          чекаута (без слияния bump ничего не украдёт), 'pushed': кончик
          чекаута нашёлся на барах origin (False — push не долетел, и указатель
@@ -66,6 +87,10 @@ def project_submodule_state(fetch: bool = True) -> dict:
          origin, 'files': `diff --stat gitlink..checkout` — что приедет в панель
          при bump}
 
+    Raises:
+        ValueError: проект не найден или его `py_modules` не submodule-чекаут
+            (сообщение называет чекаут и показывает, как звать команду).
+
     ⚠⚠ **`synced` отвечает про указатель, а не про диск**, и этого мало: линий
     здесь **три**, а не две. Третья — рабочее дерево чекаута. Правка слоя,
     лежащая в нём несохранённой, в выкладку не попадёт вовсе (подмодуль тянется
@@ -73,24 +98,24 @@ def project_submodule_state(fetch: bool = True) -> dict:
     Поэтому смотреть надо на `dirty` и `behind` вместе с `synced`; живой случай
     — в докстринге `_dirty`.
     """
-    root, sub = _repo()
-    parts = project_git(root, 'ls-tree', 'HEAD', sub.name).split() if root != sub else []
-    # «160000 commit <sha>\t<путь>»: полем больше — и это не gitlink
-    gitlink = parts[2] if len(parts) == 4 and parts[1] == 'commit' else ''
+    root, sub = _target(project)
+    gitlink = _gitlink(root)
     checkout = project_git(sub, 'rev-parse', 'HEAD')
     ancestor = bool(gitlink and checkout) and _run_ok(
         sub, 'merge-base', '--is-ancestor', gitlink, checkout)
     remote = _on_origin(sub, checkout, fetch)
     files = project_git(sub, 'diff', '--stat', gitlink, checkout).splitlines() \
         if gitlink and checkout else []
-    return {'gitlink': gitlink, 'checkout': checkout,
+    return {'project': str(root), 'layer': str(sub),
+            'gitlink': gitlink, 'checkout': checkout,
             'synced': bool(gitlink) and gitlink == checkout, 'ancestor': ancestor,
             'pushed': bool(remote), 'remote': remote,
             'dirty': _dirty(sub), 'behind': _behind(sub, remote, checkout),
             'files': files}
 
 
-def project_submodule_bump(line: str = 'master', from_repo: str = '') -> dict:
+def project_submodule_bump(line: str = 'master', from_repo: str = '',
+                           project: str = '') -> dict:
     """Встать на кончик линии, влив в него неслитое; вернуть, на что встали.
 
     Танец целиком: `--from` (второй чекаут) — fetch цели оттуда; если HEAD
@@ -115,14 +140,21 @@ def project_submodule_bump(line: str = 'master', from_repo: str = '') -> dict:
             `docs/project_submodule.md`, §3.
         from_repo: путь второго чекаута, откуда взять линию (самостоятельный
             чекаут для проекта и наоборот).
+        project: каталог проекта, чьим указателем двигают; по умолчанию — проект
+            из cwd, а если его там нет — тот, внутри которого живёт сам модуль
+            (когда он submodule-чекаут).
 
     Returns:
-        {'sha': итоговый кончик, 'merged': было ли слияние,
+        {'project': корень проекта, 'layer': путь чекаута py_modules,
+         'sha': итоговый кончик, 'merged': было ли слияние,
          'files': diff --stat старый gitlink..новый sha, пусто — линия полная}
 
     Raises:
         ValueError: цель не читается (нет такой ветки/sha нигде из названных),
-            либо линии разошлись **содержанием** и слияние упёрлось в конфликт.
+            либо линии разошлись **содержанием** и слияние упёрлось в конфликт,
+            либо проект не найден, либо resolved-чекаут **стоит на ветке** —
+            bump переставляет чекаут на коммит, отсоединяя HEAD, и отказывает
+            до любого движения, а не оставляет чекаут без ветки.
 
     ⚠⚠ **Конфликт слияния разрешает человек, и чекаут при этом не трогается.**
     Автоматически слить можно только то, что не спорит; спорное — это две
@@ -133,9 +165,27 @@ def project_submodule_bump(line: str = 'master', from_repo: str = '') -> dict:
     `Command '[...]' returned non-zero exit status 128` и не знал ни что
     случилось, ни где теперь его линия. Измерено на живом расхождении
     DatingAi ↔ RhapsodyAi 01.10.2026.
+
+    ⚠⚠ **Чекаут на ветке — не цель bump'а, и с 05.12.2026 он его не двигает.**
+    Живой случай: команду вызвали из каталога проекта, а PYTHONPATH указывал на
+    самостоятельный чекаут слоя; bump переставил **его** на отсоединённый HEAD,
+    чекаут остался без ветки, и вливать в него пришлось бы руками. Теперь
+    чекаут, привязанный к ветке, — отказ; bump двигает только отсоединённые
+    submodule-чекауты, где ветки и так нет (`docs/project_submodule.md`, §4).
     """
-    root, sub = _repo()
+    root, sub = _target(project)
+    branch = project_git(sub, 'symbolic-ref', '-q', '--short', 'HEAD')
+    if branch:
+        raise ValueError(
+            f'чекаут {sub} стоит на ветке {branch!r}, а bump переставляет '
+            f'чекаут на коммит, отсоединяя HEAD — ветки после него не '
+            f'останется. Двигать линию здесь надо руками, слиянием: cd {sub} && '
+            f'git merge {line}. Если нужен submodule-чекаут проекта — покажите '
+            f'проект: cd <каталог проекта> && PYTHONPATH=py_modules '
+            f'python -m project_.project_submodule bump --project <каталог '
+            f'проекта>')
     head = project_git(sub, 'rev-parse', 'HEAD')
+    gitlink = _gitlink(root)          # старый указатель — для `files` в ответе
     target = line
     if from_repo:
         # та же линия в двух чекаутах живёт по-разному: свежее там, где правят
@@ -176,10 +226,9 @@ def project_submodule_bump(line: str = 'master', from_repo: str = '') -> dict:
     else:
         _run(sub, 'checkout', '-q', sha)
 
-    parts = project_git(root, 'ls-tree', 'HEAD', sub.name).split() if root != sub else []
-    gitlink = parts[2] if len(parts) == 4 and parts[1] == 'commit' else ''
     final = project_git(sub, 'rev-parse', 'HEAD')
-    return {'sha': final, 'merged': merged,
+    return {'project': str(root), 'layer': str(sub),
+            'sha': final, 'merged': merged,
             'files': project_git(sub, 'diff', '--stat', gitlink, final).splitlines()
             if gitlink else []}
 
@@ -258,17 +307,85 @@ def _on_origin(sub: Path, sha: str, fetch: bool) -> str:
     return ''
 
 
-def _repo() -> tuple[Path, Path]:
-    """(корень проекта, чекаут py_modules).
+def _target(project: str) -> tuple[Path, Path]:
+    """(корень проекта, чекаут py_modules) — против какого проекта идёт команда.
 
-    Чекаут — каталог этого модуля с точностью до папки пакета: он сам знает,
-    куда его подключили; `--show-superproject-working-tree` отвечает, есть ли
-    над ним проект с gitlink (в standalone-чекауте его нет — возвращаем сам
-    чекаут, gitlink тогда пуст).
+    ⚠⚠ **Чекаут с файлом модуля — худший кандидат на таргет, а был единственным.**
+    05.12.2026 команду запустили из каталога проекта с PYTHONPATH на
+    самостоятельный чекаут слоя — и она отработала по тому чекауту, где лежит
+    файл модуля: `state` молча ответил `gitlink: ""` (надо мной указателя нет),
+    `bump` переставил самостоятельный чекаут на отсоединённый HEAD — чекаут
+    остался без ветки, и `dsh-board land` отказался в него сливаться. Порядок
+    поиска: названный `--project` → проект из cwd, если у него есть submodule
+    py_modules → проект над тем submodule-чекаутом, в котором мы стоим (или в
+    котором живёт файл модуля). Ничего не нашлось — отказ словами, а не тихая
+    работа не там.
+
+    ⚠ Проект из cwd берётся **первым** и при живом файле модуля в другом
+    месте: панель и человек стоят в проекте, к нему и указатель; PYTHONPATH
+    решает, чей код запущен, а не с чем работают.
     """
+    if project:
+        root = _git_root(Path(project))
+        if not root:
+            raise ValueError(f'{project} — не git-репозиторий: --project должен '
+                             f'указывать на каталог проекта')
+        sub = _sub_of(root)
+        if sub is None:
+            raise ValueError(f'{root} — проект без submodule py_modules '
+                             f'(в его дереве нет указателя): укажите проект, '
+                             f'где указатель есть')
+        return root, sub
+    cwd_root = _git_root(Path.cwd())
+    sub = _sub_of(cwd_root) if cwd_root else None
+    if sub is not None:
+        return cwd_root, sub
     here = Path(__file__).resolve().parents[1]
-    super_ = project_git(here, 'rev-parse', '--show-superproject-working-tree')
-    return (Path(super_) if super_ else here), here
+    # ни cwd, ни модуль не указывают на проект прямо: можем стоять **внутри**
+    # submodule-чекаута — тогда проект над ним, своим или чужим
+    for guess in (cwd_root, here):
+        super_ = project_git(guess, 'rev-parse',
+                             '--show-superproject-working-tree') if guess else ''
+        if super_ and (sub := _sub_of(Path(super_))) is not None:
+            return Path(super_), sub
+    raise ValueError(
+        f'не пойму, против какого проекта идёт команда: над чекаутем {here} '
+        f'проекта с указателем py_modules нет, и cwd — не такой проект; сам '
+        f'этот чекаут — самостоятельный, не submodule. Здесь линию правят '
+        f'напрямую, а не указатель. Покажите проект: cd <каталог проекта> && '
+        f'PYTHONPATH=py_modules python -m project_.project_submodule '
+        f'state|bump … либо --project <каталог проекта>')
+
+
+def _git_root(where: Path) -> Path | None:
+    """Корень репозитория, им включающего `where`; None — не репозиторий."""
+    top = project_git(where, 'rev-parse', '--show-toplevel')
+    return Path(top) if top else None
+
+
+def _sub_of(root: Path) -> Path | None:
+    """Чекаут `<root>/py_modules`, если проект держит его submodule'ом.
+
+    ⚠ Submodule — это gitlink в дереве HEAD проекта: обычная папка с чужим
+    репозиторием внутри указателя не имеет и bump'у не адресат. Gitlink без
+    чекаута на диске — неинициализированный submodule: работать не с чем,
+    молча спускаться на чужой таргет тут хуже, чем назвать команду init.
+    """
+    if not _gitlink(root):
+        return None
+    sub = root / PROJECT_SUBMODULE_DIR
+    if not (sub / '.git').exists():
+        raise ValueError(f'в проекте {root} указатель py_modules есть, а '
+                         f'чекаута нет — инициализировать: git -C {root} '
+                         f'submodule update --init py_modules')
+    return sub
+
+
+def _gitlink(root: Path) -> str:
+    """sha указателя py_modules из дерева HEAD проекта; '' — указателя нет."""
+    parts = project_git(root, 'ls-tree', 'HEAD', PROJECT_SUBMODULE_DIR).split()
+    # «160000 commit <sha>\t<путь>»: полем больше — и это не gitlink
+    return parts[2] if len(parts) == 4 and parts[1] == 'commit' else ''
 
 
 def _layer_of(where: Path) -> Path:
@@ -341,12 +458,17 @@ if __name__ == '__main__':
     ap.add_argument('--line', default='master', help='цель: ветка или sha')
     ap.add_argument('--from', dest='from_repo', default='',
                     help='путь второго чекаута, откуда взять линию')
+    ap.add_argument('--project', default='',
+                    help='каталог проекта, чей указатель спрашивают; по '
+                         'умолчанию — проект из cwd, а без него — submodule- '
+                         'чекаут самого модуля')
     ap.add_argument('--no-fetch', action='store_true',
                     help='state: вердикт про push по уже привезённым барам, без сети')
     ns = ap.parse_args()
     try:
-        out = (project_submodule_state(fetch=not ns.no_fetch) if ns.command == 'state'
-               else project_submodule_bump(ns.line, ns.from_repo))
+        out = (project_submodule_state(fetch=not ns.no_fetch, project=ns.project)
+               if ns.command == 'state'
+               else project_submodule_bump(ns.line, ns.from_repo, ns.project))
         print(json.dumps(out, ensure_ascii=False, indent=1))
     except (ValueError, subprocess.CalledProcessError) as err:
         raise SystemExit(f'ошибка: {err}')
