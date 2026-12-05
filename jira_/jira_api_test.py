@@ -856,3 +856,155 @@ def test_cli_move_reports_when_status_not_in_workflow(monkeypatch, capsys):
 
     assert "Won't Fix" in str(err.value) and 'Code Review' in str(err.value)
     assert [c for c in calls if c[0] == 'POST'] == []
+
+
+# ── дописать абзацы в комментарий (ссылка на PDF в конец комментария с картинками) ──────
+
+COMMENT_BODY = {'type': 'doc', 'version': 1, 'content': [
+    {'type': 'paragraph', 'content': [{'type': 'text', 'text': 'Старое тело.'}]},
+    {'type': 'mediaSingle', 'attrs': {'layout': 'center'}, 'content': [
+        {'type': 'media', 'attrs': {'type': 'file', 'id': 'uuid-old',
+                                    'collection': '', 'alt': 'shot.png'}}]}]}
+PDF_URL = 'https://site.test/secure/filedata/1012/1/report.pdf?oauth_consumer_key=k'
+
+
+def _comment_api(comment=COMMENT_BODY, attached=(), updated=None):
+    """Подмена `jira_api_request`: GET комментария — `comment`, PUT — `updated`; вложения —
+    `attached` отдаёт подменённый `jira_api_attach` (без multipart и файлов)."""
+    calls = []
+
+    def request(method, path, body=None, env=None, **kw):
+        calls.append((method, path, body))
+        if method == 'GET':
+            return {'id': '256359', 'body': comment}
+        return updated if updated is not None else {'id': '256359'}
+
+    def attach(key, paths, env=None):
+        calls.append(('ATTACH', key, tuple(paths)))
+        return list(attached)
+
+    return request, attach, calls
+
+
+def _put_doc(calls):
+    """Документ ADF последнего PUT."""
+    return [c for c in calls if c[0] == 'PUT'][-1][2]['body']
+
+
+def test_comment_append_puts_old_body_plus_pdf_link(monkeypatch):
+    """Тело комментария остаётся узел в узел, после него — абзац со ссылкой на content URL PDF."""
+    request, attach, calls = _comment_api(
+        attached=[{'id': '1012', 'filename': 'report.pdf', 'content': PDF_URL}])
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_attach', attach)
+
+    got = jira_api.jira_api_comment_append('TIER-1635', '256359', 'Отчёт: [^report.pdf]',
+                                           paths=['/tmp/report.pdf'], env=ENV)
+
+    assert got == {'id': '256359'}
+    assert ('ATTACH', 'TIER3-1635', ('/tmp/report.pdf',)) in calls  # ключ — через алиасы
+    assert calls[1][:2] == ('GET', 'rest/api/3/issue/TIER3-1635/comment/256359')
+    doc = _put_doc(calls)
+    assert doc['content'][:2] == COMMENT_BODY['content']  # старое тело не тронуто
+    assert doc['content'][2:] == [{'type': 'paragraph', 'content': [
+        {'type': 'text', 'text': 'Отчёт: '},
+        {'type': 'text', 'text': 'report.pdf',
+         'marks': [{'type': 'link', 'attrs': {'href': PDF_URL}}]}]}]
+
+
+def test_comment_append_without_paths_edits_body_in_place(monkeypatch):
+    """Без файлов — только GET/PUT, пустая строка в тексте даёт второй абзац."""
+    request, attach, calls = _comment_api()
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_attach', attach)
+
+    jira_api.jira_api_comment_append('CAS-1', '7', 'Раз.\n\nДва.', env=ENV)
+
+    assert [c for c in calls if c[0] == 'ATTACH'] == []
+    doc = _put_doc(calls)
+    assert [n['type'] for n in doc['content']] == ['paragraph', 'mediaSingle',
+                                                   'paragraph', 'paragraph']
+    assert doc['content'][3]['content'][0]['text'] == 'Два.'
+
+
+def test_comment_append_image_placeholder_uses_fresh_media(monkeypatch):
+    """`!имя!` добавленного текста — картинка из загруженного в этом вызове файла."""
+    request, attach, calls = _comment_api(
+        attached=[{'id': '2001', 'filename': 'fix.png', 'content': 'https://site.test/c/2001'}])
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_attach', attach)
+    monkeypatch.setattr(jira_api, 'jira_api_media_id',
+                        lambda att_id, env=None: f'uuid-{att_id}')
+
+    jira_api.jira_api_comment_append('CAS-1', '7', 'После фикса:\n\n!fix.png!',
+                                     paths=['fix.png'], env=ENV)
+
+    doc = _put_doc(calls)
+    assert '!fix.png!' not in str(doc)
+    assert doc['content'][-1]['content'][0]['attrs']['id'] == 'uuid-2001'
+
+
+def test_comment_append_missing_placeholder_raises_before_publish(monkeypatch):
+    """[^файл] в тексте, файла не приложили — RuntimeError, задача не тронута ни разу."""
+    request, attach, calls = _comment_api()
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_attach',
+                        lambda *a, **kw: pytest.fail(' attach до сверки имён не идёт'))
+
+    with pytest.raises(RuntimeError, match='gone.pdf'):
+        jira_api.jira_api_comment_append('CAS-1', '7', '[^gone.pdf]', paths=['other.pdf'], env=ENV)
+    assert calls == []
+
+
+def test_text_adf_file_placeholder_without_links_stays_text():
+    """`[^файл]` без links — буквальный текст, а не битая ссылка; с links — ссылка на URL."""
+    plain = jira_api.jira_api_text_adf('См. [^report.pdf]')
+    nodes = plain['content'][0]['content']
+    assert ''.join(n['text'] for n in nodes) == 'См. [^report.pdf]'
+    assert all('marks' not in n for n in nodes)  # ни одной ссылки в никуда
+
+    doc = jira_api.jira_api_text_adf('См. [^report.pdf]', links={'report.pdf': PDF_URL})
+    assert doc['content'][0]['content'][1] == {'type': 'text', 'text': 'report.pdf',
+                                               'marks': [{'type': 'link', 'attrs': {'href': PDF_URL}}]}
+
+
+def test_text_adf_file_placeholder_keeps_mention_link_and_code():
+    """Новая альтернатива не сломала старые: mention, [текст](url), `код` и голый URL — как были."""
+    line = '[~accountid:u-1|Ваня] [доки](https://site.test/d) `cmd` https://site.test/x'
+    nodes = jira_api.jira_api_text_adf(line)['content'][0]['content']
+    assert nodes[0] == {'type': 'mention', 'attrs': {'id': 'u-1', 'text': '@Ваня'}}
+    assert nodes[2]['marks'][0]['attrs']['href'] == 'https://site.test/d'
+    assert nodes[4]['marks'][0]['type'] == 'code'
+    assert nodes[6]['marks'][0]['attrs']['href'] == 'https://site.test/x'
+
+
+def test_cli_comment_append_uses_attach_and_puts(monkeypatch, capsys):
+    """CLI `comment KEY TEXT --append ID --attach file`: ключ — через алиасы, PUT на id, id в выводе."""
+    request, attach, calls = _comment_api(
+        attached=[{'id': '1012', 'filename': 'report.pdf', 'content': PDF_URL}])
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_attach', attach)
+    monkeypatch.setattr(jira_api, 'jira_api_env', lambda root='.': ENV)
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'comment', 'TIER-1635',
+                                      'Итог: [^report.pdf]', '--append', '256359',
+                                      '--attach', '/tmp/report.pdf'])
+
+    jira_api._jira_main()
+
+    out = capsys.readouterr().out
+    assert 'комментарий 256359' in out and 'TIER3-1635' in out
+    assert _put_doc(calls)['content'][-1]['content'][1]['marks'][0]['attrs']['href'] == PDF_URL
+
+
+def test_cli_comment_edit_and_append_are_exclusive(monkeypatch, capsys):
+    """--edit и --append вместе — отказ argparse (код 2), ни одного запроса."""
+    request, attach, calls = _comment_api()
+    monkeypatch.setattr(jira_api, 'jira_api_request', request)
+    monkeypatch.setattr(jira_api, 'jira_api_env', lambda root='.': ENV)
+    monkeypatch.setattr(sys, 'argv', ['jira_.jira_api', 'comment', 'CAS-1', 'текст',
+                                      '--edit', '1', '--append', '2'])
+
+    with pytest.raises(SystemExit) as gone:
+        jira_api._jira_main()
+
+    assert gone.value.code == 2 and calls == []

@@ -28,7 +28,7 @@ Jira Cloud REST v3: задача по ключу, поиск по JQL, комм�
   надо перечислить явно, иначе вернутся только id.
 * **Описание и комментарии — ADF** (JSON-дерево), не текст. Читаем через
   `jira_api_adf_text`, пишем через `jira_api_text_adf` (абзацы, списки `- `,
-  блоки ``` ```).
+  блоки ``` ```, картинки `!имя!`, ссылки `[^файл]` на вложения).
 * **В нужный статус путь бывает не соседний** (CAS-1761: из In Progress в Ready for
   QA — только через Code Review и Developer Verification). `jira_api_issue_move`
   сам строит путь: рёбра — из `workflow/search` (Read workflow — админский scope,
@@ -56,6 +56,8 @@ Jira Cloud REST v3: задача по ключу, поиск по JQL, комм�
 * `jira_api_prod_pushed` — «@QA I pushed to Prod»: командный обряд выкладки (⚠ публикация).
 * `jira_api_attach` — приложить файлы к задаче (⚠ тоже публикация).
 * `jira_api_comment_update` / `jira_api_attachments_media` — правка комментария с картинками задачи.
+* `jira_api_comment_append` — дописать абзацы в конец комментария, не трогая его тело;
+  `[^файл]` в тексте — ссылка на скачивание свежеприложенного файла.
 * `jira_api_media_id` — media-uuid вложения для картинки в комментарии (только из 303 `Location`).
 * `jira_api_adf_text` / `jira_api_text_adf` — ADF ↔ текст.
 
@@ -70,6 +72,7 @@ CLI:
     python -m jira_.jira_api comment TIER3-1637 'Текст'      # или '-' — текст из stdin
     python -m jira_.jira_api comment TIER3-1637 - --attach a.png b.png   # `!a.png!` в тексте — картинка
     python -m jira_.jira_api comment TIER3-1637 - --edit 256359 --attach c.png  # правка, старые картинки — по имени
+    python -m jira_.jira_api comment TIER3-1637 'Отчёт: [^report.pdf]' --append 256359 --attach report.pdf  # дописать в конец, тело комментария целое
     python -m jira_.jira_api prod-pushed CAS-2193 CAS-2197   # «@QA I pushed to Prod» по всем задачам релиза
     python -m jira_.jira_api prod-pushed CAS-2193 --dry      # кого упомянет и что опубликует, не публикуя
     python -m jira_.jira_api move CAS-1761 "Ready for QA" --field "Deployment plan=No" --field Migrations=No --time-spent 4h
@@ -656,6 +659,44 @@ def jira_api_comment_update(key: str, comment_id: str, text: str, env: dict | No
                             body={'body': jira_api_text_adf(text, media)}, env=env)
 
 
+def jira_api_comment_append(key: str, comment_id: str, text: str, paths: list | None = None,
+                            env: dict | None = None) -> dict:
+    """Дописать абзацы в конец комментария, оставив его тело как было; вернёт изменённый комментарий.
+
+    `jira_api_comment_update` переписывает комментарий целиком и теряет прежнее
+    оформление (картинки, списки); здесь — GET `rest/api/3/issue/{key}/comment/{id}`,
+    к `body.content` дописываются абзацы из `text` (`jira_api_text_adf`) и тело
+    возвращается PUT'ом. `paths` сперва крепятся к задаче (`jira_api_attach`):
+    `!имя!` в `text` — картинка из этих загрузок, `[^имя]` — ссылка на URL скачивания
+    вложения (`content` ответа attach — так же делают репорт-тулы Cashier с PDF).
+    Если имени из `text` нет среди `paths` — `RuntimeError` до всякой публикации.
+
+    Ищут словами: дописать PDF-ссылку в конец комментария с картинками; appending a link
+    to the end of an existing Jira comment.
+
+    ⚠ Правка опубликованного комментария и вложение файлов — тоже публикация.
+    """
+    env = env or jira_api_env()
+    issue_key = jira_api_key(key, env['aliases'])
+    want_media = set(re.findall(r'^\s*!([^!\n]+)!\s*$', text, re.M))
+    want_links = set(re.findall(r'\[\^([^\]]+)\]', text))
+    given = {os.path.basename(p) for p in paths or []}
+    missing = sorted((want_media | want_links) - given)
+    if missing:
+        raise RuntimeError(f'{issue_key}: нет вложений {", ".join(missing)} среди приложенных — '
+                           f'приложи их этим же вызовом (в CLI — --append ID --attach файл)')
+    attached = jira_api_attach(issue_key, paths, env) if paths else []
+    by_name = {a['filename']: a for a in attached}
+    media = {n: jira_api_media_id(by_name[n]['id'], env) for n in want_media}
+    links = {n: by_name[n]['content'] for n in want_links}
+    tail = f"rest/api/3/issue/{issue_key}/comment/{comment_id}"
+    got = jira_api_request('GET', tail, env=env) or {}
+    body = got.get('body') or {'type': 'doc', 'version': 1}
+    merged = {**body, 'content': list(body.get('content') or [])
+                             + list(jira_api_text_adf(text, media, links)['content'])}
+    return jira_api_request('PUT', tail, body={'body': merged}, env=env)
+
+
 def jira_api_prod_pushed(key: str, mention: dict | str | None = None, env: dict | None = None,
                          dry: bool = False) -> dict:
     """Опубликовать в задаче «@QA I pushed to Prod» — так команда отмечает выкладку в Прод.
@@ -862,12 +903,14 @@ def jira_api_adf_text(node) -> str:
     return _jira_adf_walk(node).strip()
 
 
-def jira_api_text_adf(text: str, media: dict | None = None) -> dict:
+def jira_api_text_adf(text: str, media: dict | None = None, links: dict | None = None) -> dict:
     """Текст → ADF-документ: абзацы по пустой строке, `- ` — список, ``` — код.
 
     Строка `!имя!` (имя из `media`) — картинка (`mediaSingle`); внутри строки
     `[~accountid:ID|Имя]` — упоминание (Jira уведомит человека, как при «@Имя» в
     браузере), `[текст](url)` и голый `https://…` — ссылка, `` `…` `` — код.
+    `[^имя]` (имя из `links`, имя → URL скачивания вложения) — ссылка на файл;
+    имени в `links` нет — placeholder остаётся текстом, не ссылкой в никуда.
     """
     media = media or {}
     content, para, items = [], [], []
@@ -880,13 +923,13 @@ def jira_api_text_adf(text: str, media: dict | None = None) -> dict:
             for n, line in enumerate(para):
                 if n:
                     inline.append({'type': 'hardBreak'})
-                inline.extend(_jira_inline(line))
+                inline.extend(_jira_inline(line, links))
             content.append({'type': 'paragraph', 'content': inline})
             para.clear()
         if items:
             content.append({'type': 'bulletList', 'content': [
                 {'type': 'listItem', 'content': [
-                    {'type': 'paragraph', 'content': _jira_inline(it)}]}
+                    {'type': 'paragraph', 'content': _jira_inline(it, links)}]}
                 for it in items]})
             items.clear()
 
@@ -923,15 +966,17 @@ def jira_api_text_adf(text: str, media: dict | None = None) -> dict:
     return {'type': 'doc', 'version': 1, 'content': content}
 
 
-def _jira_inline(line: str) -> list:
+def _jira_inline(line: str, links: dict | None = None) -> list:
     """Строка → ADF-узлы: текст, упоминания, ссылки и код.
 
     `[~accountid:ID|Имя]` — упоминание; `[текст](https://…)` и голый `https://…` —
     ссылка (иначе Jira показывает адрес простым текстом, по нему не кликнуть);
-    `` `…` `` — моноширинный код.
+    `[^имя]` — ссылка на вложение из `links` (URL берётся из `content` ответа
+    `jira_api_attach`, как в репорт-туле Cashier); `` `…` `` — моноширинный код.
     """
     pattern = re.compile(r'\[~accountid:([^|\]]+)\|([^\]]+)\]'
                          r'|\[([^\]]+)\]\((https?://[^)\s]+)\)'
+                         r'|\[\^([^\]]+)\]'
                          r'|`([^`]+)`'
                          r'|(https?://[^\s<>"]+[^\s<>".,;:!?)])')
     nodes, pos = [], 0
@@ -944,10 +989,17 @@ def _jira_inline(line: str) -> list:
             nodes.append({'type': 'text', 'text': m.group(3),
                           'marks': [{'type': 'link', 'attrs': {'href': m.group(4)}}]})
         elif m.group(5):
-            nodes.append({'type': 'text', 'text': m.group(5), 'marks': [{'type': 'code'}]})
+            href = (links or {}).get(m.group(5))
+            if href:
+                nodes.append({'type': 'text', 'text': m.group(5),
+                              'marks': [{'type': 'link', 'attrs': {'href': href}}]})
+            else:
+                nodes.append({'type': 'text', 'text': m.group(0)})
+        elif m.group(6):
+            nodes.append({'type': 'text', 'text': m.group(6), 'marks': [{'type': 'code'}]})
         else:
-            nodes.append({'type': 'text', 'text': m.group(6),
-                          'marks': [{'type': 'link', 'attrs': {'href': m.group(6)}}]})
+            nodes.append({'type': 'text', 'text': m.group(7),
+                          'marks': [{'type': 'link', 'attrs': {'href': m.group(7)}}]})
         pos = m.end()
     if pos < len(line):
         nodes.append({'type': 'text', 'text': line[pos:]})
@@ -1158,8 +1210,12 @@ def _jira_main():
     p_comment.add_argument('key')
     p_comment.add_argument('text', help="текст или '-' — из stdin")
     p_comment.add_argument('--attach', nargs='+', default=[],
-                           help='файлы: приложить к задаче; строка `!имя!` в тексте вставит картинку')
-    p_comment.add_argument('--edit', default='', help='id комментария: заменить его текст, а не добавлять новый')
+                           help='файлы: приложить к задаче; строка `!имя!` в тексте вставит картинку, '
+                                '`[^имя]` — ссылку на скачивание файла')
+    p_edit = p_comment.add_mutually_exclusive_group()
+    p_edit.add_argument('--edit', default='', help='id комментария: заменить его текст целиком, ничего не сохраняя')
+    p_edit.add_argument('--append', default='',
+                        help='id комментария: дописать абзацы в его конец, тело комментария остаётся как было')
     p_pushed = sub.add_parser('prod-pushed', help='комментарий «@QA I pushed to Prod» (публикация!)')
     p_pushed.add_argument('key', nargs='+', help='ключи всех задач этого релиза')
     p_pushed.add_argument('--mention', default='',
@@ -1203,11 +1259,15 @@ def _jira_main():
         elif args.cmd == 'comment':
             text = sys.stdin.read() if args.text == '-' else args.text
             key = jira_api_key(args.key, env['aliases'])
-            if args.attach:
-                jira_api_attach(key, args.attach, env)
-            media = jira_api_attachments_media(key, env) if (args.attach or args.edit) else {}
-            made = (jira_api_comment_update(key, args.edit, text, env, media) if args.edit
-                    else jira_api_comment(key, text, env, media))
+            if args.append:
+                # загрузка вложений, сборка абзацев и PUT — внутри jira_api_comment_append
+                made = jira_api_comment_append(key, args.append, text, args.attach, env)
+            else:
+                if args.attach:
+                    jira_api_attach(key, args.attach, env)
+                media = jira_api_attachments_media(key, env) if (args.attach or args.edit) else {}
+                made = (jira_api_comment_update(key, args.edit, text, env, media) if args.edit
+                        else jira_api_comment(key, text, env, media))
             print(f"комментарий {made['id']}: {env['url']}/browse/{key}"
                   f"?focusedCommentId={made['id']}")
         elif args.cmd == 'prod-pushed':
