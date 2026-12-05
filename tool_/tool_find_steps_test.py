@@ -132,6 +132,21 @@ def test_affinity_does_not_override_clear_winner():
     assert result['steps'][1]['found'][0]['name'] == 'bb_win'   # 2 формулировки из 2 — не перевернуть
 
 
+def test_choice_keeps_vote_order_within_one_area():
+    """Связанность равна — цепочка не переставляет: всплывший во всех формулировках остаётся первым."""
+    result = tool_find_steps(
+        'разбудить | включить экран, потом снять',
+        search=_search_by({'разбудить': [_rec('aa_info', where='aa_/aa_.py'),
+                                         _rec('aa_wake', where='aa_/aa_input.py')],
+                           'включить экран': [_rec('bb_x', where='bb_/bb.py'),
+                                              _rec('bb_y', where='bb_/bb_y.py'),
+                                              _rec('aa_wake', where='aa_/aa_input.py')],
+                           'снять': [_rec('aa_shot', where='aa_/aa_shot.py')]}),
+        affinity=_table(aa___bb_=0))
+    first = result['steps'][0]
+    assert first['found'][0]['name'] == 'aa_wake' and first['moved'] is False
+
+
 def test_text_lists_steps_votes_weak_and_move():
     """Текст: заголовок, находки шагов с «ещё:», голоса, слабое место, пустой шаг, сдвиг связанностью."""
     result = {'steps': [

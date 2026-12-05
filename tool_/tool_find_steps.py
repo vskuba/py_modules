@@ -246,7 +246,10 @@ def _choose(steps: list, affinity: dict) -> None:
                or step['pool'][:1] or [None] for step in steps]
 
     def total(combo):
-        score = sum(entry['votes'] for entry in combo if entry)
+        # ⚠ `seen` в счёте обязателен: порядок пула — сперва `seen`, потом голоса; без него
+        # первый из одной формулировки (голос 1.0) обгонял всплывшего во всех (0.5) и
+        # перебор переставлял шаг даже внутри одной области, где связанность равна
+        score = sum(entry['seen'] + entry['votes'] for entry in combo if entry)
         for left, right in zip(combo, combo[1:]):
             if left and right:
                 score += TOOL_FIND_STEPS_AFFINITY * tool_find_affinity_pair(
