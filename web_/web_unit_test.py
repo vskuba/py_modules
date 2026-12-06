@@ -142,7 +142,6 @@ def test_failing_assertion_counts_not_crashes(tmp_path):
 
 
 @pytest.mark.skipif(not _HAS_NODE, reason='node не установлен — заглушки не проверить')
-@pytest.mark.xfail(strict=True, reason="BUG: `__FILE_IDS__` ловит только порядок атрибутов type-before-id; input с id раньшe type — законный HTML, а заглушка поле файловым не считает")
 def test_file_input_type_from_either_attr_order(tmp_path):
     """Порядок атрибутов в HTML свободен — файловый input узнаётся в любом."""
     page = _page(tmp_path, '<html><body><input id="scan" type="file">'

@@ -139,10 +139,6 @@ def test_fixes_capital_word_gets_capital_replacement():
     assert fix['to'] == 'Окуляри'
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: translate_falsefriend_fixes приводит регистр только вверх '
-                                       '(слово с заглавной → замена с заглавной); обратного понижения нет, '
-                                       'поэтому правило вида "[Пп]равило листа" → "Правило аркуша" в середине '
-                                       'строки даёт «новое Правило аркуша» — правка портит регистр')
 def test_fixes_lowercase_word_keeps_lowercase_replacement():
     """«…новое правило листа…» в середине строки: замена обязана остаться строчной."""
     found = translate_falsefriend_scan_text('и нове правило листа далі', translate_falsefriend_rules())

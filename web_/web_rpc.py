@@ -26,7 +26,9 @@ from sqllite3.sqllite3_ import sqllite3_copy_readonly, sqllite3_read_localstorag
 
 # ── константы ──
 
-WEB_RPC_SECRET_PATTERNS = (rb'xox[abprde]-[A-Za-z0-9\-]{16,}',
+# классы slack-токенов: без `c` (xoxc-, сессионный из web-клиента) скан не ловил
+# токен, который сам же docstring'ом и зовёт в web_rpc_call
+WEB_RPC_SECRET_PATTERNS = (rb'xox[abprdec]-[A-Za-z0-9\-]{16,}',
                            rb'(?:dc-|hc-|ct-|ssda-|ss-)[A-Za-z0-9.\-_]{16,}',
                            rb'[?&"](?:d|b|x|ss)=\d{10,}-[A-Za-z0-9]{8,}',
                            rb'[Bb]earer\s+[A-Za-z0-9._\-]{16,}')  # «token в value лежит raw байтами»

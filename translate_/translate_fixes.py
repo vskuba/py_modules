@@ -42,7 +42,8 @@ _FACT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*")
 def translate_fixes_guard(fix: dict) -> str:
     """Причина отказа правке ('' — годна): пустая, без изменений, или трогает цифры/латиницу."""
     a, b = fix.get('from', ''), fix.get('to', '')
-    if not a.strip() or not isinstance(b, str):
+    # пустая замена — не правка, а удаление `from` из текста; её ловит та же причина
+    if not a.strip() or not isinstance(b, str) or not b.strip():
         return 'пустая правка'
     if a == b:
         return 'from == to'
@@ -64,7 +65,10 @@ def translate_fixes_merge(lists: list[list[dict]], file: str | None = None) -> t
     for fixes in lists:
         for f in fixes:
             f = dict(f)
-            f['to'] = _APOS.sub('’', f.get('to') or '')
+            # апостроф правим только в строке: `to: None` сводить к '' нельзя — охрана
+            # иначе не увидит отсутствующую замену и пропустит удаление слова
+            if isinstance(f.get('to'), str):
+                f['to'] = _APOS.sub('’', f['to'])
             reason = translate_fixes_guard(f)
             if reason:
                 dropped.append(dict(f, reason=reason))
