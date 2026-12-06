@@ -46,7 +46,7 @@ import asyncio
 import re
 from pathlib import Path
 
-from sql_.sql_split import sql_split_masked
+from sql_.sql_split import SQL_SPLIT_QUOTES, sql_split_masked
 
 _CREATE = re.compile(r'CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?(\w+)`?',
                      re.I)
@@ -240,9 +240,10 @@ def mysql_migration_split_merged(raw: str) -> str:
         # незачем: `sqlparse` приходит с yoyo, и где есть yoyo, есть и он.
         return ''
 
-    body = _COMMENT_BLOCK.sub(' ', raw)
-    wanted = sum(1 for line in body.splitlines()
-                 if line.split('--')[0].rstrip().endswith(';'))
+    # ⚠ Счёт по разбору SQL, а не по сырым строкам: `;` внутри многострочного
+    # литерала — текст значения, а не граница; по сырым строкам проверяющий
+    # выдумывал склейку в файле, где `sqlparse` резал всё верно.
+    wanted = _statement_ends(raw)
     got = len(sqlparse.split(raw))
 
     if got < wanted:
@@ -250,6 +251,56 @@ def mysql_migration_split_merged(raw: str) -> str:
                 f'одной строкой и не применится')
 
     return ''
+
+
+def _statement_ends(text: str) -> int:
+    """Сколько границ запросов увидит человек: `;`, которой кончается строка
+    кода, — не внутри строки-литерала и не в комментарии.
+
+    Кавычки сводятся наивно, слева направо: бэкслэш не съедает ничего. Именно
+    так сводит их глаз на спаренных `REPLACE`: в аварийной строке
+    `'\\','\\\\'` кавыки сходятся и `;` в хвосте настоящая, а разбор
+    парами `\\X`, как в `sql_split_masked`, утаскивает ту строку в литерал до
+    конца файла — и проверка пропускает настоящую склейку. Проверено на обеих
+    аварийных формах: многострочный литерал с `;` внутри границы не даёт,
+    вложенный `REPLACE` — даёт.
+    """
+    ends = 0
+    quote = None
+    pending = False  # `;` видна; до конца строки за ней только пробелы и хвост
+    i = 0
+
+    while i < len(text):
+        char = text[i]
+
+        if quote:
+            if char == quote:
+                quote = None
+            i += 1
+            continue
+
+        if char in SQL_SPLIT_QUOTES:
+            quote = char
+            pending = False
+            i += 1
+            continue
+
+        if text.startswith('--', i) or char == '#':
+            end = text.find('\n', i)
+            i = len(text) if end < 0 else end
+            continue
+
+        if char == ';':
+            pending = True
+        elif char == '\n':
+            if pending:
+                ends += 1
+            pending = False
+        elif char.strip():
+            pending = False
+        i += 1
+
+    return ends + (1 if pending else 0)
 
 
 def _masked_lines(raw: str) -> list[str]:
