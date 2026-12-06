@@ -54,3 +54,18 @@ def test_leaks_guard_reports_surviving_values():
 
 def test_leaks_guard_ignores_empty_needles():
     assert http_shot_leaks({'a': 1}, ['', None]) == []
+
+
+def test_redirect_card_highlights_params_and_masks_signature():
+    """Редирект: параметры итоговой ссылки таблицей, нужные подсвечены, подпись замазана и в прежних шагах."""
+    from http_.http_shot import http_shot_redirect_html
+    page = http_shot_redirect_html(
+        'Back to the brand', 'https://brand.test/result?status=FAILED&repeatable=true&signature=abc123sig',
+        highlight=['repeatable'],
+        hops=[{'url': 'https://psp.test/payment-result/x?signature=hopsecret9&status=FAILED',
+               'label': 'Provider → Cashier', 'status': 302}])
+    assert 'abc123sig' not in page and 'hopsecret9' not in page
+    assert '<tr class="hit"><td>repeatable</td><td>true</td></tr>' in page
+    assert '<tr class=""><td>status</td><td>FAILED</td></tr>' in page
+    assert 'https://brand.test/result<' in page and 'Provider → Cashier' in page and '▼ 302' in page
+    assert 'Authorization' not in page

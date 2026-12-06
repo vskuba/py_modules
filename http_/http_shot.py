@@ -26,6 +26,9 @@ CLI (тела — файлы JSON; у ответа можно `{"status": 200, "
         --request req.json --response resp.json --note 'подпись' \\
         --collapse apms --out shot.png
 
+Браузерный редирект (ссылка возврата бренду и т. п.) — `http_shot_redirect_html`: у него
+нет тела и авторизации, карточка — цепочка адресов и параметры итоговой ссылки с подсветкой.
+
 Метки по JSON-пути (`$.fiat_data.amount`) и spec-файл целиком — см.
 `http_card` (`http_/http_card.py`): это та же карточка для отчётов, где важны
 рамки на конкретных полях.
@@ -33,6 +36,7 @@ CLI (тела — файлы JSON; у ответа можно `{"status": 200, "
 import argparse
 import html
 import json
+import urllib.parse
 
 HTTP_SHOT_MASK = {'password', 'passwd', 'secret', 'token', 'access_token', 'refresh_token',
                   'api_key', 'apikey', 'authorization', 'cvv', 'cvc', 'checksum',
@@ -114,6 +118,54 @@ def http_shot_html(title: str, method: str, url: str, request, status, response,
             f'<div class=note>{html.escape(note)}</div></div></body></html>')
 
 
+def http_shot_redirect_html(title: str, url: str, highlight=(), hops=(), note: str = '',
+                            keys: set = HTTP_SHOT_MASK) -> str:
+    """
+    HTML карточки браузерного редиректа: цепочка переходов и итоговая ссылка, разобранная на параметры.
+
+    Для того, что видит не сервер, а браузер, — например, ссылки возврата бренду после 3DS:
+    у такого перехода нет тела и заголовка авторизации, и карточка «запрос → ответ» нарисовала бы
+    их выдуманными (CAS-2098). Здесь — только адреса: прежние шаги строкой, итоговая ссылка —
+    адрес без query и таблица параметров, строки из `highlight` подсвечены.
+
+    Args:
+        title: заголовок карточки.
+        url: итоговая ссылка редиректа с параметрами.
+        highlight: имена параметров, которые подсветить (то, ради чего кадр).
+        hops: прежние переходы по порядку — `{'url', 'label'?, 'status'?}`; `status` — код,
+            которым браузер ушёл с этого адреса дальше (302 и т. п.).
+        note: подпись снизу.
+        keys: имена параметров, чьи значения замазать (без учёта регистра) — во всех адресах.
+
+    Returns:
+        HTML страницы для `http_shot_render`.
+    """
+    lower = {k.lower() for k in keys}
+    marked = set(highlight)
+    boxes = []
+    for number, hop in enumerate(hops, 1):
+        label = html.escape(hop.get('label') or f'Step {number}')
+        boxes.append(f'<div class=bar style="display:block"><div class=lbl>{label}</div>'
+                     f'<span class=u>{html.escape(_shot_url_masked(hop["url"], lower))}</span></div>'
+                     f'<div class=arr>▼ {html.escape(str(hop.get("status") or ""))}</div>')
+    parts = urllib.parse.urlsplit(url)
+    rows = ''.join(
+        f'<tr class="{"hit" if name in marked else ""}"><td>{html.escape(name)}</td>'
+        f'<td>{html.escape("••••••" if name.lower() in lower else value)}</td></tr>'
+        for name, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    base = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
+    css = _CSS + ('.lbl{color:#6b7280;font-size:13px;margin-bottom:6px} .arr{color:#6b7280;margin:-8px 0 6px 10px}'
+                  ' table{border-collapse:collapse;width:100%;font:15px ui-monospace,Menlo,monospace}'
+                  ' td{border-top:1px solid #e5e7eb;padding:7px 12px;word-break:break-all}'
+                  ' td:first-child{width:220px;color:#374151} tr.hit td{background:#fef3c7;font-weight:700}'
+                  ' tr.hit td:last-child{color:#b91c1c}')
+    return (f'<!doctype html><html><head><meta charset=utf-8><style>{css}</style></head><body>'
+            f'<div class=wrap><h1>{html.escape(title)}</h1>{"".join(boxes)}'
+            f'<div class=bar><span class=m>GET</span><span class=u>{html.escape(base)}</span></div>'
+            f'<div class=card><div class=h>Query parameters</div><table>{rows}</table></div>'
+            f'<div class=note>{html.escape(note)}</div></div></body></html>')
+
+
 def http_shot_render(page_html: str, out: str, width: int = HTTP_SHOT_WIDTH) -> str:
     """Скриншот карточки запроса и ответа API в PNG для тикета (Playwright); вернуть путь."""
     from playwright.sync_api import sync_playwright
@@ -124,6 +176,14 @@ def http_shot_render(page_html: str, out: str, width: int = HTTP_SHOT_WIDTH) -> 
         page.screenshot(path=out, full_page=True)
         browser.close()
     return out
+
+
+def _shot_url_masked(url: str, lower: set) -> str:
+    """Адрес с замазанными значениями параметров из `lower` (имена уже в нижнем регистре)."""
+    parts = urllib.parse.urlsplit(url)
+    query = [(k, '••••••' if k.lower() in lower else v)
+             for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)]
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query, safe='•')))
 
 
 def _load(path: str):
