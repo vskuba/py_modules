@@ -73,7 +73,7 @@ GOOGLE_DRIVE_PAGES_MAX = 50
 # иначе длинный обход уходит в `401` на середине.
 GOOGLE_DRIVE_TOKEN_SPARE = 120
 
-_tokens: dict[str, tuple[str, float]] = {}
+_tokens: dict[str | tuple, tuple[str, float]] = {}
 
 
 async def google_drive_token(key_path: str = '', scope: str = '') -> str:
@@ -100,13 +100,17 @@ async def google_drive_token(key_path: str = '', scope: str = '') -> str:
     должен — только в заголовок запроса.
     """
     path = _key_path(key_path)
+    area = scope or GOOGLE_DRIVE_SCOPE
+    # Кэш ключуется путём и областью: на одном ключе разные области — разные
+    # токены, чужой из кэша не отдаём. Дефолтная область — под путём одна.
+    slot = path if area == GOOGLE_DRIVE_SCOPE else (path, area)
 
-    cached, until = _tokens.get(path, ('', 0.0))
+    cached, until = _tokens.get(slot, ('', 0.0))
     if cached and until > time.time():
         return cached
 
-    token, expires = await _token_fetch(path, scope or GOOGLE_DRIVE_SCOPE)
-    _tokens[path] = (token, time.time() + max(expires - GOOGLE_DRIVE_TOKEN_SPARE, 30))
+    token, expires = await _token_fetch(path, area)
+    _tokens[slot] = (token, time.time() + max(expires - GOOGLE_DRIVE_TOKEN_SPARE, 30))
     return token
 
 
