@@ -59,10 +59,6 @@ def test_street_collapses_repeated_spaces():
     assert geo_osm_address_street('вулиця, Кармелюка,') == 'вул. Кармелюка'
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: тип улицы, встретившись подстрокой '
-                   'внутри другого слова («проспект» в «Проспектна»), пристыковывает '
-                   'сокращение, хотя резать нечего: \\b ничего не снял, а `short` всё '
-                   'равно клеится')
 def test_street_word_containing_kind_is_not_a_type():
     """«Проспектна» — имя собственное, а не тип «проспект»: строка обязана остаться как есть."""
     assert geo_osm_address_street('Проспектна') == 'Проспектна'

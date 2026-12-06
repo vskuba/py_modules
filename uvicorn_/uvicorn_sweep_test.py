@@ -126,10 +126,6 @@ def test_uvicorn_sweep_page_failure_becomes_a_mark(monkeypatch):
     assert uvicorn_sweep_page('/x') == ['не открылась: chromedriver умер']
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: у отказа с пустым сообщением `str(fault).splitlines()[0]` — '
-                          'IndexError: обход падает на странице вместо находки «не открылась», '
-                          'а `uvicorn_sweep` тут уже не под try')
 def test_uvicorn_sweep_page_failure_without_message_stays_a_mark(monkeypatch):
     """Отказ без текста — всё равно находка, а не падение всего обхода."""
     _mirror(monkeypatch, fault=ConnectionError(''), seen=[])

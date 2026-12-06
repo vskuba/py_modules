@@ -80,10 +80,6 @@ def test_uvicorn_page_capture_keeps_foreign_and_relative_links(tmp_path, monkeyp
         assert keep in body
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: `href="//cdn.example/x.js"` — не корневая ссылка (чужой хост), '
-                          'но регулярка принимает и её: на выходе `origin//cdn.example` — '
-                          'ресурс уезжает на панель и отсутствует')
 def test_uvicorn_page_capture_keeps_protocol_relative_links(tmp_path, monkeypatch):
     """`//host/path` браузер читает как чужой хост — переписывать её на панель нельзя."""
     html = '<script src="//cdn.example/y.js"></script>'

@@ -88,6 +88,9 @@ def mail_box_links(text: str) -> list:
     Returns:
         список найденных http(s)-ссылок и длинных токенов-подозрений.
     """
-    urls = re.findall(r'https?://\S+', text)
+    # ⚠ Тело письма часто HTML, и ссылка живёт в `<a href="…">`: `\S+` тащил
+    # бы адрес с хвостом разметки (`…abc">Go</a>`) — молчаливый битый путь
+    # там, где нужен чистый. Кавычка и уголок в настоящем адресе не встречаются.
+    urls = re.findall(r'https?://[^\s"\'<>]+', text)
     toks = re.findall(r'[A-Za-z0-9_-]{20,}', text)
     return list(dict.fromkeys(urls + toks))

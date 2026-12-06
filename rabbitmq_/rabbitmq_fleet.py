@@ -45,6 +45,7 @@ import argparse
 import json
 import os
 import re
+import urllib.parse
 
 from rabbitmq_.rabbitmq_ import rabbitmq_mgmt_get
 
@@ -105,8 +106,12 @@ def rabbitmq_fleet_queues(env: str, vhost: str, conf: dict | None = None) -> lis
         raise RuntimeError(f'среды {env!r} нет в конфиге; есть: '
                            f'{", ".join(sorted(conf))}')
     one = conf[env]
-    got, err = rabbitmq_mgmt_get(one['host'], f'queues/{vhost}', one['user'],
-                                 one['password'], one['port'], scheme='https')
+    # ⚠ vhost экранируется, как везде в кроличьем слое: дефолтный `/` из
+    # `/api/vhosts` голым путём даёт `queues//` — битый адрес вместо списка.
+    got, err = rabbitmq_mgmt_get(one['host'],
+                                 f'queues/{urllib.parse.quote(vhost, safe="")}',
+                                 one['user'], one['password'],
+                                 one['port'], scheme='https')
     if err:
         raise RuntimeError(err)
     return [{'name': q.get('name', ''),

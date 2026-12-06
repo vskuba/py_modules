@@ -124,7 +124,12 @@ def _mirror(page: str, base: str, user: str = '', password: str = ''):
                                       content=self.rfile.read(n) if n else None,
                                       headers={'content-type': kind} if kind else None)
                 except Exception as err:        # панель мертва — честная 502
-                    self.send_error(502, f'панель недоступна: {type(err).__name__}')
+                    # ⚠ Текст причины (второй аргумент) идёт в строку статуса,
+                    # а она кодируется в latin-1 строго: кириллица там поднимает
+                    # UnicodeEncodeError в нити обработчика, и клиент ловит
+                    # разрыв соединения вместо 502. Пояснение — в `explain`:
+                    # тело ответа кодируется UTF-8.
+                    self.send_error(502, explain=f'панель недоступна: {type(err).__name__}')
                     return
                 code, data = res.status_code, res.content
                 kind = res.headers.get('content-type', 'application/json')

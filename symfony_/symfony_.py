@@ -70,7 +70,10 @@ def symfony_console_run(args: str, cwd: str = None, timeout: int = 180,
     if err:
         return None, None, err
     compose = 'docker compose' if shutil.which('docker') and _symfony_compose_v2() else 'docker-compose'
-    argv = f'{compose} exec -T {container} php {console_bin} {args}'
+    # ⚠ `cd {root} &&`, как у symfony_compose_run и symfony_console_php84_run:
+    # compose ищет свой стек от текущего каталога процесса — без перехода он
+    # возьмёт чужой (или откажет), хотя корень уже найден.
+    argv = f'cd {root} && {compose} exec -T {container} php {console_bin} {args}'
     proc = subprocess.run(argv, shell=True, capture_output=True, text=True, timeout=timeout,
                           env={**os.environ, **(env or {})})
     if proc.returncode != 0:
@@ -107,8 +110,13 @@ def symfony_console_php84_run(args: str, cwd: str = None, timeout: int = 300,
         image, err = _symfony_php_image(root)
         if err:
             return None, None, err
-    ini_argv = ' '.join(f'-d {flag}' for flag in (memory_limit and
-                                                 (memory_limit, ) + ini or ini))
+    # ⚠ memory_limit — директива `memory_limit=…` и ЛОЖИТСЯ ПОСЛЕДНЕЙ: php
+    # применяет последнее `-d`, а голый `4096M` без ключа — это ещё и ошибка
+    # формата; в старом порядке лимит из `ini` перекрывал запрошенный.
+    flags = tuple(f for f in ini if not str(f).startswith('memory_limit='))
+    if memory_limit:
+        flags += (f'memory_limit={memory_limit}',)
+    ini_argv = ' '.join(f'-d {flag}' for flag in flags)
     argv = f'cd {root} && docker run --rm -i {image} php {ini_argv} {SYMFONY_CONSOLE_BIN} {args}'
     proc = subprocess.run(argv, shell=True, capture_output=True, text=True, timeout=timeout,
                           env={**os.environ, **(env or {})})
