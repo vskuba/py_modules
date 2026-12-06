@@ -215,10 +215,10 @@ async def log_response_body(response: httpx.Response):
             pass
 
     if dialog:
-        logger_info(
-            f"👤-🧠 Текущая история общения: {'(total_tokens: ' + str(total_tokens) + ')' if total_tokens > 0 else ''}\n"
-            '\n'.join(dialog),
-        )
+        # заголовок — отдельная строка, а не второй аргумент: без конкатенации два
+        # литерала склеивались и заголовок становился разделителем join
+        title = f"👤-🧠 Текущая история общения: {'(total_tokens: ' + str(total_tokens) + ')' if total_tokens > 0 else ''}"
+        logger_info(title + '\n' + '\n'.join(dialog))
 
 
 def logger_reset_trace_id():
