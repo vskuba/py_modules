@@ -120,6 +120,8 @@ async def browser_capture_shot(page, selector: str = '', full_page: bool = False
     """
     Кадр страницы или элемента строкой `data:image/jpeg;base64,…`.
 
+    Ищут словами: снимок страницы; скриншот страницы целиком; снять скриншот веб-страницы.
+
     Args:
         page: страница Playwright.
         selector: вырезка по элементу. Пусто — окно (или вся страница, см. ниже).

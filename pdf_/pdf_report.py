@@ -61,6 +61,8 @@ def pdf_report_build(src: str, out_pdf: str, landscape: bool = False,
                      skip_pages=(), forbid=(), print_fn=None, chrome: str | None = None) -> dict:
     """Собрать PDF-отчёт из `src` (каталог с report.html/report.md/sections.json или файл); вернуть сводку.
 
+    Ищут словами: в PDF; собрать PDF-отчёт из папки с артефактами; отчёт в PDF.
+
     Печать — `pdf_print_html` (Skia: вектор, `@page` задаёт CSS), печать
     подменяется `print_fn(html_path, out_pdf)` — тесты живут без chrome.
     Проверки после печати: `pdf_report_check` + sweep запрещённых значений по
