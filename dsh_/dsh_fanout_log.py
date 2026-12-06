@@ -16,8 +16,10 @@ dsh-board collect out/                          # дособрать то, чт�
 повторный запуск плодил копии; четыре одинаковые карточки заняли все моторы. Отпечаток
 задания (`task`) пишется в журнал; `--fresh` — раздать заново намеренно.
 
-⚠ Ожидание в `collect` — по лёгкому маршруту `working` (кто занят), журнал карточки
-читается один раз, в конце: тяжёлые вызовы в цикле однажды уже уложили хост.
+⚠ Ожидание в `collect` — по лёгкому маршруту `working` (кто занят и кто ждёт мотора),
+журнал карточки читается один раз, в конце: тяжёлые вызовы в цикле однажды уже уложили
+хост. Карточку, которая ещё в работе или в очереди, `collect` не закрывает пустым
+ответом — она остаётся `running` до ответа или до срока (06.12).
 """
 import contextlib
 import hashlib
@@ -95,8 +97,8 @@ def dsh_fanout_log_collect(out_dir: str, timeout: float = 3600, *,
         `incomplete` с `reason`: ответ оборвался, а задача требовала формат (03.12).
     """
     from dsh_.dsh_board import (DSH_BOARD_BRIEF_ASK, dsh_board_answer_incomplete,  # ленивый: dsh_board зовёт этот модуль
-                                dsh_board_inbox_take, dsh_board_turns, dsh_board_wait_clear,
-                                dsh_board_wait_mark, dsh_board_working)
+                                dsh_board_inbox_take, dsh_board_motors_busy, dsh_board_turns,
+                                dsh_board_wait_clear, dsh_board_wait_mark)
     from dsh_.dsh_session import dsh_session_answer_last, dsh_session_find
     deadline = time.time() + timeout
     covered: set = set()
@@ -111,9 +113,12 @@ def dsh_fanout_log_collect(out_dir: str, timeout: float = 3600, *,
                 dsh_board_wait_clear([key])       # карточка дописана — заметка больше не нужна
             covered = set(pending)
             try:
-                busy = {row['session'] for row in dsh_board_working(base=base)}
+                status = dsh_board_motors_busy(base=base)
+                busy = {row.get('session') for row in status['working']}
+                # Карточка может не быть на моторе и быть в очереди бокса: круг ещё не начался.
+                queued = {row.get('session') for row in status['waiting'] if row.get('session')}
             except DshApiError:
-                busy = pending
+                busy, queued = pending, set()
             for index, row in enumerate(rows):
                 session = row.get('session')
                 if row.get('state') == 'running' and session and session not in busy:
@@ -121,6 +126,11 @@ def dsh_fanout_log_collect(out_dir: str, timeout: float = 3600, *,
                         answer, error = dsh_session_answer_last(session, base=base) or '', ''
                     except DshApiError as failure:
                         answer, error = '', f'{type(failure).__name__}: {failure}'
+                    if not error and not answer.strip() and session in queued:
+                        # Карточка ещё в игре — ждёт мотор или начала круг: ответа нет в
+                        # природе, записывать нечего. 06.12 collect писал ей `done` с пустым
+                        # файлом, и оркестратор принимал недосделанное за готовое. Ждём дальше.
+                        continue
                     why = dsh_board_answer_incomplete(answer,
                                                       DSH_BOARD_BRIEF_ASK if row.get('fmt', 1) else '') if not error else ''
                     dsh_fanout_log_done(out_dir, index, {**row, 'answer': answer, 'error': error,
@@ -130,7 +140,7 @@ def dsh_fanout_log_collect(out_dir: str, timeout: float = 3600, *,
                         with contextlib.suppress(DshApiError, OSError):
                             dsh_board_inbox_take(session, dsh_board_turns(dsh_session_find(session, base=base)))
                             dsh_wait_done(session)
-            if not (pending & busy) or time.time() >= deadline:
+            if not (pending & (busy | queued)) or time.time() >= deadline:
                 _flag_done_answers(out_dir)
                 return dsh_fanout_log_read(out_dir)
             time.sleep(DSH_FANOUT_LOG_POLL)
