@@ -52,7 +52,11 @@ def function_pace_rate(result=None, exc=None) -> tuple:
         after = None
         if headers is not None:
             after = (getattr(headers, 'headers', {}) or {}).get('Retry-After')
-        return (str(status) == '429' or hit(exc)), (float(after) if after else None)
+        try:
+            wait = float(after) if after else None
+        except ValueError:  # HTTP-date (RFC 7231) законен: секунд не знаем, решит экспонента
+            wait = None
+        return (str(status) == '429' or hit(exc)), wait
     if isinstance(result, dict):
         for key in ('code', 'status', 'status_code'):
             if str(result.get(key, '')) == '429':
@@ -113,19 +117,21 @@ def function_pace_run(items, fn, *, every: float = 2.0, jitter: float = 0.4,
             try:
                 result = fn(items[i])
             except Exception as raised:  # контракт: rate-limit узнан, прочее — в строку
-                exc = raised
+                exc, result = raised, None  # результат прошлой попытки к нынешней не относится
             limited, wait = rate_when(result, exc)
             if not limited:
                 break
             if tries > retries:
-                result = {'ok': False, 'error': f'rate-limit после {retries} пережиданий'}
+                result, exc = {'ok': False, 'error': f'rate-limit после {retries} пережиданий'}, None
                 break
             pause = min(retry_base * 2 ** (tries - 1), retry_cap)
             if wait:
                 pause = max(float(wait), 5.0)
             time.sleep(pause + random.uniform(0, jitter))
         row = {'index': i, 'item': items[i], 'tries': tries}
-        if isinstance(result, dict) and result.get('ok') is False and 'error' in result:
+        if exc is not None:  # не-лимитное исключение: по контракту оно в строке как ошибка
+            row['error'] = f'{type(exc).__name__}: {exc}'
+        elif isinstance(result, dict) and result.get('ok') is False and 'error' in result:
             row['error'] = result['error'] if len(result) == 1 else result
         else:
             row['result'] = result
