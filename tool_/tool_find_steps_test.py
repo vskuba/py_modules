@@ -176,6 +176,30 @@ def test_choice_keeps_vote_order_within_one_area():
     assert first['found'][0]['name'] == 'aa_wake' and first['moved'] is False
 
 
+def test_chain_does_not_take_same_record_for_two_steps():
+    """Одна запись — один шаг: связанность своей области максимальна, и без правила
+    запись соседнего шага из той же области вставала бы на два шага сразу, хотя у
+    первого шага есть своя более сильная находка."""
+    # pdf_report_build — своя №1 шага «в PDF» (голос 1.0) и кандидат шага «отчёт простым
+    # языком» (голос 0.33); своя область с собой связана на 10, и без правила дедупликации
+    # цепочка ставила бы pdf_report_build на оба шага, оттесняя text_humanize (голос 1.0).
+    result = tool_find_steps(
+        'отчёт простым языком, потом в PDF, потом отправить в WhatsApp',
+        search=_search_by({
+            'отчёт простым языком': [_rec('text_humanize', where='text_/text_humanize.py'),
+                                     _rec('pdf_report_build', where='pdf_/pdf_report.py'),
+                                     _rec('html_report', where='html_/html_report.py')],
+            'в PDF': [_rec('pdf_report_build', where='pdf_/pdf_report.py'),
+                      _rec('browser_api_page_pdf', where='browser_/browser_api_page.py')],
+            'отправить в WhatsApp': [_rec('whatsapp_send', where='whatsapp_/whatsapp_send.py')],
+        }),
+        affinity=_table(),
+    )
+    picks = [s['found'][0]['name'] for s in result['steps']]
+    assert len(set(picks)) == len(picks), picks            # ни одна запись не на двух шагах
+    assert picks == ['text_humanize', 'pdf_report_build', 'whatsapp_send']
+
+
 def test_text_lists_steps_votes_weak_and_move():
     """Текст: заголовок, находки шагов с «ещё:», голоса, слабое место, пустой шаг, сдвиг связанностью."""
     result = {'steps': [

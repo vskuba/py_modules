@@ -264,7 +264,8 @@ def _vote(variants: list, probe) -> tuple:
 
 
 def _choose(steps: list, affinity: dict) -> None:
-    """Сочетание топов шагов с наибольшей суммой голосов и связанности соседей; выбранное — вперёд пула."""
+    """Сочетание топов шагов с наибольшей суммой голосов и связанности соседей;
+    одна запись не встаёт на два шага сразу; выбранное — вперёд пула."""
     options = [[e for e in step['pool'] if e['record'].get('kind') != 'topic'][:TOOL_FIND_STEPS_CHOICE]
                or step['pool'][:1] or [None] for step in steps]
 
@@ -280,7 +281,15 @@ def _choose(steps: list, affinity: dict) -> None:
                     tool_find_affinity_namespace(right['record']), affinity)
         return score
 
-    best = max(itertools.product(*options), key=total)
+    # ⚠ Одна запись — один шаг: связанность внутри одной области максимальна (10), и без
+    # этого фильтра запись соседнего шага из той же области выигрывала у сильной своей
+    # находки шага и вставала на два шага сразу («отчёт простым языком» и «в PDF» — оба
+    # на pdf_report_build, хотя у первого свой №1 — text_humanize).
+    def distinct(combo):
+        keys = [(e['record'].get('where'), e['record'].get('name')) for e in combo if e]
+        return len(set(keys)) == len(keys)
+
+    best = max((combo for combo in itertools.product(*options) if distinct(combo)), key=total)
     for step, entry in zip(steps, best):
         if entry and step['pool'] and entry is not step['pool'][0]:
             step['pool'].remove(entry)
