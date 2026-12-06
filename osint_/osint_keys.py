@@ -45,7 +45,8 @@ OSINT_KEYS = {
                 r'clarity\.ms/([a-z0-9]{6,12})/js'),
     'tiktok': (r"ttq\.load\(\s*['\"]([A-Za-z0-9]{6,})['\"]",
                r"pixelId['\"]?\s*[=:]\s*['\"]?(\d{10,})"),
-    'hotjar': (r'static\.hotjar\.com/\d+/(\d{4,7})',),
+    # штатный сниппет — `.../c/hotjar-<id>.js`, старая раскладка — `.../<n>/<id>`
+    'hotjar': (r'static\.hotjar\.com/(?:\d+/|c/hotjar-)(\d{4,10})',),
     'tilda_forms': (r'forms\.tilda\.cc/forms/([a-z0-9-]{6,48})/submit',),
     'gateway': (r'((?:auth|pay)\.pay\.ua|api\.payport\.ua|secure\.wayforpay\.com'
                 r'|api\.fondy\.ua|fund\.raiffeisen\.ru|payment\.privatbank\.ua'
@@ -55,7 +56,7 @@ OSINT_KEYS = {
     'yandex_metrica': (r'(?:mc\.yandex\.ru/metrika/(?:watch|tag)\.js'
                        r'|ym\(\s*["\']?(\d{4,10}))',),
     'sentry': (r'(?:sentry\.io/[^"\']*?[?&]key=|DSN["\']?\s*[=:]\s*["\']?'
-               r'https://([a-z0-9]{20,})@[a-z.]+/[0-9]+)',),
+               r'https://([a-z0-9]{20,})@[a-z0-9.-]+/[0-9]+)',),
 }
 
 

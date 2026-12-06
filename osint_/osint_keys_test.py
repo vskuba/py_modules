@@ -72,10 +72,6 @@ def test_harvest_clean_page_is_not_found(monkeypatch):
     assert not res['ok'] and res['found'] == {} and res['error'] == ''
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: the hotjar mask expects static.hotjar.com/<digits>/<digits>, '
-                          'but the canonical embed is static.hotjar.com/c/hotjar-<id>.js '
-                          '(see Hotjar install docs), so real hotjar ids are never harvested')
 def test_harvest_finds_hotjar_canonical_snippet(monkeypatch):
     """Штатный сниппет Hotjar `static.hotjar.com/c/hotjar-1234567.js?sv=6` — id в находках."""
     page = '<script async src="https://static.hotjar.com/c/hotjar-1234567.js?sv=6"></script>'
@@ -84,10 +80,6 @@ def test_harvest_finds_hotjar_canonical_snippet(monkeypatch):
     assert res['found']['hotjar'] == ['1234567']
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: the sentry mask requires @[a-z.]+/ before the project id, '
-                          'but the documented DSN host is o<org-digits>.ingest.sentry.io, '
-                          'so a canonical DSN never matches the digit part')
 def test_harvest_finds_sentry_canonical_dsn(monkeypatch):
     """Штатный DSN `https://<key>@o123456.ingest.sentry.io/7890` — ключ в находках."""
     page = ('<script>Cfg.DSN = "https://' + 'a1b2c3d4e5f6a7b8c9d0e1f2a3'
