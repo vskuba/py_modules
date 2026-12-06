@@ -94,8 +94,6 @@ def test_queues_maps_fields_with_defaults(monkeypatch):
     assert rows[1] == {'name': '', 'ready': 0, 'unacked': 0, 'consumers': 0, 'state': ''}
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: rabbitmq_fleet_queues не экранирует vhost — '
-                                       'дефолтный / из /api/vhosts даёт битый путь queues//')
 def test_queues_default_vhost_must_be_url_quoted(monkeypatch):
     """Дефолтный vhost '/' из /api/vhosts обязан уехать %2F — иначе путь /api/queues// битый.
 
