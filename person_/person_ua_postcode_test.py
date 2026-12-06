@@ -72,9 +72,6 @@ def test_every_reference_city_round_trips_with_and_without_prefix():
         assert person_ua_postcode(f'м. {city}') == code, city
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: регулярка PERSON_UA_POSTCODE_NOISE без IGNORECASE: '
-                                       'строка «М. Львів» (префикс и город капсом, как в выгрузках) '
-                                       'губит индекс, хотя докстринг обещает «как угодно»')
 def test_uppercase_prefix_word_is_stripped_too():
     """«М. Львів» — тот же Львів, что и «м. Львів»: выгрузки верхним регистром не редки."""
     assert person_ua_postcode('М. Львів') == '79000'
