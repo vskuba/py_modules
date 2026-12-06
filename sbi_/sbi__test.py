@@ -81,9 +81,6 @@ def test_captcha_words_are_blocked(monkeypatch, signal, marker):
     assert got['links'] == []  # ссылки с непройденной страницы — не ответ
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: метка яндекс-капчи «Подтвердите, что запросы» '
-                                       'с заглавной, а текст страницы сравнивается в lower() — '
-                                       'капча Яндекса никогда не даёт status blocked')
 def test_yandex_captcha_marker_survives_lowering(monkeypatch):
     got = _verdict(monkeypatch, 'Подтвердите, что запросы отправляли вы, а не робот.')
     assert got['status'] == 'blocked' and got['note'].lower() == 'подтвердите, что запросы'
@@ -168,9 +165,6 @@ def test_engine_without_page_is_error(monkeypatch):
     assert got['status'] == 'error' and len(got['note']) <= 120
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: срыв browser_http_open (контейнера нет) '
-                                       'случается до try — вместо status error по движку '
-                                       'сбоящим traceback падает весь sbi_search')
 def test_session_open_failure_becomes_error_status(monkeypatch):
     _wire(monkeypatch, fail_on='open')
     got = mod._engine('bing', 'http://x/a.png', '')
@@ -205,9 +199,6 @@ def test_silent_host_means_error_everywhere(monkeypatch):
     assert all(r['status'] == 'error' and 'выложить' in r['note'] for r in res.values())
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: результат держатель-ошибки без ключа links, '
-                                       'хотя обещан `{status, note, links}`; sbi_main печатает '
-                                       'r["links"] — молчаливый держатель роняет CLI с KeyError')
 def test_silent_host_result_keeps_links_key(monkeypatch):
     seen = _ask(monkeypatch, host='')
     res = mod.sbi_search('/tmp/pic.png')

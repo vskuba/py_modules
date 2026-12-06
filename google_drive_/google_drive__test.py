@@ -178,9 +178,6 @@ def test_token_default_scope_reaches_fetch(monkeypatch):
     assert seen['scope'] == GOOGLE_DRIVE_SCOPE
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: кэш токена ключуется только путём к ключу '
-                                       'и игнорирует scope: второй вызов с другой областью '
-                                       'получает чужой токен из кэша')
 def test_token_cache_is_scope_aware(monkeypatch):
     """Разные scope на одном ключе обязаны давать разные токены."""
     monkeypatch.setattr(gd, '_tokens', {})

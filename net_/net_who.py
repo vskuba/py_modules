@@ -285,10 +285,12 @@ async def net_who_sweep(domains: list,
     rows = []
     for d, dns, reg in zip(domains, got, regs):
         rec = dns['records']
+        # DoH (dns.google) отдаёт TXT обёрнутыми в кавычки («"v=spf1 …"») —
+        # без снятия spf не узнаётся и тонет пустым
+        txt = [t.strip().strip('"') for t in rec.get('TXT', [])]
         rows.append({'domain': d, 'a': rec.get('A', []), 'ns': rec.get('NS', []),
                      'mx': rec.get('MX', []),
-                     'spf': next((t for t in rec.get('TXT', [])
-                                  if t.startswith('v=spf1')), ''),
+                     'spf': next((t for t in txt if t.startswith('v=spf1')), ''),
                      'created': reg['created'], 'expires': reg['expires'],
                      'registrar': reg['registrar'],
                      'error': '' if dns['ok'] or reg['ok'] else 'пусто по всем слоям'})

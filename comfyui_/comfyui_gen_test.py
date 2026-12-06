@@ -307,9 +307,6 @@ def test_run_one_sends_when_memory_ok(monkeypatch):
                                    'class_type': 'CheckpointLoader'}
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: _run_one на узле без `_cls` тонет в '
-                   'KeyError (n.setdefault("class_type", n.pop("_cls")) вычисляет pop '
-                   'до проверки) — docstring обещает API-JSON')
 def test_run_one_accepts_pure_api_format(monkeypatch):
     """API-форма без `_cls` (только `class_type`) — прогон идёт, как обещано."""
     _farm_stats(monkeypatch, 100.0)
@@ -580,9 +577,6 @@ def test_train_without_farm_ssh_leaves_lora_on_farm(tmp_path, monkeypatch):
     assert called == [] and saved == []
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: comfyui_gen_train читает `n["_cls"]` '
-                   'напрямую — чистый API-JSON (только class_type) тонет в KeyError, '
-                   'хотя ниже тот же код бережётся через n.get("class_type", n.get("_cls"))')
 def test_train_accepts_pure_api_format(tmp_path, monkeypatch):
     """API-форма графа обучения — folder датасета подставлен, прогона не отменили."""
     graph = _train_graph()

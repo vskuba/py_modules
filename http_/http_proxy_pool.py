@@ -145,13 +145,15 @@ async def http_proxy_pool_alive(proxies: list, probe: str, workers: int = 40,
                     r = await c.get(probe, headers={'User-Agent': 'Mozilla/5.0'})
                 if r.status_code == 200 and len(r.text) > 1000:
                     return p, ''
-                return None, f'http={r.status_code} len={len(r.text)}'
+                # адрес остаётся в первой позиции и в отказе: без него список
+                # мёртвых нельзя подчистить — непонятно, какой адрес выбросить
+                return p, f'http={r.status_code} len={len(r.text)}'
             except Exception as e:
-                return None, f'{type(e).__name__}'
+                return p, f'{type(e).__name__}'
 
     results = await asyncio.gather(*(one(p) for p in proxies))
-    return {'alive': [p for p, e in results if p],
-            'dead': [{'proxy': p, 'error': e} for p, e in results if not p],
+    return {'alive': [p for p, e in results if not e],
+            'dead': [{'proxy': p, 'error': e} for p, e in results if e],
             'checked': len(results)}
 
 

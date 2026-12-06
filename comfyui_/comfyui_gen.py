@@ -168,7 +168,7 @@ def comfyui_gen_train(workflow, files, *, base, caption, seed=1, budget=COMFYUI_
     need = float(wf.pop('_mem', 0))
     comfyui_gen_free(base, farm_ssh, farm_container, need)
     for n in wf.values():
-        if n['_cls'] == 'LoadImageTextDataSetFromFolder':
+        if n.get('class_type', n.get('_cls')) == 'LoadImageTextDataSetFromFolder':
             n['inputs']['folder'] = caption
     tmp_dir = Path(tempfile.mkdtemp())
     for f in map(Path, files):
@@ -587,7 +587,8 @@ def _run_one(wf, scene, out, base, seed, need=0.0, timeout=COMFYUI_GEN_TIMEOUT,
             raise RuntimeError(f'на ферме свободно {free:.0f} ГБ, задаче надо '
                                f'≥{need + COMFYUI_GEN_MEM_MARGIN:.0f} — не отправляю')
     for n in wf.values():  # API-форма: каждый узел с class_type
-        n.setdefault('class_type', n.pop('_cls'))
+        if '_cls' in n:
+            n.setdefault('class_type', n.pop('_cls'))
     done = _gen_await({'prompt': wf, 'client_id': str(uuid.uuid4())}, base,
                       time.monotonic() + timeout, timeout)
     rows = []

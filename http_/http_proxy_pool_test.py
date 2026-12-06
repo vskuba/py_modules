@@ -179,9 +179,6 @@ def test_alive_empty_list_is_clean_run(fake_probes):
         {'alive': [], 'dead': [], 'checked': 0}
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: в dead тонет адрес прокси — в первую позицию '
-                                       'кортежа одна() возвращает None вместо p, поэтому '
-                                       "'dead' приходит с proxy=None (http_proxy_pool_alive)")
 def test_alive_dead_entry_names_its_proxy(fake_probes):
     """Словарь dead обещает адрес (`{'proxy':…, 'error':…}`), иначе прогретый список
     нельзя подчистить — непонятно, какой адрес выбросить."""

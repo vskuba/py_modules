@@ -86,8 +86,8 @@ def sbi_search(src, engines: tuple = SBI_ENGINES, browser: str = '') -> dict:
     """
     url = src if str(src).startswith('http') else sbi_host(src)
     if not url:
-        return {e: {'status': 'error', 'note': 'картинку не удалось выложить'}
-                for e in engines}
+        return {e: {'status': 'error', 'note': 'картинку не удалось выложить',
+                    'links': []} for e in engines}
 
     return {e: _engine(e, url, browser) for e in engines}
 
@@ -100,7 +100,11 @@ def _engine(engine: str, url: str, browser: str) -> dict:
             'lens': 'https://lens.google.com/uploadbyurl?url='
                     + urllib.parse.quote(url, safe='')}[engine]
 
-    sid = browser_http_open(f'sbi-{engine}-{secrets.token_hex(3)}', '', browser)
+    try:
+        sid = browser_http_open(f'sbi-{engine}-{secrets.token_hex(3)}', '', browser)
+    except Exception as e:
+        # контейнер не открылся — это `error` по движку, а не сбой всего sbi_search
+        return {'status': 'error', 'note': str(e)[:120], 'links': []}
     try:
         browser_http_goto(sid, addr, 'domcontentloaded', 90000)
         page = browser_http_wait(sid, 'Image', tries=6)
@@ -114,7 +118,9 @@ def _engine(engine: str, url: str, browser: str) -> dict:
     text = ((page or {}).get('text') or '').lower()
     if not text:
         return {'status': 'error', 'note': 'страница не прочиталась', 'links': []}
-    blocked = next((m for m in SBI_BLOCKED if m in text), '')
+    # сравнение в lower(): метки вроде «Подтвердите, что запросы» с заглавной —
+    # иначе яндекс-капча никогда не дала бы status blocked
+    blocked = next((m for m in SBI_BLOCKED if m.lower() in text), '')
     if blocked:
         return {'status': 'blocked', 'note': blocked, 'links': []}
 
