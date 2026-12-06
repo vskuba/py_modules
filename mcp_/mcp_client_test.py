@@ -149,9 +149,6 @@ def test_call_is_error_truncated_to_400(monkeypatch):
     assert got['error'] == str(result)[:400] and len(got['error']) == 400
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: JSON-RPC-ошибка сервера (верхнеуровневый ключ '
-                                       'error) теряется: client возвращает {"text": ""} вместо '
-                                       '{"error": …}, caller не отличит отказ от пустого ответа')
 def test_call_reports_rpc_level_error(monkeypatch):
     """`{'error': {'code': -32601, …}}` обязан дойти до caller'а как {'error': …}."""
     urlopen, _ = _server({'tools/call': _json(
