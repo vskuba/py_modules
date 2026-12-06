@@ -179,11 +179,14 @@ def http_shot_render(page_html: str, out: str, width: int = HTTP_SHOT_WIDTH) -> 
 
 
 def _shot_url_masked(url: str, lower: set) -> str:
-    """Адрес с замазанными значениями параметров из `lower` (имена уже в нижнем регистре)."""
+    """Адрес с замазанными значениями параметров из `lower` (имена уже в нижнем регистре).
+
+    Маска вставляется как есть: `urlencode` закодировал бы `•` в `%E2%80%A2` даже с `safe`.
+    """
     parts = urllib.parse.urlsplit(url)
-    query = [(k, '••••••' if k.lower() in lower else v)
-             for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)]
-    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query, safe='•')))
+    query = '&'.join(f'{k}=••••••' if k.lower() in lower else urllib.parse.urlencode({k: v})
+                     for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    return urllib.parse.urlunsplit(parts._replace(query=query))
 
 
 def _load(path: str):

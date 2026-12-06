@@ -65,6 +65,7 @@ def test_redirect_card_highlights_params_and_masks_signature():
         hops=[{'url': 'https://psp.test/payment-result/x?signature=hopsecret9&status=FAILED',
                'label': 'Provider → Cashier', 'status': 302}])
     assert 'abc123sig' not in page and 'hopsecret9' not in page
+    assert 'signature=••••••&amp;status=FAILED' in page          # маска в адресе шага — не %E2%80%A2
     assert '<tr class="hit"><td>repeatable</td><td>true</td></tr>' in page
     assert '<tr class=""><td>status</td><td>FAILED</td></tr>' in page
     assert 'https://brand.test/result<' in page and 'Provider → Cashier' in page and '▼ 302' in page
