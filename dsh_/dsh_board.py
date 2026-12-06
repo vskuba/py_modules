@@ -1204,6 +1204,7 @@ def dsh_board_fanout(tasks: list, timeout: float = DSH_BOARD_WAIT_TIMEOUT, on_st
     """
     results = [None] * len(tasks)
     plans = []
+    archived: set = set()   # карточки, убранные в архив после ответа; нити дописывают в общее (add под GIL)
 
     def tell(callback, index, row):
         if callback:
