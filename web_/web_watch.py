@@ -96,6 +96,8 @@ if __name__ == '__main__':
     and_init = {}
     if ns.init:
         parts = ns.init.split('|', 2)
+        if len(parts) < 2:
+            ap.error('--init: нужен "файл|имя" или "файл|имя|аргумент"')
         and_init = ({'file': parts[0], 'name': parts[1]} if len(parts) < 3 else
                     {'file': parts[0], 'name': parts[1], 'argument': parts[2]})
     out = web_watch(ns.url, ns.watch, [{'step': j, 'js': j} for j in ns.step],

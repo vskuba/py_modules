@@ -167,10 +167,9 @@ def test_cli_watch_is_required(monkeypatch, capsys, cli):
     assert e.value.code != 0 and cli == {}
 
 
-@pytest.mark.xfail(strict=True, raises=IndexError,
-                   reason='BUG: `--init` без разделителя (`a`) разбирается в '
-                          '`__main__` без проверки длины: parts[1] — IndexError '
-                          'вместо внятного отказа argparse')
 def test_cli_init_single_token_rejects_cleanly(monkeypatch, capsys, cli):
     """Одно слово без `|` — опечатка, ждём SystemExit с подсказкой, а не трейсбек."""
-    _run_cli(monkeypatch, capsys, 'https://p', '--watch', '#a', '--init', 'page.mjs')
+    with pytest.raises(SystemExit) as stop:
+        _run_cli(monkeypatch, capsys, 'https://p', '--watch', '#a', '--init', 'page.mjs')
+    assert stop.value.code == 2
+    assert 'файл|имя' in capsys.readouterr().err
