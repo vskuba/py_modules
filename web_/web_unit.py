@@ -203,7 +203,11 @@ def web_unit_run(page: str, tests: str, timeout: float = WEB_UNIT_TIMEOUT) -> di
         if not blocks:
             raise RuntimeError(f'в {page} нет инлайн-<script> — тестировать нечего')
         script = blocks[-1].group('body')
-        file_ids = re.findall(r'<input[^>]*type="file"[^>]*id="([^"]+)"', raw)
+        # порядок атрибутов в HTML свободен: ищем id внутри тега input с type="file",
+        # а не строчку с фиксированным соседством `type` перед `id`
+        file_ids = [fid for tag in re.findall(r'<input\b[^>]*>', raw, re.I)
+                    if 'type="file"' in tag.lower()
+                    for fid in re.findall(r'\bid="([^"]+)"', tag, re.I)]
 
     # Порядок замен: подставляемое ищем раньше готового — чтобы `__MARK__`
     # не съелся маркером, случайно всплывшим в тексте страницы или тестов.
