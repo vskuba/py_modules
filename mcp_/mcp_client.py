@@ -62,6 +62,10 @@ def _rpc(url: str, method: str, params: dict, headers: dict | None):
         j = json.loads(_body(resp.read().decode()).strip() or '{}')
     if method == 'tools/list':
         return j.get('result', {}).get('tools', [])
+    if 'error' in j:
+        # JSON-RPC-ошибка верхнего уровня — отказ сервера, а не пустой ответ:
+        # caller обязан отличить одно от другого.
+        return {'error': j['error']}
     res = j.get('result', {})
     if res.get('isError'):
         return {'error': str(res)[:400]}

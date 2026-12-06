@@ -34,6 +34,7 @@ def file_snap_save(path: str, table: dict) -> dict:
         {'ok': bool, 'path': …, 'count': int, 'saved_at': ISO,
          'error': словами (пусто при удаче)}
     """
+    tmp = ''                     # ветка ошибки читает его: makedirs может упасть до mkstemp
     try:
         os.makedirs(os.path.dirname(os.path.abspath(path)) or '.', exist_ok=True)
         if os.path.exists(path):

@@ -1,8 +1,7 @@
 """Тесты `file_kind`: настоящий формат по первым байтам и враньё расширения — офлайн.
 
 Файлы собираются байтами в `tmp_path`: голова называет формат, ярлыку не верим.
-Отдельно — текстовое семейство (его расширение не правят никогда) и один
-известный промах: честный `.jpeg` помечается враньём из-за склейки jpg/jpeg.
+Отдельно — текстовое семейство (его расширение не правят никогда).
 """
 import pytest
 
@@ -52,10 +51,6 @@ def test_file_kind_uppercase_extension_is_not_a_lie(tmp_path):
     assert file_kind(_put(tmp_path, 'A.JPG', JPG))['ok'] is True
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: перевернутая таблица магий канонизирует '
-                                       'jpg/jpeg в один ярлык — честный .jpeg помечен '
-                                       'враньем и получил suggest на .jpg, хотя '
-                                       'FILE_CHECK_MAGIC считает .jpeg равным')
 def test_file_kind_honest_jpeg_extension_is_not_flagged(tmp_path):
     """.jpeg — законное расширение JPEG, сверять надо с обоими, а не с одним."""
     got = file_kind(_put(tmp_path, 'photo.jpeg', JPG))

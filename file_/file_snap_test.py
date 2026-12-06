@@ -1,8 +1,7 @@
 """Тесты `file_snap`: снимок таблицы «ключ→значение» и дифф против прошлого захода.
 
 Всё в `tmp_path`: JSON пишется настоящий, `.bak` проверяется на месте. Сеть и
-базы не нужны — память модуля и есть файл. Один известный баг помечен xfail:
-ветка ошибки save обращается к `tmp` до его создания.
+базы не нужны — память модуля и есть файл.
 """
 import json
 import re
@@ -76,9 +75,6 @@ def test_file_snap_save_error_keeps_contract_and_no_temp(tmp_path, monkeypatch):
     assert not path.exists() and list(tmp_path.glob('*.tmp')) == []
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: в file_snap_save ветка except читает tmp '
-                                       'до mkstemp — OSError от makedirs (каталог-блокировщик) '
-                                       'превращается в NameError вместо ответа {"ok": False}')
 def test_file_snap_save_unusable_folder_returns_error_not_crash(tmp_path):
     """Обычный файл на месте каталога: обещан ok False со внятной ошибкой."""
     blocker = tmp_path / 'blocker'
