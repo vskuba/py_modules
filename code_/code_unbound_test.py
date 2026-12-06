@@ -296,9 +296,6 @@ def test_code_unbound_cli_reports_and_exit_code(tmp_path, monkeypatch, capsys):
 
 # ————— найденные дефекты инструмента (сознательно красные) —————
 
-@pytest.mark.xfail(strict=True, reason='BUG: дополненное присваивание считается только '
-               'связыванием, а `total += 1` ещё и читает имя: первое вхождение `+=` до '
-               'любого `=` даёт UnboundLocalError в прогоне, а инструмент молчит')
 def test_code_unbound_augmented_first_read_flagged(tmp_path):
     """`total += 1` до первого `total = ...` — то же чтение до связывания, обязан ловиться."""
     assert _names(_scan(tmp_path, '''
@@ -309,9 +306,6 @@ def test_code_unbound_augmented_first_read_flagged(tmp_path):
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason='except* — синтаксис 3.11+')
-@pytest.mark.xfail(strict=True, reason='BUG: `ast.TryStar` (`except*`) не разобран в _branchy: '
-               'чтение переменного имени внутри его собственного обработчика даётся как '
-               'чтение до связывания (bound=0) — ложная тревога на рабочем коде')
 def test_code_unbound_except_star_binder_not_flagged(tmp_path):
     """`except* OSError as eg:` связывает `eg` для своего тела: читать его там — законно."""
     assert _scan(tmp_path, '''

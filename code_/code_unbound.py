@@ -61,6 +61,10 @@ from pathlib import Path
 # Что считаем исходником.
 CODE_UNBOUND_GLOB = '*.py'
 
+# `except*` (3.11+) связывает имя обработчика ровно как обычный `except`,
+# поэтому `TryStar` разбирается тем же ходом, что и `Try`.
+_TRY_NODES = (ast.Try, ast.TryStar) if hasattr(ast, 'TryStar') else (ast.Try,)
+
 # Куда не ходим: чужое, собранное и кэш.
 CODE_UNBOUND_SKIP = ('__pycache__', '.git', '.venv', 'venv', 'node_modules',
                          'build', 'dist', 'migrations')
@@ -101,6 +105,7 @@ def _scope(file: str, fn) -> list:
     declared = set()                  # global/nonlocal — локальность снята
     binds: dict = {}                  # имя -> первая строка связывания
     reads: dict = {}                  # имя -> первая строка чтения
+    augread: set = set()              # чтения своего связывания: `x += 1`
 
     def bind(name, line):
         if name:
@@ -129,11 +134,20 @@ def _scope(file: str, fn) -> list:
             bind(node.name, node.lineno)
         elif isinstance(node, ast.MatchStar) and node.name:
             bind(node.name, node.lineno)
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            # `total += 1` не только связывает, но и читает имя — притом ДО
+            # своего же связывания на той же строке; сравнением номеров строк
+            # это не поймать, заводим отдельную отметку.
+            read(node.target.id, node.lineno)
+            augread.add((node.target.id, node.lineno))
 
     out = [{'file': file, 'func': fn.name, 'name': name,
             'read': reads[name], 'bound': binds[name]}
            for name in sorted(binds)
-           if name not in declared and name in reads and reads[name] < binds[name]]
+           if name not in declared and name in reads
+           and (reads[name] < binds[name]
+                or (reads[name] == binds[name]
+                    and (name, reads[name]) in augread))]
     seen = {row['name'] for row in out}
     return out + [row for row in _branchy(file, fn, set(binds) - declared,
                                           set(_args(fn)))
@@ -236,7 +250,7 @@ def _branchy(file: str, fn, local: set, ready: set) -> list:
                 if st.orelse:
                     walk(st.orelse, bound)
                 continue          # тело могло не выполниться — ничего не добавляем
-            if isinstance(st, ast.Try):
+            if isinstance(st, _TRY_NODES):
                 # ⚠ В `except` попадают с ЛЮБОГО места `try`, поэтому связывания
                 # `try` там не считаются. После всего — пересечение выходов.
                 t, t_out = walk(st.body + st.orelse, bound)
