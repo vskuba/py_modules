@@ -92,8 +92,12 @@ def translate_falsefriend_fixes(found: list[dict]) -> list[dict]:
         if f['to'] and f['word'] not in seen:
             seen.add(f['word'])
             to = f['to']
+            # начало замены тянется за словом: «Очки»→«Окуляри», но и строчное
+            # слово в середине строки не обязано вспухать до «Правило аркуша»
             if f['word'][:1].isupper() and to[:1].islower():
                 to = to[:1].upper() + to[1:]
+            elif f['word'][:1].islower() and to[:1].isupper():
+                to = to[:1].lower() + to[1:]
             out.append({'from': f['word'], 'to': to, 'why': f['why']})
     return out
 
