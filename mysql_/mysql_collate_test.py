@@ -115,9 +115,6 @@ def test_risks_text_capped_to_seventy():
     assert len(piece) <= 70
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: блочный комментарий /* … */ схлопывается '
-                                       'в одну строку, и номера строк после него '
-                                       'съезжаются относительно файла')
 def test_risks_line_number_survives_block_comment():
     sql = ('/*\n заголовок\n в несколько строк\n*/\n'
            'SELECT 1 UNION SELECT 2;\n')
