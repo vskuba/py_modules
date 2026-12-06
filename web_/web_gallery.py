@@ -122,7 +122,9 @@ def _original(url: str) -> tuple[str, str]:
     """(оригинал, угадка): имя без суффикса миниатюры; угадка — сам url, если
     бес-суффиксной ссылки в дампе не было (суффикс отжат, оригинал угадан)."""
     name = url.rsplit('/', 1)[-1]
-    stem, ext = name.rsplit('.', 1)[0], name.rsplit('.', 1)[1]
+    if '.' not in name:  # файл без расширения (каталог `v1.2/photo`): отжимать нечего
+        return url, ''
+    stem, ext = name.rsplit('.', 1)
     base = re.sub(WEB_GALLERY_SUF, '', stem)
     orig = url.rsplit('/', 1)[0] + '/' + base + '.' + ext
     return orig, ('' if base == stem else url)
