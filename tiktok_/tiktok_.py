@@ -108,8 +108,12 @@ def tiktok_profile(handle: str, proxy: str = '', browser: str = '') -> dict:
     try:
         browser_http_goto(sid, f'{TIKTOK_URL}/@{handle}', 'domcontentloaded', 60000)
         text = browser_http_wait(sid, 'Followers', tries=8).get('text') or ''
-        if 'Followers' not in text and not _search_hit(sid, handle):
-            return {'handle': handle, 'found': False}
+        if 'Followers' not in text:
+            if not _search_hit(sid, handle):
+                return {'handle': handle, 'found': False}
+            # страница открылась только со второго захода — читаем свежий снимок,
+            # старый (капча) к разбору не годится
+            text = browser_http_wait(sid, 'Followers', tries=8).get('text') or ''
 
         return {'handle': handle, 'found': True, **_profile_fields(text)}
     finally:
@@ -170,16 +174,25 @@ def tiktok_main(argv: list[str] | None = None) -> int:
 
 
 def _num(text: str, pattern: str = '') -> int:
-    """Число из «24.5K» или из строки по шаблону; TikTok пишет K и M."""
-    raw = (re.search(pattern, text, re.I)[1] if pattern and re.search(pattern, text, re.I)
-           else text).replace(',', '').replace('.', '').strip().upper()
+    """Число из «24.5K» или из строки по шаблону; TikTok пишет K и M.
+
+    Суффикс читается до снятия точки: «24.5K» — двадцать четыре с половиной
+    тысячи, а не двести сорок пять. Нет совпадения с шаблоном — счётчика на
+    странице нет, это нуль, а не сломанная страница.
+    """
+    if pattern:
+        m = re.search(pattern, text, re.I)
+        if not m:
+            return 0
+        text = m[1]
+    raw = text.replace(',', '').strip().upper()
     if not raw:
         return 0
     for suf, mult in (('M', 1_000_000), ('K', 1_000)):
         if raw.endswith(suf):
             return int(float(raw[:-1]) * mult)
 
-    return int(raw)
+    return int(raw.replace('.', ''))
 
 
 if __name__ == '__main__':

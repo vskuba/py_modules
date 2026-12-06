@@ -35,15 +35,11 @@ def test_num_by_pattern_picks_the_counter():
     assert tiktok._num('x 24 Followers', r'([\d.,KM]+)\s*Followers') == 24
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: _num снимает точку раньше, чем читает суффикс: '
-                                        '«24.5K» даёт 245000 вместо 24500 — вдесятеро больше')
 def test_num_decimal_with_suffix():
     """«24.5K» — это 24 500 подписчиков, а не 245 000."""
     assert tiktok._num('24.5K') == 24_500
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: _num без совпадения с шаблоном подставляет вместо '
-                                        'числа весь текст и падает ValueError вместо нуля')
 def test_num_pattern_miss_returns_zero():
     """Нет совпадения с шаблоном — счётчика на странице нет, а не страница сломалась."""
     assert tiktok._num('no digits here', r'([\d.,KM]+)\s*Followers') == 0
@@ -217,8 +213,6 @@ def test_profile_captcha_both_ways_reports_not_found(monkeypatch):
     assert br.closed is True
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: tiktok_profile после обхода капчи разбирает '
-                                        'старый снимок, а не открывшийся профиль: поля пустые')
 def test_profile_after_captcha_bypass_parses_the_unlocked_page(monkeypatch):
     """Капча пропущена из поиска — карточка обязана быть с REAL -профиля, а не с пустоты до неё."""
     br = _Browser({PROFILE_URL: ['', '## Real Name\n## bio\n42 Followers\n3 Following\n5 videos'],
