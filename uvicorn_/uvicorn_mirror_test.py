@@ -189,10 +189,6 @@ def test_uvicorn_mirror_proxies_the_rest_with_content_type(monkeypatch):
     assert headers == {'content-type': 'application/json'}
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: текст статуса в `send_error(502, …)` кириллический, а заголовок '
-                          'ответа кодируется в latin-1 — UnicodeEncodeError в нити обработчика, '
-                          'клиент получает разрыв соединения вместо 502')
 def test_uvicorn_mirror_dead_panel_answers_502(monkeypatch):
     """Панель умерла между снятием копии и запросом — 502, а не разрыв соединения."""
     apis = []
