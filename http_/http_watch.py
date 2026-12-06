@@ -51,7 +51,14 @@ def http_watch(url: str, field: str | None = None,
     except ValueError as e:
         return {'value_of': None, 'probe': _probe(url, field),
                 'error': f'ответ не JSON: {e}'}
-    return {'value_of': _dig(body, field), 'probe': _probe(url, field)}
+    value = _dig(body, field)
+    out = {'value_of': value, 'probe': _probe(url, field)}
+    if field and value is None:
+        # отсутствие поля — отказ наравне с сетью и не-JSON (докстринг),
+        # иначе сторож не отличит пропажу поля от живого ответа
+        out['error'] = f'нет поля {field}'
+
+    return out
 
 
 # ─── приватное ─────────────────────────────────────────────────────────────

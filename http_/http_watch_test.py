@@ -174,10 +174,6 @@ def test_watch_non_json_body_says_not_json(monkeypatch):
     assert out['error'].startswith('ответ не JSON')
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: докстринг обещает "отсутствие поля" таким же отказом '
-                          '(value_of: None плюс error), но ветка успеха не кладёт error — '
-                          'пропавшее поле неотличимо от null-значения и на CLI даёт код 0')
 def test_watch_missing_field_is_error_as_docstring_promises(monkeypatch):
     """Докстринг: «сеть, таймаут, не-JSON в теле и отсутствие поля выглядят одинаково»."""
     monkeypatch.setattr(urllib.request, 'urlopen',
