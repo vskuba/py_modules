@@ -30,7 +30,10 @@ from claude_.session.claude_session_goal import (  # noqa: E402
     claude_session_goal_seen, claude_session_goal_set)
 
 # `l `/`g ` в начале, строчные: заглавные — обычное начало фразы. Цель — хоть в несколько строк.
-CLAUDE_HOOK_SESSION_GOAL_RE = re.compile(r'^\s*(?P<letter>[lg])\s+(?P<goal>\S.*?)\s*$', re.DOTALL)
+# Знак (`-`, `+`, `=`) — и слитно: `l-` набирают так же часто, как `l -`; без него `l-` уходил
+# модели обычным сообщением, круги та останавливала, а запись цели оставалась («Loop» в таблице).
+CLAUDE_HOOK_SESSION_GOAL_RE = re.compile(
+    r'^\s*(?P<letter>[lg])(?:\s+(?P<goal>\S.*?)|\s*(?P<sign>[-+=]))\s*$', re.DOTALL)
 # Буква → вид цели.
 CLAUDE_HOOK_SESSION_GOAL_KIND = {'l': 'loop', 'g': 'goal'}
 
@@ -48,9 +51,10 @@ CLAUDE_HOOK_SESSION_GOAL_MAX = 2000
 def claude_hook_session_goal_match(prompt: str):
     """Цель из сообщения `l|g <цель>`: `(текст, вид)`; `- ` — текст пустой (снять); не оно — None."""
     match = CLAUDE_HOOK_SESSION_GOAL_RE.match(prompt or '')
-    if not match or len(match.group('goal')) > CLAUDE_HOOK_SESSION_GOAL_MAX:
+    if not match or len(match.group('goal') or '') > CLAUDE_HOOK_SESSION_GOAL_MAX:
         return None
-    goal, kind = match.group('goal'), CLAUDE_HOOK_SESSION_GOAL_KIND[match.group('letter')]
+    goal = match.group('goal') or match.group('sign')
+    kind = CLAUDE_HOOK_SESSION_GOAL_KIND[match.group('letter')]
     return ('' if goal.lower() in CLAUDE_HOOK_SESSION_GOAL_OFF else goal), kind
 
 
