@@ -1,8 +1,6 @@
 """Тесты slack_ (RPC-клиент, хранилище токенов, чтение профиля) — офлайн.
 
 Сеть подменяется на уровне build_opener, профили браузера — каталоги и sqlite в tmp_path.
-Два бага отмечены xfail: скан BLOB'ов localStorage (str-регексп по bytes) и поиск
-каталога localStorage дефолтным host — тексты причин в маркерах.
 """
 import gzip
 import http.client
@@ -260,10 +258,6 @@ def test_ls_db_path_finds_dir_when_host_named_with_scheme(tmp_path):
     assert err is None and path == db
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: _slack_ls_db_path делает только "
-               "host.replace('://','+++') — дефолтному 'app.slack.com' подставлять нечего, "
-               "каталог 'https+++app.slack.com' не собирается и поиск localStorage всегда "
-               "мимо (ср. SLACK_LS_DB_PATH)")
 def test_ls_db_path_default_host_finds_real_firefox_dir(tmp_path):
     """host по умолчанию `app.slack.com` обязан собирать каталог `https+++app.slack.com` —
     так написано в SLACK_LS_DB_PATH и в docstring (`storage/default/https+++<host>`)."""
@@ -291,10 +285,6 @@ def test_scan_blob_reports_missing_data_table(tmp_path, monkeypatch):
     assert rows == [] and "нет таблицы 'data'" in err
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: SLACK_SECRET_VALUE_RE — str-регексп, а finditer '
-               'зовётся по bytes; TypeError «cannot use a string pattern on a bytes-like '
-               'object» ловится except и врёт «read-only копия localStorage не читается» — '
-               'BLOB-токены не найдутся никогда')
 def test_scan_blob_extracts_tokens_from_json_envelopes(tmp_path, monkeypatch):
     """BLOB {key,value} с `xoxc-…` внутри — пара ('xoxc', полный токен); дубли — один раз."""
     _readonly_in_tmp(monkeypatch, tmp_path)
