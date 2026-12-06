@@ -52,10 +52,6 @@ def test_text_trim_lines_number_becomes_its_text():
     assert text_trim_lines(42, 5) == '42'
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: первой строке засчитывается перевод строки, которого перед ней '
-                          'нет: строка длины ровно limit отбрасывается, хотя по docstring '
-                          'пустота — только когда первая строка ДЛИННЕЕ предела')
 def test_text_trim_lines_first_line_exactly_limit_fits():
     """Первая строка равна пределу — влезает целиком, без правого обрезания."""
     assert text_trim_lines('abcd\nef', 4) == 'abcd'

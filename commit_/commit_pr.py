@@ -89,7 +89,9 @@ def commit_pr_create(view: dict, root: str = '.') -> dict:
     if not orphan:
         raise RuntimeError('нечего везти: осиротевших коммитов нет')
 
-    first = _git('log', '-1', '--format=%s', orphan[-1]['sha'], root)
+    # `_git` отдаёт stdout как есть, с хвостовым `\n` — заголовок PR у gh
+    # обязан быть чистым subject, иначе в него уедет перевод строки.
+    first = _git('log', '-1', '--format=%s', orphan[-1]['sha'], root).strip()
     body = '\n'.join(f"- {c['sha']}: {c['subject']}\n{_bodies(c['sha'], root)}"
                      for c in orphan)
     out = _run(['gh', 'pr', 'create', '--title', first, '--body', body,

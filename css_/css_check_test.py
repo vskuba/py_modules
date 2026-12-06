@@ -142,10 +142,6 @@ def test_quoted_url_with_comment_marker_is_valid(tmp_path):
                          '.a { background: url("http://x/*y"); color: red; }\n'))['intact'] is True
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: маркеры комментария внутри НЕкавычного url() '
-                                       'читаются как код: по CSS Syntax (consume a url token) '
-                                       'url-token глотает всё до `)`, и `/*` там комментарием '
-                                       'не является — браузер не теряет ни одного правила')
 def test_unquoted_url_with_star_slash_is_still_valid(tmp_path):
     """`url(http://x/*y)` — валидный url-token; проверка на нём молчать не должна (см. reason)."""
     assert css_check(_css(tmp_path, 'u.css',

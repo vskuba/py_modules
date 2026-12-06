@@ -184,11 +184,13 @@ def _raw(path: str, text: str, cyrillic: bool, kinds: tuple = ()) -> list[dict]:
         checks.append((TEXT_CYRILLIC_RE, kinds[0] if kinds else 'cyrillic'))
     for pattern, kind in checks:
         for found in pattern.finditer(text):
-            line, _ = _pos(break_points, found.start())
+            # Колонку берём из `_pos`: у него отсчёт от начала ЭТОЙ строки,
+            # а `break_points[line-1]` при 1-based `line` тычет в прошлый
+            # перевод — колонка уходит за ноль, а в файле без `\n` — IndexError.
+            line, col = _pos(break_points, found.start())
             if (line, kind) in seen:
                 continue  # находка про строку, а не про букву
             seen.add((line, kind))
-            col = found.start() - (break_points[line - 1] + 1 if line else 0)
             out.append({'file': path, 'line': line, 'col': col, 'kind': kind,
                         'snippet': text[max(0, found.start() - 8):found.start() + 8]})
     return out

@@ -40,11 +40,13 @@ def text_trim_lines(text, limit: int) -> str:
 
     kept, left = [], int(limit)
     for line in said.split('\n'):
-        # +1 — перевод строки, которым строка будет приклеена к предыдущей.
-        if len(line) + 1 > left:
+        # +1 — перевод строки, которым строка будет приклеена к предыдущей;
+        # первой приклеивать не к чему, и её перевод места не стоит.
+        cost = len(line) + (1 if kept else 0)
+        if cost > left:
             break
 
         kept.append(line)
-        left -= len(line) + 1
+        left -= cost
 
     return '\n'.join(kept).strip()

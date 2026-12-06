@@ -17,9 +17,15 @@ import base64
 import os
 import socket
 import struct
+import weakref
 
 # Магия рукопожатия WebSocket (RFC 6455), константа протокола.
 ADB_WS_GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+
+# Байты, пришедшие в том же пакете, что и 101-ответ: socket не принимает
+# произвольных атрибутов, поэтому хвост рукопожатия лежит здесь и по нему
+# читает `adb_ws_recv`. Слабые ключи — словарь сам чистит мёртвые сокеты.
+_WS_BACKLOG: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def adb_ws_open(url: str, timeout: float = 5.0) -> socket.socket:
@@ -40,7 +46,9 @@ def adb_ws_open(url: str, timeout: float = 5.0) -> socket.socket:
     from urllib.parse import urlsplit
 
     parts = urlsplit(url)
-    path = parts.path + ('?' + parts.query if parts.query else '')
+    # URL без пути (`ws://host`) — маршрут сворачивается в `/`: иначе запрос
+    # выходит `GET  HTTP/1.1` с двумя пробелами и сервер отвечает 400.
+    path = (parts.path or '/') + ('?' + parts.query if parts.query else '')
     sock = socket.create_connection((parts.hostname, parts.port or 80), timeout=timeout)
     key = base64.b64encode(os.urandom(16)).decode('ascii')
     handshake = (f'GET {path} HTTP/1.1\r\nHost: {parts.netloc}\r\n'
@@ -53,9 +61,14 @@ def adb_ws_open(url: str, timeout: float = 5.0) -> socket.socket:
         if not chunk:
             raise RuntimeError(f'рукопожатие WebSocket оборвано: {url}')
         head += chunk
+    head, _, tail = head.partition(b'\r\n\r\n')
     status = head.split(b'\r\n', 1)[0]
     if b' 101 ' not in status:
         raise RuntimeError(f'WebSocket рукопожатие отклонено: {status.decode(errors="replace")}')
+    if tail:
+        # Первый кадр мог прийти в том же чтении, что и заголовки, — без
+        # сохранённого хвоста это событие сервера теряется навсегда.
+        _WS_BACKLOG[sock] = tail
     return sock
 
 
@@ -128,8 +141,15 @@ def _ws_frame(sock: socket.socket, opcode: int, payload: bytes) -> None:
 
 
 def _recv_exact(sock: socket.socket, count: int) -> bytes:
-    """Прочитать ровно count байт; обрыв связи — ошибка, а не неполный кадр."""
-    data = b''
+    """Прочитать ровно count байт; обрыв связи — ошибка, а не неполный кадр.
+
+    ⚠ Первым делом расходуется хвост рукопожатия (см. `_WS_BACKLOG`): байты,
+    пришедшие в том же пакете, что и 101-ответ, иначе первый кадр теряется.
+    """
+    backlog = _WS_BACKLOG.pop(sock, b'')
+    data, left = backlog[:count], backlog[count:]
+    if left:
+        _WS_BACKLOG[sock] = left
     while len(data) < count:
         chunk = sock.recv(count - len(data))
         if not chunk:

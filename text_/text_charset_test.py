@@ -148,9 +148,6 @@ def test_text_charset_skips_submodules_and_node_modules(tmp_path):
 
 # ————— найденные баги: колонка и файлы без перевода строки —————
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: `_raw` пересчитывает колонку по `break_points[line-1]` — на строку '
-                          'не туда: у всякой находки в html/sql/md/flat колонка отрицательная')
 def test_text_charset_raw_column_points_at_the_letter(tmp_path):
     """Колонка находки в HTML — позиция знака в строке, а не мусор."""
     _write(tmp_path, 'p.html', '<p>plain</p>\n<p>тест</p>\n')
@@ -158,9 +155,6 @@ def test_text_charset_raw_column_points_at_the_letter(tmp_path):
     assert hit['line'] == 2 and hit['col'] == 3
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: файл целиком без перевода строки рубит `_raw` — `break_points` '
-                          'пуст, а `break_points[line-1]` берётся безусловно: IndexError')
 def test_text_charset_single_line_file_without_newline(tmp_path):
     """Однострочный html без `\n` судится наравне: список находок, не крах."""
     _write(tmp_path, 'one.html', '<p>' + CJK + ' ok</p>')

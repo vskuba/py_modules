@@ -202,9 +202,6 @@ def test_taken_exhaustion_returns_the_last_try(monkeypatch):
     assert len(calls) == 10   # ровно заявленный потолок попыток
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: форма `first` не выбрасывается при пустом имени — '
-                                       'локальная часть выходит пустой, и `email_make` '
-                                       'возвращает "" вместо форм от фамилии')
 def test_surname_alone_should_still_build_an_address():
     """Имя — мусор, фамилия даёт буквы: пустая строка против договора («нет ни одной
     латинской буквы» — из фамилии они вышли). На части seed'ов форма `first` по пустому

@@ -163,8 +163,12 @@ def mysql_collate_format(diff: list, risks: list, left: str = 'левая',
 
 
 def _without_comments(text: str) -> str:
-    """SQL без комментариев `--`, `#` и `/* */`."""
-    text = re.sub(r'/\*.*?\*/', ' ', str(text), flags=re.S)
+    """SQL без комментариев `--`, `#` и `/* */` — с сохранением номеров строк."""
+    # Блочный комментарий вычищаем пустотой той же высоты: переводы строк
+    # внутри него обязаны пережить правку, иначе строки файла после него
+    # съезжают и человек по названому номеру придёт не туда.
+    text = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group().count('\n'),
+                  str(text), flags=re.S)
 
     return '\n'.join(re.sub(r'(--|#).*$', '', line) for line in text.splitlines())
 
