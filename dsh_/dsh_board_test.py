@@ -374,6 +374,24 @@ def test_fanout_error_task_keeps_goal_and_others_answer(sandbox, monkeypatch):
     assert drops == ['goal-1']
 
 
+def test_fanout_archive_task_archives_card_without_thread_crash(sandbox, monkeypatch):
+    """`fanout` с `archive: true`: карточка убрана после ответа, нить ожидания не падает.
+
+    Строка `archived.add` в нити пришла из `dsh_board_gc`, где множество заведено; в
+    `fanout` его не было — после ответа тред крался с `NameError` (12.05), и ответ,
+    уже собранный, тонул в трейсбэке.
+    """
+    import threading
+    archived, thread_errors = [], []
+    monkeypatch.setattr(dsh_board, 'dsh_session_archive', lambda session, **kw: archived.append(session))
+    monkeypatch.setattr(threading, 'excepthook', lambda args: thread_errors.append(args.exc_value))
+    _box(monkeypatch, sandbox, {'первая': 'готово'})
+    rows = dsh_board.dsh_board_fanout([{'cwd': '/p/1', 'text': 'первая', 'archive': True}], timeout=5)
+    assert rows[0]['answer'] == 'готово' and not rows[0]['error']
+    assert archived == ['card-1']                            # заводили здесь — сюда и в архив
+    assert thread_errors == []
+
+
 # ── постоянные правила и надзор за проектом (ретроспектива 12.05) ──
 
 _SNAP = {'path': '/repo', 'head': 'a3f9c21', 'dirty': ''}
