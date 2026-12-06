@@ -120,8 +120,6 @@ def claude_session_live_list() -> list:
         row['agents'] = agents.get(row['sessionId'], [])
         # Запуски и поиски инструментов проекта из этой сессии — журнал `tool_usage`.
         row['tools'] = tools.get(row['sessionId']) or {}
-        # Цель сессии (`g …`): `{goal, at}` или `{}`; ключи — как у названия.
-        row['goal'] = claude_session_goal_get(row['sessionId'], f"pid:{row['pid']}", row.get('job') or '')
         # Следующий круг цели — по последнему ScheduleWakeup в транскрипте (`{at, stop}`).
         row['wakeup'] = digest.get(row['sessionId'], {}).get('wakeup') or {}
         # Идущие фоновые команды — только начатые этим процессом: номер без уведомления о конце
@@ -152,6 +150,10 @@ def claude_session_live_list() -> list:
         # Своё название (`t …` в сессии) — сильнее заголовка, что дал Claude Code.
         custom = claude_session_name_get(row['sessionId'], f"pid:{row['pid']}", row['job'])
         row['title'] = custom or row['title']
+        # Цель сессии (`g …`): `{goal, at}` или `{}`; ключи — как у названия, и
+        # читаем здесь, после `_claude_session_live_viewers`: у окна, смотрящего
+        # в фоновую, своей цели нет — наружу выходит цель фоновой.
+        row['goal'] = claude_session_goal_get(row['sessionId'], f"pid:{row['pid']}", row['job'])
         # Шапка вкладки терминала — тоже своим названием: её собирает tmux из опции панели.
         label = next((pane['label'] for pane in panes if pane['target'] == row['pane']), '') if row['pane'] else ''
         if row['pane'] and label != custom:
