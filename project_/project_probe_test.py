@@ -82,9 +82,6 @@ def test_garbage_line_in_compose_ps_is_skipped(tmp_path, monkeypatch):
     assert pp.project_probe_env('uvicorn', root=tmp_path)['MYSQL_HOST'] == '127.0.0.1'
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: имена сервисов меняются подстрокой без '
-                                       'границ слова — URL вида redis://redis:6379 теряет '
-                                       'схему, адрес с хоста нерабочий')
 def test_service_name_inside_the_scheme_stays_whole(tmp_path, monkeypatch):
     _fake_docker(monkeypatch, env_rows=['REDIS_URL=redis://redis:6379/0'])
     env = pp.project_probe_env('uvicorn', root=tmp_path)
