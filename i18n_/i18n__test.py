@@ -167,9 +167,6 @@ def test_translit_word_boundaries():
     assert i18n_translit('А-Ю') == 'A-Yu'
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: в ALL CAPS диграфы ломают регистр — '
-                                       'form[:1].upper() титулует только первую букву, '
-                                       'ожидаем SHEVCHENKO/ZHYTO')
 @pytest.mark.parametrize('cyrl,latin', [('ШЕВЧЕНКО', 'SHEVCHENKO'), ('ЖИТО', 'ZHYTO')])
 def test_translit_all_caps_keeps_uppercase(cyrl, latin):
     """Docstring обещает «верхний регистр сохраняется» — на диграфах он не держится."""

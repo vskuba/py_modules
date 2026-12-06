@@ -92,7 +92,7 @@ def i18n_translit(text: str) -> str:
     """
     out = []
     in_word = False
-    for ch in text:
+    for i, ch in enumerate(text):
         low = ch.casefold()
         if low in I18N_DROPPED:
             continue
@@ -106,7 +106,12 @@ def i18n_translit(text: str) -> str:
             out.append(ch)
             in_word = False
             continue
-        out.append(form[:1].upper() + form[1:] if ch.isupper() else form)
+        if ch.isupper():
+            # заглавная внутри ALL CAPS (следующая тоже заглавная) — диграф весь
+            # заглавными: 'Ш'+'Е' это SH, а не Sh; в начале обычного слова — только первая
+            nxt = text[i + 1:i + 2]
+            form = form.upper() if nxt.isupper() else form[:1].upper() + form[1:]
+        out.append(form)
         in_word = True
     return ''.join(out)
 
