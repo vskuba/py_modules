@@ -209,9 +209,6 @@ def test_links_empty_text_gives_nothing():
     assert mail_box_links('') == []
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: mail_box_links берёт из HTML-анкера '
-                                       'ссылку с хвостом разметки — `\\S+` не знает про кавычку, '
-                                       'и mail_wait_follow пошёл бы по битому адресу')
 def test_bug_url_inside_html_anchor_must_be_clean():
     """Ссылка из `<a href="…">` обязана выходить чистой — тело письма часто HTML."""
     links = mail_box_links('<a href="https://site.test/confirm?k=abc">Go</a>')
