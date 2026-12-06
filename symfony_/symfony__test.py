@@ -99,7 +99,7 @@ def test_console_run_composes_into_php_container(tmp_path, monkeypatch):
     calls = _docker(monkeypatch, stdout='[OK] Cache cleared.\n')
 
     assert mod.symfony_console_run('cache:clear -e=test', cwd=str(root)) == (0, '[OK] Cache cleared.\n', None)
-    assert calls[-1][0] == (f'docker compose exec -T {mod.SYMFONY_PHP_CONTAINER} php '
+    assert calls[-1][0] == (f'cd {root} && docker compose exec -T {mod.SYMFONY_PHP_CONTAINER} php '
                             f'{mod.SYMFONY_CONSOLE_BIN} cache:clear -e=test')
 
 
@@ -109,7 +109,7 @@ def test_console_run_falls_back_to_v1_when_plugin_probe_fails(tmp_path, monkeypa
     calls = _docker(monkeypatch, v2=False)
 
     mod.symfony_console_run('list', cwd=str(root))
-    assert calls[-1][0].startswith('docker-compose exec -T ')
+    assert calls[-1][0].startswith(f'cd {root} && docker-compose exec -T ')
 
 
 def test_console_run_skips_probe_without_docker_binary(tmp_path, monkeypatch):
@@ -118,7 +118,7 @@ def test_console_run_skips_probe_without_docker_binary(tmp_path, monkeypatch):
     calls = _docker(monkeypatch, docker=False)
 
     mod.symfony_console_run('list', cwd=str(root))
-    assert calls[-1][0].startswith('docker-compose exec -T ')
+    assert calls[-1][0].startswith(f'cd {root} && docker-compose exec -T ')
     assert not any('compose version' in command for command, _ in calls)
 
 
@@ -182,9 +182,6 @@ def test_console_run_error_text_capped_at_300_chars(tmp_path, monkeypatch):
     assert 'E' * 300 in err and 'E' * 301 not in err
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: symfony_console_run не переходит в найденный корень — '
-                                       'docker compose стартует из текущего каталога процесса '
-                                       '(у symfony_compose_run и symfony_console_php84_run есть `cd root &&`)')
 def test_console_run_executes_inside_the_project_it_found(tmp_path, monkeypatch):
     """Корень найден в `cwd`, а команда идёт из другого каталога: compose возьмёт чужой стек или откажет."""
     root = _project(tmp_path)
@@ -240,9 +237,6 @@ def test_php84_run_passes_every_ini_flag_with_d(tmp_path, monkeypatch):
     assert '-d opcache.enable=0 -d display_errors=1' in calls[-1][0]
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: memory_limit у symfony_console_php84_run уезжает в `-d 4096M` '
-                                       'без ключа директивы: php ругается на неверный формат, '
-                                       'а лимит из `ini` перекрывает запрошенный')
 def test_php84_run_memory_limit_lands_as_ini_directive(tmp_path, monkeypatch):
     """`memory_limit='4096M'` обязан приехать как `-d memory_limit=4096M` и отменить значение из `ini`."""
     root = _project(tmp_path, compose=COMPOSE_PLAIN)
