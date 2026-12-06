@@ -66,13 +66,24 @@ def _encode(t: str, v) -> bytes:
     if t == 'address':
         return int(v, 16).to_bytes(32, 'big')
     if t == 'bytes32':
-        return bytes.fromhex(v[2:] if isinstance(v, str) else v)
+        # значение — слово, дополненное СЛЕВА нулями (EIP-712): hex без ведущих
+        # нулей — то же значение, а не укороченное (r/s из hex() именно таковы)
+        h = v[2:] if isinstance(v, str) else bytes(v).decode('ascii')
+        h = h.rjust(len(h) + len(h) % 2, '0')          # нечётный hex — ведём к чётному
+        raw = bytes.fromhex(h)
+        if len(raw) > 32:
+            raise ValueError(f'значение bytes32 длиннее 32 байт: {len(raw)}')
+        return raw.rjust(32, b'\x00')
     if t == 'bool':
         return (1 if v else 0).to_bytes(32, 'big')
     if t.startswith(('uint', 'int')):
-        return int(v).to_bytes(32, 'big')
-    if t in ('string', 'bytes'):
+        # intNNN отрицательное — two's complement словом, для этого signed=True
+        return int(v).to_bytes(32, 'big', signed=t.startswith('int'))
+    if t == 'string':
         return _enc_string(v)
+    if t == 'bytes':
+        # поле bytes хэшируется значением (EIP-712), а не стелется сырым в слово
+        return _enc_string(v) if isinstance(v, str) else _keccak(bytes(v))
     raise ValueError(f'тип {t!r} не поддержан: расширьте _encode')
 
 

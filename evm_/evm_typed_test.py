@@ -120,24 +120,17 @@ def test_encode_rejects_unsupported_type():
         _encode('bytes1', '0x11')
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: _encode("bytes32", hex) не доводит до 32 байт: '
-                                       'короткий even-hex даёт 31 байт (тихий сдвиг слов), '
-                                       'odd-hex — ValueError; нужно левое дополнение нулями')
 def test_bytes32_hex_must_be_left_padded_to_thirty_two_bytes():
     """bytes32 по EIP-712 — значение, дополненное слева нулями; hex без ведущих нулей не исключение."""
     assert _encode('bytes32', '0x' + 'ab' * 31) == (int('ab' * 31, 16)).to_bytes(32, 'big')
     assert _encode('bytes32', '0xa' + 'ab' * 31) == (int('a' + 'ab' * 31, 16)).to_bytes(32, 'big')
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: _encode("bytes", bytes) отдаёт значение как есть вместо '
-                                       'keccak(value) и ломает длину слов structHash')
 def test_bytes_field_hashes_value_not_stuffs_it_whole():
     """Поле типа bytes кодируется как keccak от значения (EIP-712), а не сырыми байтами."""
     assert _encode('bytes', b'\x01\x02') == _ref_keccak(b'\x01\x02')
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: _encode для intNNN берёт to_bytes без signed=True — '
-                                       'отрицательный int256 осыпается OverflowError вместо two\'s complement')
 def test_negative_int256_encodes_two_complement():
     """int256 = −1 по EIP-712 — слово из ff; сейчас — OverflowError."""
     assert _encode('int256', -1) == b'\xff' * 32

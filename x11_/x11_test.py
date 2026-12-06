@@ -42,10 +42,6 @@ def test_x11_display_num_without_number_is_error(raw):
     assert num is None and 'DISPLAY' in err and ':N' in err
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: DISPLAY с экраном через точку (":0.0") не разбирается: живая '
-                          'сессия считается отсутствующей, x11_display_find молча переходит '
-                          'к обходным :1/:0')
 def test_x11_display_num_accepts_screen_after_dot():
     """X11-синтаксис допускает `hostname:display.screen`; ':0.0' — это экран 0."""
     assert x11_display_num(':0.0') == (0, None)
@@ -167,10 +163,6 @@ def test_x11_xauthority_missing_lists_tried_paths(monkeypatch):
         assert cand.format(uid=1000, user='alice') in err
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: кандидат /home/{uid}/.Xauthority подставляется числовым uid — '
-                          'получается /home/1000/.Xauthority вместо /home/alice/.Xauthority, '
-                          'и домашний Xauthority не сыскать никогда')
 def test_x11_xauthority_home_candidate_uses_user_name(monkeypatch):
     """Домашний Xauthority лежит в /home/<имя пользователя>, а не в /home/<uid>."""
     _fs(monkeypatch, files={'/home/alice/.Xauthority'}, environ={'USER': 'alice'}, getuid=1000)

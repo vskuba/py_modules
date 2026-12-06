@@ -96,8 +96,6 @@ def test_empty_string_returned_empty():
     assert logging_secret_clean('') == ''
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: значение секрета с экранированной кавычкой внутри '
-                                       'маскируется частично — хвост после `\\"` остаётся в журнале')
 def test_json_value_with_escaped_quote_masked_whole():
     """Значение `a\\"b` (внутри JSON-строки) обязано исчезнуть целиком, а не только головка `a`."""
     cleaned = logging_secret_clean('{"password": "a\\"b"}')

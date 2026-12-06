@@ -292,9 +292,14 @@ def slack_api_call(method: str, token: str = '', params: dict = None,
 
 
 def _slack_ls_db_path(profile_dir: str, host: str) -> tuple:
-    """Найти `ls/data.sqlite` хоста в профиле (storage/default, permanent, temporary)."""
+    """Найти `ls/data.sqlite` хоста в профиле (storage/default, permanent, temporary).
+
+    Каталог назван по схеме: host без схемы (`app.slack.com`) Firefox хранит как
+    `https+++app.slack.com` — в localStorage Slack ходит только по https.
+    """
+    host_dir = host.replace('://', '+++') if '://' in host else f'https+++{host}'
     for root in ('storage/default', 'storage/permanent', 'storage/temporary'):
-        path = os.path.join(profile_dir, root, host.replace('://', '+++'), 'ls', 'data.sqlite')
+        path = os.path.join(profile_dir, root, host_dir, 'ls', 'data.sqlite')
         if os.path.isfile(path):
             return path, None
     return None, (f'в профиле {profile_dir} нет хранилища localStorage '
@@ -318,9 +323,10 @@ def _slack_scan_blob(tmp_db: str) -> tuple:
         cur.execute('SELECT key, value FROM data')
         found = {}
         for _key, value in cur.fetchall():
-            blob = value if isinstance(value, (bytes, bytearray)) \
-                else str(value or '').encode('latin-1', 'ignore')
-            for match in SLACK_SECRET_VALUE_RE.finditer(blob):
+            # регулярка строковая: BLOB'ы localStorage приходят байтами — декодируем
+            text = value.decode('latin-1', 'ignore') if isinstance(value, (bytes, bytearray)) \
+                else str(value or '')
+            for match in SLACK_SECRET_VALUE_RE.finditer(text):
                 secret = match.group('secret')
                 head = secret.partition('=')[0] if '=' in secret[:3] else secret[:4]
                 found.setdefault(head, secret)

@@ -253,9 +253,6 @@ def test_log_response_body_pydantic_ai_logs_dialog_and_tokens(caplog, fixed_trac
     assert '🧠: готово' in text
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: заголовок «Текущая история общения» склеивается '
-                                       'литералом с переводом строки до вызова — целиком '
-                                       'становится разделителем join и в начало записи не попадает')
 def test_pydantic_dialog_message_opens_with_history_title(caplog, fixed_trace_id):
     """Диалог обязан начинаться заголовком; сейчас он тонет между репликами (см. reason)."""
     caplog.set_level(logging.INFO)
