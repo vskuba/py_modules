@@ -732,6 +732,7 @@ def test_land_sweeps_the_worktree_around(capsys, spy, monkeypatch):
     monkeypatch.setattr(dsh_board_cli, 'dsh_board_workspace_drop',
                         lambda path, base=None: calls.append('drop'))
     monkeypatch.setattr(dsh_board_cli, 'dsh_board_worktree_forget', lambda session: calls.append('forget'))
+    monkeypatch.setattr(dsh_board_cli, '_land_guard', lambda session, base: None)
     assert dsh_board_cli_main(['land', 's']) == 0
     assert capsys.readouterr().out == 'ветка b1 слита: main; копия и карточка убраны\n'
     assert calls == ['land', 'archive', 'drop', 'forget']
