@@ -237,6 +237,10 @@ pip install -r requirements-tools.txt    # всё для инструменто�
 venv самого слоя (`.venv`, его зовут `bin/cai` проектов и хуки) пересоздаётся одной командой:
 `python3 -m venv .venv && .venv/bin/pip install -r requirements-tools.txt`.
 
+Вся сюита слоя — параллельно, 8 процессов (`pytest-xdist`): ~22 с вместо ~70 с на 6200 тестах
+(замер 2026-12-06; `-n auto` на 32 ядрах медленнее — съедает запуск процессов):
+`.venv/bin/python -m pytest -q -p no:cacheprovider -n 8`. Один файл или пакет — без `-n`.
+
 В requirements проекта — одна строка `-r py_modules/requirements.txt`; половину, которая
 нужна этому проекту, он добирает своей строкой.
 

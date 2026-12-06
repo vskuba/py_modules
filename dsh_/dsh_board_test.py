@@ -366,7 +366,7 @@ def test_fanout_error_task_keeps_goal_and_others_answer(sandbox, monkeypatch):
     """Сорвавшаяся задача — своей целью не рискует, других не роняет: ответ у каждой свой."""
     events = _box(monkeypatch, sandbox, {'первая': 'есть'})  # у «второй» круг не кончится
     rows = dsh_board.dsh_board_fanout([{'cwd': '/p/1', 'text': 'первая'},
-                                       {'cwd': '/p/2', 'text': 'вторая'}], timeout=5)
+                                       {'cwd': '/p/2', 'text': 'вторая'}], timeout=0.2)
     assert rows[0]['answer'] == 'есть' and not rows[0]['error']
     # Круг, не кончившийся в срок, — не сбой: error пуст, задача помечена «ещё идёт».
     assert rows[1]['error'] == '' and rows[1]['pending'] and rows[1]['session'] == 'card-2'
