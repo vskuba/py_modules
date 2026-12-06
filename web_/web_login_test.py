@@ -77,11 +77,6 @@ def test_form_field_names_all_found(monkeypatch):
     assert set(res['fields']) == {'username', 'password', 'zone'}
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: в regex полей группы type предшествует ленивый '
-                          '[^>]*? и необязательная группа — она never захватывается: '
-                          'любое поле возвращается type="text", пароль и скрытые '
-                          'поля неразличимы (fields == {name: "text"} всегда)')
 def test_form_reports_password_field_type(monkeypatch):
     """Тип password должен доходить до зующего — по нему заполняют поле."""
     _client(monkeypatch, _Resp(FORM_HTML))

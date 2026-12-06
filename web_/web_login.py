@@ -45,9 +45,14 @@ async def web_login_form(url: str, timeout: float = 15) -> dict:
         return {'ok': False, 'action': '', 'method': '', 'fields': {},
                 'fail_marker': '', 'status': r.status_code}
     tag = form.group(0)
-    fields = {m.group(1): (m.group(2) or 'text').lower() for m in re.finditer(
-        r'<(?:input|select|textarea)[^>]*?name="([^"]+)"[^>]*?(?:type="([^"]+)")?',
-        tag, re.I)}
+    # имя и тип — отдельным поиском по атрибутам тега: в одном regex ленивый
+    # [^>]*? до type= так и не дотягивается, и пароль с hidden выходили все как text
+    fields = {}
+    for attrs in re.findall(r'<(?:input|select|textarea)\b([^>]*)>', tag, re.I):
+        name = re.search(r'\bname="([^"]+)"', attrs, re.I)
+        if name:
+            typ = re.search(r'\btype="([^"]+)"', attrs, re.I)
+            fields[name.group(1)] = (typ.group(1) if typ else 'text').lower()
     alert = re.search(r'alert[^>]*>(?:<i[^>]*></i>)?\s*([^<]{5,140})<', tag, re.S)
     return {'ok': True,
             'action': re.search(r'action="([^"]*)"', tag).group(1) if re.search(
