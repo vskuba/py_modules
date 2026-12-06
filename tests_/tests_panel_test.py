@@ -177,8 +177,6 @@ def test_port_from_default_constant(monkeypatch):
     assert panel.tests_panel_port() == 8000
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: запасной порт 80 в tests_panel_port недосягаем — '
-                                       'rsplit режет двоеточие схемы: адрес http(s) без порта валит ValueError')
 def test_port_falls_back_to_80_when_url_has_no_port():
     assert panel.tests_panel_port('https://panel.example.com') == 80
 

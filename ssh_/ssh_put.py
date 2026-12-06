@@ -58,10 +58,18 @@ def ssh_put(src: str, target: str, dest: str, *, mode: str = '',
 # ── детали реализации ──
 
 def _target_split(target: str) -> tuple:
-    """Разделить цель `ssh_x` на флаги и `user@host`: флаги — что с минусом."""
+    """Разделить цель `ssh_x` на флаги и `user@host`: флаги — что с минусом.
+
+    ⚠ Токен сразу за флагом — это значение флага (`-i ~/.ssh/k`), а не второй
+    хост: цель с ключом обещает и `ssh_x`, и докстринг `ssh_put`.
+    """
     tokens = str(target).split()
-    flags = [t for t in tokens if t.startswith('-')]
-    hosts = [t for t in tokens if not t.startswith('-')]
+    flags, hosts = [], []
+    for n, tok in enumerate(tokens):
+        if tok.startswith('-') or (n and tokens[n - 1].startswith('-')):
+            flags.append(tok)             # флаг и его значение уезжают в argv как были
+        else:
+            hosts.append(tok)
     if len(hosts) != 1:
         raise ValueError(f'в цели должен быть ровно один хост, а в {target!r} '
                          f'их {len(hosts)}')

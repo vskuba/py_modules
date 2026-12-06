@@ -100,11 +100,6 @@ def json_from_string(string: str, raise_on_error: bool = False) -> dict:
             f"❌ Не удалось распарсить json: {e}, string: {string}\n"
             f"Полный стек вызовов:\n{backtrace}"
         )
-        backtrace = traceback.format_exc()
-        logger_info(
-            f"❌ Не удалось распарсить json: {e}, string: {string}\n"
-            f"Полный стек вызовов:\n{backtrace}"
-        )
 
         # Если включен флаг, пробрасываем ошибку дальше
         if raise_on_error:

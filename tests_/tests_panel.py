@@ -131,10 +131,12 @@ async def tests_panel_as(username: str, password: str, base_url: str = '',
 
 def tests_panel_port(base_url: str = '') -> int:
     """Порт панели из её адреса — нужен сторожу сети, чтобы её не запретить."""
-    url = base_url or TESTS_PANEL_URL
-    tail = (url.rsplit(':', 1) + ['80'])[1]
+    # адрес чистится от схемы и от пути целиком: `rsplit(':')` резал и по
+    # двоеточию схемы — адрес без порта вместо запасного 80 давал ValueError
+    host = (base_url or TESTS_PANEL_URL).split('://', 1)[-1].split('/', 1)[0]
+    _, sep, tail = host.rpartition(':')
 
-    return int(tail.split('/')[0])
+    return int(tail) if sep and tail.isdigit() else 80
 
 
 def tests_panel_forget() -> None:

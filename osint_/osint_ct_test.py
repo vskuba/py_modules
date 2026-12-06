@@ -3,8 +3,6 @@
 Сеть и паузы выключены; проверяется нормализация корней, разбор мульти-SAN,
 хлопок www, отсечение чужих имён, backoff и независимость ошибки одного корня.
 """
-import pytest
-
 import osint_.osint_ct as ct
 from osint_.osint_ct import osint_ct_names
 
@@ -47,11 +45,6 @@ def test_foreign_names_are_dropped(monkeypatch):
     assert res['roots']['auebox.shop']['names'] == ['ok.auebox.shop']
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: nm.lstrip("*.") executed before the "*" not in nm check, '
-                          'so wildcard "*.sub.root" loses its star and sneaks into the '
-                          'census as a concrete name, contradicting the module docstring '
-                          '(wildcard dedup) and the explicit star filter')
 def test_wildcard_junk_is_not_counted_as_name(monkeypatch):
     """Wildcard-мусор (`*.deep.root`) не должен становиться «именем» `deep.root`."""
     _patch(monkeypatch, _get(_Resp(rows=[_row('*.deep.auebox.shop\nsub.auebox.shop')])))

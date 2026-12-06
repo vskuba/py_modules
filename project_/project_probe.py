@@ -14,6 +14,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -78,8 +79,10 @@ def project_probe_env(service: str = 'uvicorn', root=None) -> dict:
     for key, value in list(env.items()):
         fixed = value
         for name, ports in services.items():
-            if name in fixed:
-                fixed = fixed.replace(name, '127.0.0.1')
+            # имя сервиса меняется только как отдельное слово адреса: подстрокой
+            # оно задевало и схему (`redis://redis` — это протокол, а не хост)
+            fixed = re.sub(rf'(?<![\w.+-]){re.escape(name)}(?![\w.-])(?!://)',
+                           '127.0.0.1', fixed)
             for internal, published in ports.items():
                 if fixed == internal:
                     fixed = published  # голый порт: MYSQL_PORT=3306 снаружи — 3321.

@@ -59,8 +59,10 @@ def osint_ct_names(roots, *, workers_hint: float = 1.5, attempts: int = 4,
             if isinstance(rows, list) and rows:
                 for row in rows:
                     for nm in str(row.get('name_value', '')).split('\n'):
-                        nm = nm.strip().lower().lstrip('*.')
-                        if nm and nm.endswith(f'.{root}') and '*' not in nm:
+                        nm = nm.strip().lower().lstrip('.')
+                        # wildcard отсекается до срезки `*.`: иначе `*.deep.root`,
+                        # лишившись звезды, входит в перепись как `deep.root`
+                        if nm and '*' not in nm and nm.endswith(f'.{root}'):
                             names.append(nm)
                 break
             err = 'crt.sh: пусто, HTML-ошибка или бан корня'
