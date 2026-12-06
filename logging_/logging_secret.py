@@ -39,10 +39,14 @@ LOGGING_SECRET_KEYS = ('password', 'passwd', 'secret', 'token', 'api_key',
                        'apikey', 'private_key', 'cookie')
 
 # Пара «ключ: значение» в JSON. ⚠ Кавычки бывают экранированными — когда сам JSON
-# лежит строкой внутри другого JSON, — отсюда `\\?` в трёх местах.
+# лежит строкой внутри другого JSON, — отсюда `\\?` в трёх местах. Значение в этих
+# контекстах разное: в JSON-строке кавычки экранированы и внутри значения их нет,
+# а в обычном JSON значение может держать \" — хвост после неё тоже секрет.
+# Ветку выбирает lookbehind по открывающей кавычке: \" — контекст JSON-строки.
 _JSON_PAIR = re.compile(
     r'(\\?"[^"\\]*(?:' + '|'.join(LOGGING_SECRET_KEYS) + r')[^"\\]*\\?"\s*:\s*\\?")'
-    r'([^"\\]+)(\\?")', re.IGNORECASE)
+    r'(?:(?<=\\")[^"\\]+(\\?")'
+    r'|(?:\\.|[^"\\])+(?<!\\)("))', re.IGNORECASE)
 
 # Пароль в строке подключения: `scheme://user:pass@host`.
 _URL_AUTH = re.compile(r'(://[^\s/@:]+:)([^\s/@]+)(@)')
@@ -62,6 +66,6 @@ def logging_secret_clean(text: str) -> str:
     if not isinstance(text, str) or not text:
         return text
 
-    text = _JSON_PAIR.sub(lambda m: m.group(1) + LOGGING_SECRET_MARK + m.group(3), text)
+    text = _JSON_PAIR.sub(lambda m: m.group(1) + LOGGING_SECRET_MARK + (m.group(2) or m.group(3)), text)
 
     return _URL_AUTH.sub(lambda m: m.group(1) + LOGGING_SECRET_MARK + m.group(3), text)
