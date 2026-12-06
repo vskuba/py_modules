@@ -45,11 +45,17 @@ def async_waiting_clear():
     Флаг взводится через `call_soon_threadsafe`, поэтому вызов безопасен оттуда,
     где event loop приложения не крутится.
 
-    ⚠ Без `async_loop_init` — пустая операция без всякого признака.
+    ⚠ Без `async_loop_init` — пустая операция без всякого признака. Та же
+    судьба у закрытого loop: сигналящий поток не должен падать из-за того,
+    что loop дожил свой век.
     """
     if async_loop and waiting_event:
         logger_info('Асинхронноее ожидание: сброс флага')
-        async_loop.call_soon_threadsafe(waiting_event.set)
+        try:
+            async_loop.call_soon_threadsafe(waiting_event.set)
+        except RuntimeError:
+            # Loop закрыт — доставлять флаг некому, тихая пустая операция.
+            pass
 
 
 def async_waiting_is_active() -> bool:
@@ -73,9 +79,14 @@ def async_loop_task_cancel(tread_name):
         tread_name: имя, под которым задачу клали.
 
     ⚠ Неизвестное имя — тихая пустая операция. Отмена доезжает не мгновенно:
-    `call_soon_threadsafe` лишь ставит её в очередь loop.
+    `call_soon_threadsafe` лишь ставит её в очередь loop. Закрытый loop —
+    та же тихая пустая операция: снимать уже нечего и некому.
     """
     global async_loop, async_loop_tasks
     loop_task = async_loop_tasks.get(tread_name, None)
     if loop_task:
-        async_loop.call_soon_threadsafe(loop_task.cancel)
+        try:
+            async_loop.call_soon_threadsafe(loop_task.cancel)
+        except RuntimeError:
+            # Loop закрыт — отмена никуда не доедет, но и падать наружу незачем.
+            pass

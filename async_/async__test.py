@@ -228,9 +228,6 @@ def test_cancel_unknown_task_never_touches_the_loop():
 # ————— закрытый loop (ошибки модуля) —————
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: async_waiting_clear на закрытом loop бросает '
-                          "RuntimeError('Event loop is closed') вместо тихой пустой операции")
 def test_clear_after_loop_close_is_silent():
     """Сигналящий поток на заглушении приложения не должен падать из-за того, что loop дожил свой век."""
     loop = asyncio.new_event_loop()
@@ -239,9 +236,6 @@ def test_clear_after_loop_close_is_silent():
     mod.async_waiting_clear()
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: async_loop_task_cancel на закрытом loop бросает тот же '
-                          "RuntimeError — тот же корень, что у async_waiting_clear")
 def test_cancel_after_loop_close_is_silent():
     class _Task:
         def cancel(self):
