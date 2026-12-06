@@ -121,10 +121,15 @@ def mcp_config_save(name: str, config: McpConfig):
     file_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        with open(filename, 'w', encoding='utf-8') as f:
+        # разбор — до открытия файла: 'w' уже стёр бы прежний конфиг, а
+        # asdict умеет только датаклассы, `McpConfig` же — pydantic-модель
+        if isinstance(config, BaseModel):
+            dict_data = config.model_dump(mode='json')
+        else:
             dict_data = asdict(config)
-            json_string = json.dumps(dict_data, indent=4, ensure_ascii=False)
-            logger_info(f"💾 Сохраняем MCP конфиг: {json_string}")
+        json_string = json.dumps(dict_data, indent=4, ensure_ascii=False)
+        logger_info(f"💾 Сохраняем MCP конфиг: {json_string}")
+        with open(filename, 'w', encoding='utf-8') as f:
             json.dump(dict_data, f, ensure_ascii=False, indent=2)
         logger_info(f"Конфигурация MCP успешно сохранена в {filename}")
     except Exception as e:

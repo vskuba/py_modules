@@ -161,9 +161,6 @@ def test_save_creates_missing_config_dir(tmp_path, monkeypatch):
     assert (tmp_path / 'data/mcp').is_dir()
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: mcp_config_save открывает файл и лишь потом '
-                                       'зовёт dataclasses.asdict — на pydantic-модели он '
-                                       'бросает TypeError, и вместо конфига остаётся 0-байтный файл')
 def test_save_then_read_gives_same_config(mcp_dir, monkeypatch):
     """Сохранённый конфиг читается обратно — круг save → get обязан замкнуться."""
     monkeypatch.setattr(mod, 'logger_info', lambda msg='', **kw: None)
