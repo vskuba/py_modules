@@ -141,8 +141,6 @@ def test_secret_found_with_offset_and_truncated_value(tmp_path):
     assert row['file'] == str(f)
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: скан не ловит xoxc- токены, которые сам же '
-                   'называет в docstring `web_rpc_call`: класс `xox[abprde]-` без `c`')
 def test_client_token_xoxc_is_found(tmp_path):
     """`web_rpc_call` ждёт токен `xoxc-…`, найти его сканом нельзя: паттерна для него нет."""
     f = tmp_path / 'LOG'
