@@ -154,7 +154,7 @@ def test_env_extra_can_override_pythonpath(tmp_path, monkeypatch):
 
 def test_git_answers_from_the_real_repo():
     """Локальный `rev-parse` в этом репозитории — 40 hex, без сети."""
-    assert re.fullmatch(r'[0-9a-f]{40}', mod.project_git(Path(mod.__file__).parents[2],
+    assert re.fullmatch(r'[0-9a-f]{40}', mod.project_git(Path(mod.__file__).resolve().parents[1],
                                                          'rev-parse', 'HEAD'))
 
 
