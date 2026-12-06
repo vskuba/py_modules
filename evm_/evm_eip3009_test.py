@@ -121,9 +121,6 @@ def test_calldata_words_repeat_signed_fields_in_order():
     assert len(body) == 9 * 32
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: evm_keys_sign отдаёт r/s как hex(r) без ведущих нулей, '
-                                       'а _encode("bytes32") не дополняет слева — calldata с real-signature '
-                                       'осылается ValueError (odd hex ~50%) или уезжает на байт короче (291)')
 def test_calldata_packs_real_signature_r_and_s_at_full_width():
     """r/s из hex() с обрезанными нулями — calldata обязана остаться 292 байта с выровненными словами."""
     for short_r in ('0x' + 'ab' * 31, '0x' + 'a' + 'ab' * 31):
