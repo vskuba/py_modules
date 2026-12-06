@@ -14,7 +14,7 @@ import pytest
 import claude_.session.claude_session_tokens as tokens
 from dsh_.dsh_saving import DSH_SAVING_WEIGHTS
 
-NOW = time.time()
+NOW = time.time() // 600 * 600 + 300  # середина 10-минутной корзины: окно NOW+60 не перескакивает границу
 SID = 'sess-1'
 
 
