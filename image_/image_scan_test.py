@@ -55,9 +55,6 @@ def test_runs_horizontal_axis_and_pos(tmp_path):
     assert image_scan_runs(_panel(tmp_path), axis='x', pos=10)['runs'] == []
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: image_scan_runs с rect режет разрез по чужой паре '
-               'координат: для axis=y берёт (y0, x1) вместо (y0, y1), для axis=x — (x0, y0) '
-               'вместо (x0, x1): rect[1:3] / rect[0:2] — не та пара')
 def test_runs_rect_limits_search_along_the_cut_axis(tmp_path):
     got = image_scan_runs(_panel(tmp_path), rect=(0, 0, 120, 100))
     assert got['runs'] == [(40, 99)]                    # низ окна y1=100 отсекает панель
@@ -242,9 +239,6 @@ def test_rect_and_windows_parse_specs():
         _windows([])                                   # ни одного окна
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: _windows принимает урезанный бокс: проверка '
-               "',' not in box не считает части — 'a=0,0' даёт {'a': (0, 0)} вместо "
-               'SystemExit, и разваливается позже на rect[3]')
 def test_windows_rejects_short_box():
     with pytest.raises(SystemExit):
         _windows(['a=0,0'])                            # два числа вместо четырёх

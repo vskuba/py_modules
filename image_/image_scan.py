@@ -78,10 +78,12 @@ def image_scan_runs(path, axis='y', pos=None, tone='white',
     h, w = img.shape[:2]
     if axis == 'y':
         pos = w // 2 if pos is None else int(pos)
-        line, lo, hi = img[:, pos, :], *(rect[1:3] if rect else (0, h))
+        # окно режет разрез по его оси: у 'y' это y0..y1 = rect[1], rect[3]
+        line, lo, hi = img[:, pos, :], *( (rect[1], rect[3]) if rect else (0, h))
     else:
         pos = h // 2 if pos is None else int(pos)
-        line, lo, hi = img[pos, :, :], *(rect[0:2] if rect else (0, w))
+        # у 'x' — x0..x1 = rect[0], rect[2]
+        line, lo, hi = img[pos, :, :], *( (rect[0], rect[2]) if rect else (0, w))
     lo, hi = int(lo), min(int(hi), line.shape[0])
     mask = _tone_mask(line, tone, tol)
 
@@ -420,7 +422,8 @@ def _windows(specs):
     out = {}
     for spec in specs:
         name, sep, box = spec.partition('=')
-        if not sep or not name or ',' not in box:
+        # бокс — ровно четыре числа: 'a=0,0' развалился бы позже на rect[3]
+        if not sep or not name or len(box.split(',')) != 4:
             raise SystemExit(f'--window {spec!r}: ждём ИМЯ=x0,y0,x1,y1')
         out[name] = _rect(box)
     return out
