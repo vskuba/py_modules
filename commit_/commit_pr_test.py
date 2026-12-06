@@ -181,8 +181,6 @@ def test_create_builds_pr_from_orphans(monkeypatch):
     assert '- new1111: dev_: новая' in body and '  почему: база ушла' in body
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: commit_pr_create передаёт gh --title '
-                       'subject с хвостовым переводом строки — _git не.strip() stdout')
 def test_create_title_is_clean_subject(monkeypatch):
     """Заголовок PR — subject без хвостового перевода строки."""
     calls = []
