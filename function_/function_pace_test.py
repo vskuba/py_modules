@@ -83,8 +83,6 @@ def test_rate_exception_without_status_recognized_by_text():
     assert function_pace_rate(exc=RuntimeError('disk full')) == (False, None)
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: нечисловой Retry-After (HTTP-date по RFC 7231) '
-                                       'роняет float() вместо (True, None)')
 def test_rate_exception_http_date_retry_after_is_graceful():
     """HTTP-date в Retry-After законен; классификатор обязан вернуть None, а не осыпаться."""
     exc = Exception('slow down'); exc.status_code = 429
@@ -130,9 +128,6 @@ def test_run_failure_dict_lands_in_error_not_result(clock):
     assert 'result' not in got['rows'][1]
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: не-rate-limit исключение не попадает в строку — '
-                                       'строка получает result=None и вся пачка ok=True, '
-                                       'хотя контракт обещает «прочее — в строку»')
 def test_run_records_plain_exception_in_row(clock):
     """Исключение, не похожее на лимит, должно быть видно в строке как ошибка."""
     def fn(item):

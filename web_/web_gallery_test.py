@@ -59,11 +59,6 @@ def test_original_without_suffix_is_not_a_guess():
     assert web_gallery._original('https://x/a.jpg') == ('https://x/a.jpg', '')
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: _original берёт rsplit(".",1)[1] без проверки: '
-                          'url с точкой в каталоге и без расширения в имени '
-                          '(src="v1.2/photo" проходит фильтр \'.\' in x) '
-                          'уроняет web_gallery с IndexError')
 def test_original_url_without_file_extension_survives():
     """Файл без расширения — не повод ронять разбор всей страницы."""
     orig, guess = web_gallery._original('https://x/v1.2/photo')

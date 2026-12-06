@@ -43,7 +43,7 @@ from file_.file_walk import file_walk
 # разбора, иначе `'…(a, ' 'b)…'` даст колонку `a` и огрызок `` `b``.
 SQL_ALIGN_JOIN = re.compile(r"'\s*\+?\s*'|\"\s*\+?\s*\"|'\s*'", re.S)
 SQL_ALIGN_INSERT = re.compile(
-    r"\binsert\s+(?:ignore\s+|into\s+)[`'\"]?(\w+)[`'\"]?\s*\((.*?)\)\s*(?:on\s+duplicate\s+key[\s\S]{0,400}?)?values\s*\((.*?)\)",
+    r"\binsert\s+(?:ignore\s+)?into\s+[`'\"]?(\w+)[`'\"]?\s*\((.*?)\)\s*(?:on\s+duplicate\s+key[\s\S]{0,400}?)?values\s*\((.*?)\)",
     re.I)
 SQL_ALIGN_SELECT = re.compile(r"\bselect\s+([\s\S]{1,4000}?)\s+from\s+[`'\"]?(\w+)", re.I)
 
@@ -82,7 +82,8 @@ def sql_align(root: str = '.', table: str = '') -> list[dict]:
                 continue
             name = match.group(1).lower()
             inserts.setdefault(name, []).append(cols)
-            _count(findings, path, name, cols, match.group(3))
+            if not table or name == table.lower():  # фильтр по таблице распространяется и на плейсхолдеры
+                _count(findings, path, name, cols, match.group(3))
         for match in SQL_ALIGN_SELECT.finditer(joined):
             # Захват не должен тащить чужие select/from: жадный до первого
             # `from` захват подхватывает и подзапрос — такой список не список.

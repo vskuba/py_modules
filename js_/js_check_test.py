@@ -78,9 +78,6 @@ def test_block_kind_covers_module_classic_and_non_js():
     assert _block_kind(' TYPE="MODULE"') is True            # регистр не важен
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: `type=module` без кавычек — валидный HTML (браузер видит модуль), '
-                          'но JS_CHECK_TYPE требует кавычки и блок считается классическим')
 def test_block_kind_unquoted_type_module_is_module():
     assert _block_kind(' type=module') is True
 
@@ -154,9 +151,6 @@ def test_import_graph_parses_bare_from_and_template_paths():
                             '{{ static_url("js/tpl.js") }}']
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: ленивый `from` в JS_CHECK_IMPORT скармливает парому предшествующий '
-                          'побочный импорт — дуга пропадает из графа')
 def test_bare_import_before_from_import_keeps_both_edges():
     body = "import '/static/js/a.js';\nimport x from '/static/js/b.js';"
     assert set(_edges(body)) == {'/static/js/a.js', '/static/js/b.js'}
@@ -309,9 +303,6 @@ def test_real_node_intact_module_parses_clean(temp_in_tmp, tmp_path):
 
 
 @pytest.mark.skipif(NO_NODE, reason='нужен node')
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: `type=module` без кавычек — браузер видит модуль, '
-                          'js_check считает его классическим и роняет валидный модуль')
 def test_real_node_unquoted_module_type_stays_module(temp_in_tmp, tmp_path):
     page = tmp_path / 'uq.html'
     page.write_text('<script type=module>\nimport {x} from "/a.js";\nexport {};\n</script>\n')

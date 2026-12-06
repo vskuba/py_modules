@@ -192,7 +192,7 @@ def proc_ps_kill(pattern: str = '', port: int = 0, sig: int = 15,
             out['error'] = err
             return out
         rows += got or []
-    kin = _proc_ps_me_and_ancestors()
+    kin = _proc_ps_me_and_ancestors(root)
     mine = {row['pid'] for row in rows}
     for pid in sorted(mine):
         if pid <= 1:

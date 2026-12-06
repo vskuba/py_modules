@@ -27,11 +27,16 @@ JS_CHECK_TIMEOUT = 10.0
 # не JS, браузер их не парсит и мы не делаем вид.
 JS_CHECK_BLOCK = re.compile(r'<script([^>]*)>(.*?)</script>', re.I | re.S)
 JS_CHECK_SRC = re.compile(r'\bsrc\s*=', re.I)
-JS_CHECK_TYPE = re.compile(r'\btype\s*=\s*(["\'])\s*(.*?)\s*\1', re.I)
+# значение `type` в HTML законно и в кавычках, и без них (`type=module`) —
+# браузер видит модуль в обеих записях, и мы тоже
+JS_CHECK_TYPE = re.compile(r'\btype\s*=\s*(?:"\s*(.*?)\s*"|\'\s*(.*?)\s*\'|([^\s"\'>]+))',
+                           re.I)
 # Импорт: с «from» и без (побочный импорт — тоже связь графа). Кавышки внешние,
 # внутренние не режем: в шаблонах путь живёт и внутри `{{ static_url('…') }}`.
+# Часть до `from` — только связывание одного заявления (без `;` и кавычек):
+# иначе ленивый захват перешагивает в следующий импорт и съедает его дугу.
 JS_CHECK_IMPORT = re.compile(
-    r'import\s+(?:[\s\S]*?\sfrom\s*)?(["\'])((?:(?!\1)[\s\S])+?)\1')
+    r'import\s+(?:[^"\'`;]*?\sfrom\s*)?(["\'])((?:(?!\1)[\s\S])+?)\1')
 
 # stderr node: `<файл>:<номер>` — сама строка — каретка — `SyntaxError: <что>`.
 JS_CHECK_AT = re.compile(r'^(\S+):(\d+)$', re.M)
@@ -98,7 +103,8 @@ def _block_kind(attrs: str):
     if JS_CHECK_SRC.search(attrs):
         return None
     m = JS_CHECK_TYPE.search(attrs)
-    kind = m.group(2).lower() if m else ''
+    # кавычек может и не быть — берём первую сработавшую группу альтернатив
+    kind = next((g for g in (m.groups() if m else ()) if g is not None), '').lower()
     if kind == 'module':
         return True
     if kind == '' or 'javascript' in kind:

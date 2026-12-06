@@ -140,19 +140,12 @@ TWO_R = 'SELECT b, a FROM t2'
     assert [(hit['table'], hit['kind']) for hit in hits] == [('t2', 'order')]
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: каноническая форма `INSERT IGNORE INTO` '
-                                       'не матчится `SQL_ALIGN_INSERT` — альтернатива '
-                                       'съедает либо `IGNORE`, либо `INTO`, и рассогласование '
-                                       'плейсхолдеров в таких запросах молча пропускается')
 def test_insert_ignore_into_is_not_blind(tmp_path):
     """`INSERT IGNORE INTO` — стандартная форма MySQL: сверять обязаны, как и `INSERT INTO`."""
     hits = _scan(tmp_path, "SAVE = 'INSERT IGNORE INTO t (a, b) VALUES (%s)'\n")
     assert [hit['kind'] for hit in hits] == ['placeholders']
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: фильтр `table=` не применяется к находкам '
-                                       '`placeholders` — `_count` пишет их до проверки имени '
-                                       'таблицы, и чужие таблицы протекают сквозь фильтр')
 def test_table_filter_covers_placeholder_findings(tmp_path):
     """Обещание докстринга — «сверять только эту таблицу»: находок про `t2` быть не должно."""
     src = """

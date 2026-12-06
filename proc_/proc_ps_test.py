@@ -351,9 +351,6 @@ def test_kill_propagates_port_error(tmp_path):
     assert out['targets'] == [] and 'error' in out
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: proc_ps_kill не передаёт root в _proc_ps_me_and_ancestors'
-                                       ' — предки читаются из живого /proc, и при чужом root'
-                                       ' обёртка-предок попадает в мишени вопреки докстрингу')
 def test_kill_ancestor_chain_must_come_from_the_given_root(tmp_path, monkeypatch):
     """root=фейк: предок своего pid (4200031←4200032) обязан быть в skipped, а не в мишенях."""
     root = _proc_tree(tmp_path / 'proc', {
