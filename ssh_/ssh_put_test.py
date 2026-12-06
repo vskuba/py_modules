@@ -157,10 +157,6 @@ def test_two_hosts_in_target_rejected(monkeypatch):
     assert calls == []
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: `_target_split` считает значение флага вторым хостом: '
-                                       'цель с ключом из докстринга (`-i ~/.ssh/k user@host`) '
-                                       'отвергается ValueError, хотя именно её обещает документация '
-                                       'и принимает `ssh_x`')
 def test_target_with_key_flag_is_not_rejected(monkeypatch):
     """`ssh_x` ходит по цели `-i ключ хост`; `ssh_put` обязан переносить по той же цели."""
     seen = []
