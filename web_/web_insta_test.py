@@ -159,11 +159,6 @@ def test_download_names_by_content_hash_and_writes_registry(monkeypatch, tmp_pat
     assert len(reg) == 3 and reg[0]['pk'] == '0'          # старая запись цела
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: _seen_rows собирает в seen имена файлов с ".jpg", '
-                          'проверка в one() сравнивает хеш без расширения — '
-                          'пересечения нет, скачанное при каждом прогоне '
-                          'перезаливается заново (обещание дока "не перекачивается" мертво)')
 def test_download_skips_content_already_in_registry(monkeypatch, tmp_path):
     """Контент с этим хэшем уже в реестре — файл не пишется повторно, строк нет."""
     a = b'CCCC' * 10

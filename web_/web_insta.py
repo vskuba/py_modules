@@ -125,9 +125,10 @@ def _balanced(s: str, i: int) -> int:
 
 
 def _seen_rows(out) -> set:
+    """Уже скачанные хэши: из имён реестра — расширение, как и в one(), не в счёт."""
     from pathlib import Path
     old = out / 'posts.json'
-    return {r['file'] for r in (json.loads(old.read_text()) if old.exists() else [])}
+    return {r['file'].rsplit('.', 1)[0] for r in (json.loads(old.read_text()) if old.exists() else [])}
 
 
 if __name__ == '__main__':
