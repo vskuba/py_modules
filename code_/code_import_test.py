@@ -1,8 +1,6 @@
 """Проверки `code_import`: имена без чтения, источники, оговорки и `# noqa`."""
 import textwrap
 
-import pytest
-
 from code_.code_import import code_import, code_import_format
 
 
@@ -90,10 +88,6 @@ def test_try_except_pair_alive_when_name_read(tmp_path):
     assert code_import(tmp_path) == []
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: присваивание в except-ветке (`x = None`) '
-                                       'попадает в чтение имени — обещание докстринга '
-                                       '«не читают — умирают оба» не держится: мёртвый '
-                                       'импорт не сообщается')
 def test_try_except_pair_dead_when_name_never_read(tmp_path):
     _file(tmp_path, 'a.py', '''
         try:

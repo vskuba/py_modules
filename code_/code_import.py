@@ -16,7 +16,7 @@
 основания и разная цена ложного срабатывания.
 
 Что считается прочитанным:
-* любое вхождение `ast.Name` (`json.dumps` — прочитали `json`);
+* чтение `ast.Name` — `json.dumps` прочитали `json`, а `json = None` — нет;
 * имя в `__all__` — реэкспорт осознан;
 * `try: import x / except ImportError: x = None` судится по имени целиком:
   имя читается — живы обе ветки, не читается — мертвы обе, как и есть.
@@ -107,7 +107,11 @@ def _file_imports(path: Path) -> list:
         return []
     lines = text.splitlines()
 
-    used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    # ⚠ Читается = именно Load: присваивание (`json = None` в except-ветке) —
+    # не чтение, иначе пара `try: import x / except: x = None` вечно считалась
+    # живой и мёртвый импорт не сообщался.
+    used = {node.id for node in ast.walk(tree)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
     used |= _dunder_all(tree)
 
     out = []
