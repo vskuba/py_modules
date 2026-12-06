@@ -394,8 +394,6 @@ def test_sweep_layers_dns_and_registry_per_domain(monkeypatch):
     assert b['error'] == 'пусто по всем слоям'
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: DoH отдаёт TXT в кавычках («"v=spf1 …"»), '
-                                       'startswith не срабатывает — spf всегда пуст')
 def test_sweep_spf_from_quoted_txt_as_doh_delivers(monkeypatch):
     """dns.google кладёт TXT в кавычки — разбор `v=spf1` должен снимать их, а не терять."""
     async def dns(domain, types=()):
