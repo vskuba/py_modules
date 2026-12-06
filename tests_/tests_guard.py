@@ -50,11 +50,13 @@ from pathlib import Path
 
 # Комментарии, которые снимаются из не-Python текста: SQL, JS, разметка.
 # ⚠ `#` тоже комментарий MySQL, но в CSS это цвет, а в разметке — якорь;
-# поэтому он снимается только там, где стоит с начала строки.
+# поэтому он снимается только там, где стоит с начала строки. `--` такого
+# соседа не бывает, поэтому его снимаем и в середине строки (комментарий SQL).
 TESTS_GUARD_COMMENT_RE = (
     (re.compile(r'/\*.*?\*/', re.S), ' '),
     (re.compile(r'<!--.*?-->', re.S), ' '),
-    (re.compile(r'^\s*(--|#).*$', re.M), ''),
+    (re.compile(r'^\s*#.*$', re.M), ''),
+    (re.compile(r'(?<!<)--.*$', re.M), ''),
     (re.compile(r'(?<![:\w])//.*$', re.M), ''),
 )
 
@@ -75,7 +77,12 @@ def tests_guard_code(target) -> str:
     ⚠ Именно docstring, а не «первая строка»: у вложенных функций и классов они
     свои, и объяснение чаще всего лежит как раз там.
     """
-    tree = ast.parse(_source_of(target))
+    try:
+        tree = ast.parse(_source_of(target))
+    except SyntaxError as err:
+        # наружу — только ValueError: на «не читается» его поднимает `_source_of`,
+        # и на «не разбирается» докстринг обещает тот же
+        raise ValueError(f'исходник не разбирается: {err}') from err
 
     for node in ast.walk(tree):
         body = getattr(node, 'body', None)

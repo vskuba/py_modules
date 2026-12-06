@@ -173,8 +173,6 @@ def test_text_double_slash_respects_protocol_and_division():
 # ————— найденные расхождения —————
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: доктринг обещает ValueError и на «не разбирается», '
-                                       'а из tests_guard_code наружу уходит SyntaxError')
 def test_code_raises_value_error_on_unparsable_source(tmp_path):
     path = tmp_path / 'broken.py'
     path.write_text('def (:\n', encoding='utf-8')
@@ -183,8 +181,6 @@ def test_code_raises_value_error_on_unparsable_source(tmp_path):
         guard.tests_guard_code(path)
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: доктринг обещает снимать `--` (ограничение «с начала '
-                                       'строки» в доктринге наложено только на `#`), а регулярка вычищает `--` лишь с начала строки')
 def test_text_drops_sql_comment_inside_line():
     out = guard.tests_guard_text('SELECT id FROM t -- пояснение к запросу')
 
