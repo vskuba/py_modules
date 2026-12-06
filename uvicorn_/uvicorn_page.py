@@ -28,8 +28,11 @@ import tempfile
 
 from uvicorn_.uvicorn_panel import uvicorn_panel_client
 
-_ATTR_LINK = re.compile(r'\b(href|src|action)="(/[^"]*)"')
-_URL_LINK = re.compile(r'url\((["\']?)/(?!["\'])')
+# ⚠ Ссылка вида `//host/path` — не корневая, а чужой хост (протокол берётся от
+# страницы): `(?!/)` не даёт подставить к нему origin — иначе ресурс уезжает на
+# панель и отсутствует.
+_ATTR_LINK = re.compile(r'\b(href|src|action)="(/(?!/)[^"]*)"')
+_URL_LINK = re.compile(r'url\((["\']?)/(?!["\']|/)')
 
 
 async def uvicorn_page_capture(path, out='', method='GET', body=None,
