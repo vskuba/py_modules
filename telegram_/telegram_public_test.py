@@ -70,9 +70,6 @@ def test_info_reads_title_description_and_counter(monkeypatch):
     assert info['subscribers'] == 12345
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: жадующее `[^<]*` перед датой съедает начало месяца — '
-                          'плашка «May 1, 2019» приезжает обрезанной `y 1, 2019`')
 def test_info_plaque_keeps_whole_month_name(monkeypatch):
     """Дата заведения из служебной плашки обязана приезжать целиком."""
     page = ('<div class="tgme_channel_info">x</div>'
@@ -101,9 +98,6 @@ def test_info_without_counter_or_plaque_is_still_ok(monkeypatch):
     assert info['ok'] is True and info['subscribers'] is None and info['created'] == ''
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: запятая в счётчике (английская форма `12,345`) не снимается — '
-                          'шаблон счётчика её допускает, а int() падает на ValueError')
 def test_info_counter_with_comma_separator(monkeypatch):
     """Регулярка счётчика допускает запятую — значит `12,345` обязан стать числом, а не падать."""
     page = ('<span class="counter_value">12,345</span>'

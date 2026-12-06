@@ -48,11 +48,13 @@ def telegram_public_info(channel: str, *, timeout: float = 20.0) -> dict:
     subs = re.search(r'counter_value">([\d\s\u2009,]+)</span>\s*'
                      r'<span class="counter_type">[^<]*(subscriber|member)',
                      page, re.S | re.I)
-    born = re.search(r'class="tgme_widget_message_service_text[^>]*>[^<]*'
+    # `[^<]*` ленивое: жадующее слезало к концу месяца и возвращало «y 1, 2019» вместо «May 1, 2019».
+    born = re.search(r'class="tgme_widget_message_service_text[^>]*>[^<]*?'
                      r'(\w+ \d{1,2}, \d{4}|Created|создан)', page, re.I)
     return {'ok': True, 'channel': channel, 'title': _telegram_public_clean(title),
             'description': _telegram_public_clean(desc),
-            'subscribers': int(subs.group(1).replace(' ', '').replace('\u2009', '')) if subs else None,
+            # в счётчике разделители (пробелы, thin space, запятые) — цифры остаются цифры
+            'subscribers': int(re.sub(r'\D', '', subs.group(1))) if subs else None,
             'created': born.group(1) if born else '', 'error': ''}
 
 
@@ -107,7 +109,10 @@ def _telegram_public_page(channel: str, *, before: int = 0,
                       headers={'User-Agent': _UA})
     except httpx.HTTPError as e:
         return None, f'{type(e).__name__}'
-    if r.status_code != 200 or 'tgme_widget_message' not in r.text and 'tgme_channel_info' not in r.text:
+    # признаки публичной страницы: лента, шапка канала или счётчик подписчиков —
+    # страница с цифрами подписчиков не бывает заглушкой приватного канала
+    marks = ('tgme_widget_message', 'tgme_channel_info', 'counter_value')
+    if r.status_code != 200 or not any(mark in r.text for mark in marks):
         return None, f'HTTP {r.status_code} или приватный'
     return r.text, ''
 
