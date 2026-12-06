@@ -316,9 +316,13 @@ def _variants(raw) -> list:
         value = str(item.get('value') or '').strip()[:BROWSER_INSPECT_SELECTOR_LIMIT]
         if not value:
             continue
+        # ⚠ `0` — законный ответ «не нашлось», и терялся он в `str(0 or '')`:
+        # пустая строка — не цифра, и вариант уходил как -1, «браузер не
+        # разбирает», там, где надо сказать «пусто».
+        count = str(item.get('count') if item.get('count') is not None else '')
         out.append({'label': str(item.get('label') or '')[:40],
                     'value': value,
-                    'count': int(item.get('count') if str(item.get('count') or '').lstrip('-').isdigit() else -1)})
+                    'count': int(count) if count.lstrip('-').isdigit() else -1})
 
     return out
 
