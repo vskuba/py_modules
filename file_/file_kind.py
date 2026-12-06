@@ -24,6 +24,11 @@ for _ext, _magic in FILE_CHECK_MAGIC.items():
     if _ext != 'webp':
         _EXT_BY_MAGIC.setdefault(_magic, 'zip' if _ext == 'apk' else _ext)
 
+# Один формат, вписанный двумя ярлыками: `.jpeg` — тот же JPEG, и `FILE_CHECK_MAGIC`
+# считает их равными, поэтому враньем ярлык не считается. `apk` сюда не кладём:
+# по договору модуля это другой ярлык, и его правят на `.zip`.
+_ALIASES = {'jpg': ('.jpg', '.jpeg')}
+
 # Форматов, которых нет у `file_check`, здесь три: их ярлык тоже надо уметь
 # подобрать, а спрашивать о них нечего — голова молчит, только сигнатура.
 _KINDS = tuple((magic, ext, ext) for magic, ext in _EXT_BY_MAGIC.items()) + (
@@ -64,7 +69,7 @@ def file_kind(path: str) -> dict:
         return {'path': path, 'kind': 'binary', 'mime': 'application/octet-stream',
                 'ext': ext, 'ok': True, 'suggest': ''}
     right = '.' + kind
-    ok = ext == right
+    ok = ext in _ALIASES.get(kind, (right,))
     return {'path': path, 'kind': kind, 'mime': _MIME[kind], 'ext': ext, 'ok': ok,
             'suggest': '' if ok else (path[:-len(ext)] if ext else path) + right}
 
