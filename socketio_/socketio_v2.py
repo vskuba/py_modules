@@ -103,6 +103,12 @@ class SocketIoV2:
             if event is not None:
                 return event
 
+            if isinstance(raw, str) and raw.startswith(
+                    SOCKETIO_V2_MESSAGE + SOCKETIO_V2_ERROR):
+                # отказ пространства посреди сессии — тот же путь, что при
+                # рукопожатии: молчало бы, сервер просто закрыл бы сокет
+                raise SocketIoV2Error(f'сервер отказал: {raw[2:][:200]}')
+
             if raw == SOCKETIO_V2_PING:
                 await self.ws.send(SOCKETIO_V2_PONG)
 

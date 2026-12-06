@@ -183,9 +183,6 @@ def test_next_closed_raises_socketio_error():
     asyncio.run(check())
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: next() глотает отказ пространства `44…`: '
-                                       'по докстрингу обязан кидать SocketIoV2Error, '
-                                       'а кидает asyncio.TimeoutError')
 def test_next_namespace_error_raises_socketio_error():
     """`44` в середине сессии — отказ пространством, тот же путь, что при рукопожатии."""
     async def check():
