@@ -183,7 +183,9 @@ def uvicorn_sweep_page(page: str, base: str = '', user: str = '',
             got = web_drive_eval(url, script, size=size,
                                  wait_ms=UVICORN_SWEEP_BUDGET_MS)
     except Exception as fault:  # noqa: BLE001 — отказ страницы это находка
-        return [f'не открылась: {str(fault).splitlines()[0][:120]}']
+        # ⚠ У отказа без текста `splitlines()` — пустой список, и `[0]` бросал
+        # IndexError: обход падал на странице вместо находки «не открылась».
+        return [f'не открылась: {(str(fault).splitlines() or [""])[0][:120]}']
 
     return _sweep_marks(got)
 
