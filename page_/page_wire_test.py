@@ -126,9 +126,6 @@ def test_routers_accept_dir_file_or_list(tmp_path):
     assert from_file == {'/b'}
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: после последнего декоратора _ROUTE сканирует '
-                                       'до конца файла и берёт модульный литерал '
-                                       '"FALLBACK = \'...html\'" шаблоном последней точки')
 def test_module_level_literal_after_last_route_is_not_paired(tmp_path):
     """Модульный литерал `.html` после последнего декоратора — не шаблон его точки."""
     text = ("@router.get('/page')\nasync def page(r):\n    return _render(r)\n\n"
