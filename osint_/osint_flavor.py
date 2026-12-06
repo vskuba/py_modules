@@ -54,8 +54,9 @@ def osint_flavor_probe(name: str, *, utm: bool = True, timeout: float = 10.0) ->
                       follow_redirects=True, headers={'User-Agent': _FLAVOR_UA})
     except httpx.HTTPError as e:
         why = str(e).lower()
+        # закрытый порт — не DNS-проблема: хост жив и отвечает, это `down`
         cls = 'nx' if 'nodename' in why or 'nameresolution' in why else 'dns' \
-            if 'connect' in why and 'refused' in why else 'down'
+            if 'connect' in why and 'refused' not in why else 'down'
         return {'ok': False, 'name': name, 'ip': '', 'code': 0, 'size': 0,
                 'class': cls, 'cookies': [], 'error': f'{type(e).__name__}'}
     body = r.text.lower()

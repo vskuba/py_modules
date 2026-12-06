@@ -79,11 +79,6 @@ def test_timeout_is_down(monkeypatch):
     assert osint_flavor_probe('x.shop')['class'] == 'down'
 
 
-@pytest.mark.xfail(strict=True,
-                   reason='BUG: TCP "connection refused" is classified as "dns" '
-                          '(`connect` and `refused` in the error text), but a closed '
-                          'port is not a DNS problem — the module docstring itself says '
-                          'a port closed yesterday should look like "down"')
 def test_refused_port_is_down_not_dns(monkeypatch):
     """Порт закрыт (`connection refused`) — это `down`, а не DNS-проблема."""
     _patch(monkeypatch, _get(httpx.ConnectError('[Errno 111] Connection refused')))
