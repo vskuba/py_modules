@@ -200,9 +200,6 @@ def test_recv_raises_on_cut_midframe():
 
 # ————— известные дефекты (не чиним, отмечаем) —————
 
-@pytest.mark.xfail(strict=True, reason='BUG: adb_ws_open читает ответ блоками по 4096 и выбрасывает '
-                   'байты первого кадра, пришедшего сразу после заголовков, — события сервера, '
-                   'начавшиеся в ту же секунду, теряются')
 def test_open_keeps_frame_that_came_with_headers(monkeypatch):
     """Первый кадр в том же пакете, что и 101-ответ, обязан дожить до первого `adb_ws_recv`."""
     _serve(monkeypatch, FakeSock(H101 + _srv(0x1, b'event')))
@@ -210,8 +207,6 @@ def test_open_keeps_frame_that_came_with_headers(monkeypatch):
     assert adb_ws_recv(sock) == 'event'
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: путь `ws://host` без маршрута даёт кривую строку '
-                   'запроса `GET  HTTP/1.1` (два пробела) вместо `GET / HTTP/1.1` — сервер отвечает 400')
 def test_open_empty_path_defaults_to_root(monkeypatch):
     """URL без пути — маршрут обязан свернуться в `/`, иначе HTTP-запрос невалиден."""
     sock = _serve(monkeypatch, FakeSock(H101))
