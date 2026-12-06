@@ -134,9 +134,6 @@ def test_empty_strings_give_empty_dict_even_when_asked():
     assert json_from_string('   \n ', raise_on_error=True) == {}
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: ветка JSONDecodeError в json_.py зовёт logger_info '
-                                       'дважды идентичным блоком (строки 98-102 и 103-107) — '
-                                       'какой бы то ни было провал пишется в журнал удвоенно')
 def test_parse_failure_is_logged_once(logged):
     """Один провал разбора — одна строка в журнале, а не две копии стека."""
     assert json_from_string('мусор без скобок') == {}
