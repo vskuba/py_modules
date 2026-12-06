@@ -59,6 +59,12 @@ class _Sandbox:
     """Набор подмен фикстуры (Path не даёт вешать на себя атрибуты)."""
 
 
+def _land_guard_off(monkeypatch):
+    """Сторож `land` выключен: карточка не на моторе и с ответом — тесты про другое."""
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_working', lambda **kw: [])
+    monkeypatch.setattr(dsh_board_cli, 'dsh_session_answer_last', lambda session, **kw: 'готово')
+
+
 # ── заведение карточки ──
 
 def test_new_worktree_card_lives_in_technical_workspace(sandbox):
@@ -108,6 +114,7 @@ def test_cli_land_finds_copy_by_metadata(sandbox, monkeypatch, capsys):
     landed = []
     monkeypatch.setattr(dsh_board_cli, 'dsh_session_find',
                         lambda session, **kw: {'cwd': str(sandbox.technical)})
+    _land_guard_off(monkeypatch)
     monkeypatch.setattr(dsh_board_cli, 'dsh_board_archive', lambda session, **kw: {})
     monkeypatch.setattr(dsh_board_cli, 'dsh_worktree_land',
                         lambda path, message: landed.append(path) or {'branch': 'dsh/pravka', 'merged': True})
@@ -125,6 +132,7 @@ def test_cli_land_old_card_falls_back_to_cwd(sandbox, monkeypatch, capsys):
     """Старая карточка (метаданных нет) — копия по-прежнему в её cwd, проект снимается."""
     landed = []
     monkeypatch.setattr(dsh_board_cli, 'dsh_session_find', lambda session, **kw: {'cwd': COPY_OLD})
+    _land_guard_off(monkeypatch)
     monkeypatch.setattr(dsh_board_cli, 'dsh_board_archive', lambda session, **kw: {})
     monkeypatch.setattr(dsh_board_cli, 'dsh_worktree_land',
                         lambda path, message: landed.append(path) or {'branch': 'dsh/staraya', 'merged': True})
@@ -133,6 +141,46 @@ def test_cli_land_old_card_falls_back_to_cwd(sandbox, monkeypatch, capsys):
     capsys.readouterr()
     assert landed == [COPY_OLD]
     assert sandbox.calls == [('workspace/delete', {'request': {'workspaceId': 'w-old'}})]
+
+
+def _land_env(monkeypatch, working=(), answer='готово'):
+    """Карточка с копией и сторож `land` подменён: источник истины `working` — в аргументах."""
+    landed = []
+    monkeypatch.setattr(dsh_board_cli, 'dsh_session_find', lambda session, **kw: {'sessionId': 'card-1'})
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_worktree_row', lambda session: {'path': COPY})
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_working', lambda **kw: [{'session': s} for s in working])
+    monkeypatch.setattr(dsh_board_cli, 'dsh_session_answer_last', lambda session, **kw: answer)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_archive', lambda session, **kw: {})
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_workspace_drop', lambda path, **kw: None)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_board_worktree_forget', lambda session: None)
+    monkeypatch.setattr(dsh_board_cli, 'dsh_worktree_land',
+                        lambda path, message: landed.append(path) or {'branch': 'dsh/pravka', 'merged': True})
+    return landed
+
+
+def test_cli_land_refuses_working_card(sandbox, monkeypatch, capsys):
+    """06.12: `land` по карточке на занятом моторе — отказ, код 1, копия и карточка целы."""
+    landed = _land_env(monkeypatch, working=['card-1'])
+    assert dsh_board_cli_main(['land', 'card-1']) == 1
+    err = capsys.readouterr().err
+    assert 'card-1' in err and 'ещё работает' in err and '--force' in err
+    assert landed == []
+
+
+def test_cli_land_refuses_card_without_answer(sandbox, monkeypatch, capsys):
+    """Карточка свободна, но ответа нет — принимать нечего, `land` отказывает."""
+    landed = _land_env(monkeypatch, answer='')
+    assert dsh_board_cli_main(['land', 'card-1']) == 1
+    err = capsys.readouterr().err
+    assert 'card-1' in err and 'нет ответа' in err
+    assert landed == []
+
+
+def test_cli_land_force_overrides_guard(sandbox, monkeypatch, capsys):
+    """`--force` — сторож молчит: принимает и по живому кругу, на свой риск."""
+    landed = _land_env(monkeypatch, working=['card-1'], answer='')
+    assert dsh_board_cli_main(['land', 'card-1', '--force']) == 0
+    assert landed == [COPY]
 
 
 # ── уборка ──

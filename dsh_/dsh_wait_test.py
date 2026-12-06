@@ -886,13 +886,14 @@ def test_collect_is_a_live_waiter(home, monkeypatch):
     monkeypatch.setattr(dsh_fanout_log, 'DSH_FANOUT_LOG_POLL', 0.05)
     polls = []
 
-    def working(**kw):
+    def motors_busy(**kw):
         # каждый виток ожидания: карточка под живым процессом — заставе сказать нечего
         assert dsh_wait.dsh_wait_waiter_gaps(owner) == []
         polls.append(1)
-        return [{'session': card}] if len(polls) < 2 else []
+        busy = [{'session': card}] if len(polls) < 2 else []
+        return {'capacity': 4, 'queued': len(busy), 'working': busy, 'waiting': []}
 
-    monkeypatch.setattr(dsh_board, 'dsh_board_working', working)
+    monkeypatch.setattr(dsh_board, 'dsh_board_motors_busy', motors_busy)
     monkeypatch.setattr(dsh_session, 'dsh_session_answer_last', lambda session, **kw: 'SUMMARY: готово')
     monkeypatch.setattr(dsh_session, 'dsh_session_find', lambda session, **kw: _item(card, turns=1))
 

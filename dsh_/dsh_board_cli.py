@@ -35,7 +35,7 @@ from dsh_.dsh_board import DSH_BOARD_BRIEF_ASK, DSH_BOARD_CONTINUE_TEXT, DSH_BOA
     dsh_board_fanout, dsh_board_goal_session, dsh_board_model_of, dsh_board_motors_busy, \
     dsh_board_motors_set, dsh_board_session_new, \
     dsh_board_sessions, dsh_board_settings, dsh_board_state, dsh_board_tool, \
-    dsh_board_repo_guard, dsh_board_rules, \
+    dsh_board_repo_guard, dsh_board_rules, dsh_board_working, \
     dsh_board_worktree_forget, dsh_board_worktree_head, dsh_board_worktree_row, \
     dsh_board_worktree_test_ask
 from dsh_.dsh_fanout_log import (dsh_fanout_log_collect, dsh_fanout_log_done, dsh_fanout_log_same,
@@ -238,6 +238,8 @@ def _run(args) -> int:
                              'diff': dsh_worktree_diff(cwd, args.stat)}, lambda v: v['diff'])
 
     if command == 'land':
+        if not args.force:
+            _land_guard(args.session, base=base)
         cwd = dsh_board_worktree_row(args.session).get('path') or item.get('cwd') or ''
         if not cwd:
             raise ValueError(f'у карточки {args.session} нет каталога копии')
@@ -455,6 +457,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     land = command('land', 'принять работу субагента: коммит в его ветке, слияние в основную копию, уборка')
     land.add_argument('session')
     land.add_argument('--message', default=None, help='сообщение коммита незакоммиченного (по умолчанию «dsh: <имя>»)')
+    land.add_argument('--force', action='store_true',
+                      help='принять и по живому кругу, и без ответа — на свой риск, сторож молчит')
     drop_tree = command('drop-worktree', 'убрать копию репозитория карточки (ветка остаётся)')
     drop_tree.add_argument('session')
     drop_tree.add_argument('--force', action='store_true', help='и с незакоммиченными правками')
@@ -552,6 +556,24 @@ def _text(value: str) -> str:
     if not text.strip():
         raise ValueError('пустой текст промпта')
     return text
+
+
+def _land_guard(session: str, *, base: str) -> None:
+    """Сторож `land`: не принимать работу карточки, которая ещё работает или молчит.
+
+    06.12 `land` слил незавершённый тестовый файл с 19 падающими тестами: карточка была
+    в работе (`working` показывал её на занятом моторе), а `land` молча закоммитил её
+    полуночную грязь, слил и снёс копию с карточкой из-под живого агента. Источник
+    истины тот же, что у `dsh-board working` — занятые моторы хоста; ответа нет —
+    коммитить в ветке нечего, слияние примет пустую работу. `--force` — молча, как
+    было: на свой риск.
+    """
+    if session in {row.get('session') for row in dsh_board_working(base=base)}:
+        raise ValueError(f'карточка {session} ещё работает (мотор занят) — принимать по живому '
+                         f'кругу нельзя: дождись ответа (`dsh-board wait`) или повтори с --force')
+    if not (dsh_session_answer_last(session, base=base) or '').strip():
+        raise ValueError(f'у карточки {session} ещё нет ответа — принимать нечего: '
+                         f'дождись ответа (`dsh-board wait`) или повтори с --force')
 
 
 def _print(args, value, as_text) -> int:
