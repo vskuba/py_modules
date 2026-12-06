@@ -27,10 +27,6 @@ def test_guard_rejects_empty_from_or_non_string_to():
         assert translate_fixes_guard(bad) == 'пустая правка', bad
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: translate_fixes_guard проверяет на пустоту только `from` '
-                                       '(плюс не-строку в `to`), а пустую строку в `to` пропускает: '
-                                       'правка вида {"from": "Кіев", "to": ""} признаётся годной, и '
-                                       '`text_grammar apply` стирает из текста все вхождения `from`')
 def test_guard_rejects_empty_replacement_as_text_deletion():
     """`to: ''` (или поле `to` забыли) — это не правка, а удаление: охрана обязана отказать."""
     assert translate_fixes_guard({'from': 'Кіев', 'to': ''}) == 'пустая правка'
@@ -100,11 +96,6 @@ def test_merge_apostrophe_needs_cyrillic_on_both_sides():
     assert [g['to'] for g in good] == ["web'сайт", "abc'def"]
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: merge приводит `to` к строке (`f.get("to") or ""`) ДО охраны, '
-                                       'и проверка `not isinstance(b, str)` в translate_fixes_guard уже не '
-                                       'срабатывает: правка с `to: null` (ответ модели без поля, список, '
-                                       'собранный руками) доживает до merged.json как `to: ""` — '
-                                       '`text_grammar apply` удалит из текста все вхождения `from`')
 def test_merge_drops_fix_that_would_erase_the_word():
     """Правка без замены не должна сводиться к удалению: `to: null` обязан быть отброшен."""
     good, dropped = translate_fixes_merge([[{'from': 'Кіев', 'to': None}, {'from': 'Кіев, місто'}]])
