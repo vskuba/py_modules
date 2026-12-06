@@ -124,10 +124,17 @@ def email_local(first: str, last: str = '', rand: random.Random = None) -> str:
     функция затем, чтобы вызывающий мог взять только форму, не трогая домен.
 
     ⚠ Фамилии нет — формы с ней выпадают сами: `flast` без фамилии дал бы одну
-    букву, а `last.first` — имя с лишней точкой впереди.
+    букву, а `last.first` — имя с лишней точкой впереди. Симметрично и с
+    пустым именем: голая форма `first` по нему дала бы пустую локальную часть.
     """
     rand = rand or random
     shapes = EMAIL_SHAPES if last else (('first', 1),)
+    if not first:
+        # Та же логика, что у «фамилии нет», только зеркально: форма, живущая
+        # одним именем, без имени пуста — её выкидываем до розыгрыша.
+        shapes = tuple(shape for shape in shapes if shape[0] != 'first')
+        if not shapes:
+            return ''
     local = _shape_apply(_pick(shapes, rand), first, last)
     if not local:
         return ''
