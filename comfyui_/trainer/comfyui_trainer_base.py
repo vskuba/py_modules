@@ -228,10 +228,13 @@ def comfyui_trainer_base(src, dst, *, farm_ssh, farm_container,
         return subprocess.run(cmd, capture_output=True, text=True,
                               check=True, errors='replace').stdout
 
-    out = _run(['ssh', *str(farm_ssh).split(), f'docker exec {farm_container} {python} '
-                f'/tmp/comfyui_trainer_base.py'])
-    _run(['ssh', *str(farm_ssh).split(), f'docker exec {farm_container} rm -f '
-          f'/tmp/comfyui_trainer_base.py'])
+    # ⚠ Прогоны — через `comfyui_trainer_wrap`, как и заливка: при пустом
+    # контейнере (инструмент на хосте) прямой `docker exec {farm_container}` давал
+    # `docker exec  python …` — docker ругался на пустой аргумент.
+    out = _run(['ssh', *str(farm_ssh).split(), comfyui_trainer_wrap(
+        farm_container, f'{python} /tmp/comfyui_trainer_base.py')])
+    _run(['ssh', *str(farm_ssh).split(), comfyui_trainer_wrap(
+        farm_container, f'rm -f /tmp/comfyui_trainer_base.py')])
     print(out)
     return str(dst)
 

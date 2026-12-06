@@ -132,11 +132,6 @@ def test_farm_failure_is_not_swallowed(monkeypatch):
     assert err.value.returncode == 255
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason='BUG: прогоны конвертера в comfyui_trainer_base идут через '
-                          '`docker exec {farm_container}` напрямую, минуя '
-                          'comfyui_trainer_wrap: при пустом контейнере (инструмент на '
-                          'хосте — см. докстринг wrap) получается `docker exec  python …`')
 def test_host_mode_runs_converter_on_the_host(monkeypatch):
     """Пустой контейнер — конвертер и уборка без docker, той же командой, что и заливка."""
     calls = _farm(monkeypatch)
