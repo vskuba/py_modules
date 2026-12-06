@@ -111,6 +111,12 @@ def _css_scan(text: str):
             return ('«*/» без начала — комментарий закрыт раньше, и его хвост '
                     'читается как код: следующее правило браузер выбросит'), at
 
+        if text[at:at + 4].lower() == 'url(':
+            # url-token глотает всё до `)`: маркеры комментария внутри него —
+            # текст адреса, а не комментарий (CSS Syntax, consume a url token).
+            at = _css_url_end(text, at)
+            continue
+
         char = text[at]
         if char in '"\'':
             at = _css_string_end(text, at)
@@ -152,6 +158,25 @@ def _css_string_end(text: str, at: int) -> int:
     return at
 
 
+def _css_url_end(text: str, at: int) -> int:
+    """Смещение сразу за `url(...)`: url-token глотает всё до `)` включительно.
+
+    ⚠ Маркеры `/*` и `*/` внутри url-token — текст адреса, а не комментарий:
+    `url(http://x/*y)` — валидное значение, браузер не теряет ни правила.
+    Кавычки внутри глотка — строки: `)` внутри строки url не закрывает.
+    """
+    at += 4  # за «url(»
+    while at < len(text):
+        if text[at] in '"\'':
+            at = _css_string_end(text, at)
+            continue
+        if text[at] == ')':
+            return at + 1
+        at += 1
+
+    return at
+
+
 def _css_rules(text: str) -> int:
     """Сколько блоков правил в файле — грубо, по открывающим скобкам вне строк."""
     at, size, count = 0, len(text), 0
@@ -160,6 +185,9 @@ def _css_rules(text: str) -> int:
         if two == '/*':
             end = text.find('*/', at + 2)
             at = size if end < 0 else end + 2
+            continue
+        if text[at:at + 4].lower() == 'url(':
+            at = _css_url_end(text, at)
             continue
         if text[at] in '"\'':
             at = _css_string_end(text, at)
