@@ -241,8 +241,8 @@ def test_synonym_group_links_words_without_common_root(tmp_path):
     assert hits[0]['coverage'] > 0.3  # synonym coverage counts discounted: warning stays honest
 
 
-def test_test_function_stays_out_and_lends_weight_to_its_module(tmp_path):
-    """Тест из выдачи убран, но его находка тянет вверх функции проверяемого модуля."""
+def test_test_function_stays_out_and_lends_no_weight(tmp_path):
+    """Тест из выдачи убран, и модуль его словами не находится: только своим докстрингом."""
     layer = tmp_path / 'pym'
     _write(layer / 'qz_/qz_do.py', '''
         def qz_do(page):
@@ -257,7 +257,7 @@ def test_test_function_stays_out_and_lends_weight_to_its_module(tmp_path):
     names = [h['name'] for h in hits]
     assert not [h for h in hits if h['name'].startswith('test_')
                 or h['where'].endswith('_test.py')]
-    assert 'qz_do' in names  # своей роднёю модуль не нашёлся — пришёл вес теста
+    assert 'qz_do' not in names  # слова теста модулю не передаются (замер §6.1)
 
     shown = tool_find('зависшая вкладка закрывается', root=layer, tests=True)
     assert 'test_qz_do_closes_stuck' in [h['name'] for h in shown]

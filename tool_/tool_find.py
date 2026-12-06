@@ -65,7 +65,6 @@ TOOL_FIND_PREFIX = 0.85         # общее начало: «картинка» 
 TOOL_FIND_FRAGMENT = 0.45       # кусок в середине: «логин» внутри «залогиниться» — может, случайность
 TOOL_FIND_WEAK = 0.5            # качество совпадения, ниже которого выдача признаётся слабой
 TOOL_FIND_SYNONYM = 0.9         # совпадение словом из синонимной группы — чуть дешевле точного
-TOOL_FIND_TEST_BOOST = 0.5      # доля веса находки-теста, передаваемая функциям её модуля
 TOOL_FIND_SYNONYMS_FILE = Path(__file__).resolve().parent / 'tool_find_synonyms.txt'
 
 # Себя инструмент из выдачи убирает: «ищи инструмент искалкой инструментов» — не ответ,
@@ -194,7 +193,7 @@ def tool_find(query: str, limit: int = TOOL_FIND_LIMIT, root=None,
                     best[want] = kin
 
     if not tests:
-        _drop_tests(records, rank_of, score, covered)
+        _drop_tests(records, score, covered)
 
     unique = len(set(wanted))
     coverage = {i: sum(best.values()) / unique for i, best in covered.items()}
@@ -622,51 +621,24 @@ def _is_test(record: dict) -> bool:
         record['kind'] == 'func' and record['name'].startswith('test_'))
 
 
-def _module_of(record: dict) -> str:
-    """Модуль, к которому относится запись: у теста — проверяемый им файл.
-
-    `browser_cdp_unstick_test.py` проверяет `browser_cdp_unstick.py`, и именно
-    его функции должны получать вес находки-теста.
-    """
-    where = record['where']
-    if where.endswith('_test.py'):
-        return where[:-len('_test') - len('.py')] + '.py'
-
-    return where
-
-
-def _drop_tests(records: list[dict], rank_of: list[int],
-                score: dict[int, float], covered: dict[int, dict]) -> None:
-    """Убрать тесты из выдачи, передав их вес функциям проверяемого модуля.
+def _drop_tests(records: list[dict], score: dict[int, float],
+                covered: dict[int, dict]) -> None:
+    """Убрать тесты из выдачи — без следа в весе проверяемого модуля.
 
     Тест отвечает на вопрос «проверено ли», а не «чем это делают»; его заголовок
     («закрывается только зависшая») описывает проверку тем же языком, каким
-    человек описывает задачу, — и лезет в выдачу впереди самой функции. Вес
-    совпавшего теста уходит функциям его модуля с множителем
-    `TOOL_FIND_TEST_BOOST`, качество покрытия — с тем же множителем.
+    человек описывает задачу, — и лезет в выдачу впереди самой функции.
 
-    От тестов модуля берётся лучшая находка, а не сумма: иначе вес растёт с числом
-    тестов, и подробно покрытый модуль всплывает на любом запросе с общими словами
-    (2026-12-06: сорок тестов `browser_read` подняли `browser_read_squeeze` с 35
-    до 111 на «подключиться по CDP и прочитать страницу»).
+    ⚠ Вес теста функциям модуля не передаётся — намеренно. До 2026-12-06 модуль
+    получал половину веса лучшего своего теста; замер цепочек (§6.1) показал, что
+    это только портит: слова проверки («порядок снимка — порядок на странице»,
+    «capture» в имени теста, «ssh» в тесте `mysql_remote`) поднимали не тот модуль,
+    и с подмешиванием верных было 8 из 19, без него 9 из 19. Модуль находится словами
+    своего докстринга; не находится — правят докстринг, а не тесты.
     """
-    pals: dict[tuple, list[int]] = {}
-    for index, record in enumerate(records):
-        if record['kind'] == 'func' and not _is_test(record):
-            pals.setdefault((rank_of[index], _module_of(record)), []).append(index)
-
-    top: dict[int, float] = {}
     for index in [i for i in score if _is_test(records[i])]:
-        own, cov = score.pop(index), covered.pop(index, {})
-        for target in pals.get((rank_of[index], _module_of(records[index])), ()):
-            top[target] = max(top.get(target, 0.0), own)
-            best = covered.setdefault(target, {})
-            for want, kin in cov.items():
-                if best.get(want, 0.0) < kin * TOOL_FIND_TEST_BOOST:
-                    best[want] = kin * TOOL_FIND_TEST_BOOST
-
-    for target, own in top.items():
-        score[target] = score.get(target, 0.0) + TOOL_FIND_TEST_BOOST * own
+        del score[index]
+        covered.pop(index, None)
 
 
 def _kinship(want: str, token: str, stem_token: str = '') -> float:
