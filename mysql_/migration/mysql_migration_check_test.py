@@ -233,11 +233,6 @@ def test_split_merged_without_sqlparse_is_silent(monkeypatch):
     assert mysql_migration_split_merged('SELECT 1;\n') == ''
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: mysql_migration_split_merged считает точками '
-                                       'конца запроса строки, кончающиеся `;` ВНУТРИ '
-                                       'многострочного литерала; для таких файлов проверка '
-                                       'выдумывает склейку, которой нет (получатель режет '
-                                       'верно) — ложный stop-finding')
 def test_semicolon_inside_multiline_literal_is_not_a_statement_end():
     """Точка с запятой в значении — не граница: файл из двух запросов остаётся чистым."""
     raw = ("INSERT INTO `t` (`p`) VALUES ('prompt;\nsecond line');\n"

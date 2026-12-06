@@ -70,10 +70,6 @@ async def browser_probe_page(url: str, steps: list | None = None,
     ⚠ Элементы фильтруются по ролям, но **не** сортируются: порядок снимка —
     порядок на странице, и по нему видно, что за чем идёт.
     """
-    body = {'url': str(url or ''), 'keep_session': bool(steps)}
-    if proxy:
-        body['proxy'] = proxy
-
     try:
         # Шаги и снимок идут одной сессией: модалка, открытая шагом, к моменту
         # снимка должна быть ещё на экране.
@@ -90,15 +86,23 @@ async def browser_probe_page(url: str, steps: list | None = None,
                  'variables': {}, 'secrets': {}, 'session_id': '',
                  'keep_session': True, 'proxy': proxy},
                 timeout=BROWSER_PROBE_TIMEOUT)
+            # ⚠ Номер читаем ДО проверки статуса: отказ на шагах приходит у
+            # уже открытой сессии (`keep_session`), и не закрытая в `finally`
+            # она держит вкладку Chromium до перезапуска контейнера.
+            session_id = str(run.get('session_id') or '')
             if run.get('status') != 'ok':
                 return {'url': url, 'title': '', 'elements': [],
                         'error': str(run.get('error') or 'шаги не прошли')}
-            session_id = str(run.get('session_id') or '')
 
+        # ⚠ Прокси уходит и в снимок: без шагов `body` с прокси собирался, но
+        # не отправлялся, и разведка показывала разметку другой страны — ровно
+        # то, что докстринг обещает никогда не показывать.
+        shot_payload = {'session_id': session_id, 'url': '' if session_id else url,
+                        'selector': selector}
+        if proxy:
+            shot_payload['proxy'] = proxy
         shot = await browser_upstream_request(
-            'POST', '/browser/snapshot',
-            {'session_id': session_id, 'url': '' if session_id else url,
-             'selector': selector},
+            'POST', '/browser/snapshot', shot_payload,
             timeout=BROWSER_PROBE_TIMEOUT)
     except Exception as fault:
         return {'url': url, 'title': '', 'elements': [], 'error': str(fault)[:200]}

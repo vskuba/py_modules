@@ -220,10 +220,6 @@ def test_probe_page_falls_back_to_words_when_the_walk_gave_no_reason(monkeypatch
     assert got['error'] == 'шаги не прошли'
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: сессию, оставленную живым неудачным обходом '
-                                       '(`keep_session: True`), разведка не закрывает — номер '
-                                       'присваивается только после проверки статуса, а `finally` '
-                                       'видит пустую строку; вкладка висит до перезапуска контейнера')
 def test_probe_page_closes_the_session_of_a_failed_walk(monkeypatch):
     kept: list = []
     _wire(monkeypatch, {'/browser/scenario/run': {'status': 'error', 'session_id': 's1',
@@ -234,9 +230,6 @@ def test_probe_page_closes_the_session_of_a_failed_walk(monkeypatch):
     assert kept == ['s1']
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: без шагов `proxy` теряется — `body` с прокси '
-                                       'собирается и не отправляется, снимок идёт через общий '
-                                       'выход; разведка показывает разметку другой страны')
 def test_probe_page_carries_the_proxy_without_steps(monkeypatch):
     """Обещание докстринга: разведка идёт туда же, куда потом пойдёт сценарий."""
     container = _wire(monkeypatch, {'/browser/snapshot': SHOT})

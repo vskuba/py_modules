@@ -379,9 +379,6 @@ def test_list_custom_name_of_bg_session_shows_in_viewer_row(tmp_path, monkeypatc
     assert rows['win-1']['job'] == 'bg-1' and rows['win-1']['title'] == 'Своё имя'
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: цель читается до `_claude_session_live_viewers` '
-                                       '(строка 124 передаёт всегда пустой ключ `job`), поэтому окно, '
-                                       'смотрящее в фоновую сессию, выходит без её цели')
 def test_list_shows_goal_of_bg_session_in_viewer_row(tmp_path, monkeypatch):
     """Окно, `/resume`нувшее фоновую, несёт её состояние — и цель фоновой тоже."""
     _session(tmp_path, 101, 'win-1', status='idle', updated=NOW - 10)

@@ -72,6 +72,8 @@ class BrowserSnapshotRequest(BaseModel):
     interactive_only: bool = Field(True, description='Селекторы только для кликабельного; выключать редко зачем')
     depth: int = Field(0, ge=0, le=20, description='0 — всё дерево целиком')
     keep_session: bool = Field(False, description='Не гасить временную сессию — посмотреть её в живом окне')
+    proxy: str = Field('', max_length=500,
+                       description='Выход для временной сессии: сайт отдаёт разную разметку разным странам')
 
     @field_validator('url')
     @classmethod
@@ -93,6 +95,7 @@ async def browser_snapshot_post(data: BrowserSnapshotRequest):
             interactive_only=data.interactive_only,
             depth=data.depth,
             keep_session=data.keep_session,
+            proxy=data.proxy,
         )
     except KeyError:
         raise HTTPException(status_code=404, detail='сессия не найдена')
@@ -108,16 +111,20 @@ async def browser_snapshot_post(data: BrowserSnapshotRequest):
 
 async def browser_snapshot_take(session_id: str = '', url: str = '', selector: str = 'body',
                                 interactive_only: bool = True, depth: int = 0,
-                                keep_session: bool = False) -> dict:
+                                keep_session: bool = False, proxy: str = '') -> dict:
     """Дерево доступности с ссылками `ref` и вычисленными селекторами.
 
     Временная сессия гасится после снимка, чужая — никогда: снимок часто делают со
     страницы, которую в этот момент смотрит человек в живом окне.
+
+    `proxy` — выход наружу для **временной** вкладки, как в прогоне сценария:
+    сайт отдаёт разную разметку разным странам, и снимок без прокси показал бы
+    чужую. В чужую сессию он не лезет — та уже открыта откуда открыта.
     """
     if not session_id and not url:
         raise ValueError('нужен session_id или url')
 
-    entry, own_session = await _session_take(session_id, url)
+    entry, own_session = await _session_take(session_id, url, proxy)
     page = entry['page']
 
     try:
@@ -162,7 +169,7 @@ async def browser_snapshot_take(session_id: str = '', url: str = '', selector: s
     return result
 
 
-async def _session_take(session_id: str, url: str) -> tuple[dict, bool]:
+async def _session_take(session_id: str, url: str, proxy: str = '') -> tuple[dict, bool]:
     """Сессия снимка и признак «завели её мы»."""
     if session_id:
         entry = browser_pool_session_get(session_id)
@@ -172,7 +179,7 @@ async def _session_take(session_id: str, url: str) -> tuple[dict, bool]:
             raise RuntimeError('страница сессии закрыта')
         return entry, False
 
-    session = await browser_pool_session_open(name='снимок')
+    session = await browser_pool_session_open(name='снимок', proxy=proxy)
     entry = browser_pool_session_get(session['session_id'])
 
     if url:

@@ -192,9 +192,6 @@ def test_inspect_variants_of_nothing_is_an_empty_list():
     assert insp._variants(None) == [] and insp._variants({'a': 1}) == []
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: вариант, не совпавший ни с чем (count 0), уходит '
-                                       'как -1: `str(0 or \'\')` — не цифра; человеку показывают '
-                                       '«браузер не разбирает» там, где надо сказать «не нашлось»')
 def test_inspect_variants_keep_a_selector_that_matched_nothing():
     assert insp._variants([{'label': 'в родителе', 'value': 'li a:first-child',
                             'count': 0}])[0]['count'] == 0

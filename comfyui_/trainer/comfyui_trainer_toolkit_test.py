@@ -131,10 +131,6 @@ def test_cli_help_names_farm_options():
     assert '--toolkit' in proc.stdout and '--base' in proc.stdout
 
 
-@pytest.mark.xfail(strict=True, raises=NameError,
-                   reason='BUG: comfyui_trainer_toolkit_check зовёт comfyui_trainer_wrap '
-                          '(строка сборки ssh argv), но в модуле импортирован только '
-                          'subprocess — любой вызов кончается NameError')
 def test_check_runs_on_its_own_imports(monkeypatch):
     """Модуль обязан работать сам по себе: без подстановки имени извне вердикт не получить."""
     _ssh(monkeypatch, WHOLE)

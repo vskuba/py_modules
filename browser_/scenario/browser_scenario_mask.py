@@ -21,8 +21,10 @@ def browser_scenario_mask(text: str, secrets: dict) -> str:
     if not text:
         return text
 
-    for value in secrets.values():
-        value = str(value)
+    # ⚠ Длинные значения — первыми: короткий логин живёт внутри длинного пароля
+    # (`ivan` внутри `ivan2024`), и замазанный первым он оставил бы в журнале
+    # хвост пароля (`***2024`) — ровно то, ради чего секрет и прячут.
+    for value in sorted((str(v) for v in secrets.values()), key=len, reverse=True):
         if len(value) >= BROWSER_SCENARIO_MASK_MIN_LEN:
             text = text.replace(value, BROWSER_SCENARIO_MASK)
 
