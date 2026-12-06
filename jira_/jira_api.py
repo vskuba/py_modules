@@ -692,8 +692,8 @@ def jira_api_comment_append(key: str, comment_id: str, text: str, paths: list | 
     вложения (`content` ответа attach — так же делают репорт-тулы Cashier с PDF).
     Если имени из `text` нет среди `paths` — `RuntimeError` до всякой публикации.
 
-    Ищут словами: дописать PDF-ссылку в конец комментария с картинками; appending a link
-    to the end of an existing Jira comment.
+    Ищут словами: дописать ссылку на отчёт в конец комментария с картинками; appending a
+    report link to the end of an existing Jira comment.
 
     ⚠ Правка опубликованного комментария и вложение файлов — тоже публикация.
     """

@@ -91,6 +91,9 @@ def text_humanize(text: str, lang: str = '', fmt: str = 'auto', tone: str = 'pla
                   keep=(), glossary=(), call=None, workers: int = TEXT_HUMANIZE_WORKERS) -> dict:
     """Переписать ИИ-текст понятным человеческим языком; вернуть {'text', 'fmt', 'chunks', 'retried'}.
 
+    Ищут словами: отчёт простым языком; переписать отчёт живым понятным языком;
+    humanize an AI report in plain words.
+
     Язык не меняется: `lang` только подсказывает модели, пусто — определяется по
     кириллице. `fmt`: `text`/`md` (строка за строкой, заглушки для кода и ссылок)
     или `html` (по `<h2>`, сверка тегов); `auto` — по виду текста. `call(text, system)
