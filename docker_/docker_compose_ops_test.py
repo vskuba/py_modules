@@ -211,9 +211,6 @@ def test_restart_wait_timeout_without_ready_says_not_up(monkeypatch):
     assert 'не поднялся' in got['error']
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: TimeoutExpired из `docker compose restart` '
-                                       'не перехвачен и разит вызывающего вопреки '
-                                       'докстрингу «ok=False — не исключение»')
 def test_restart_wait_restart_timeout_is_answer_not_exception(monkeypatch):
     """Докстринг обещает таймаут ответом; висящая команда restart кидает наружу."""
     def boom(command, **kw):

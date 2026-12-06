@@ -44,9 +44,16 @@ def docker_compose_restart_wait(service: str, ready: str = '', timeout: float = 
     ok=True возвращается до того, как сервис поднялся на этот раз.
     """
     t0 = time.time()
-    r = subprocess.run(['docker', 'compose', 'restart', service],
-                       capture_output=True, text=True, timeout=timeout,
-                       cwd=root or None)
+    try:
+        r = subprocess.run(['docker', 'compose', 'restart', service],
+                           capture_output=True, text=True, timeout=timeout,
+                           cwd=root or None)
+    except subprocess.TimeoutExpired:
+        # Висящая команда — ответ, а не авария вызывающего: докстринг
+        # обещает «ok=False — не исключение» и на таймауте тоже.
+        return {'ok': False, 'state': 'restart-timeout', 'log': [],
+                'error': f'`docker compose restart` за {timeout:g} с не '
+                         f'завершился: сервис «{service}»'}
     if r.returncode != 0:
         return {'ok': False, 'state': 'restart-failed', 'log': [],
                 'error': (r.stderr or r.stdout).strip() or
