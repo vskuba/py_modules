@@ -191,8 +191,6 @@ def test_get_sha256_match_passes(tmp_path, monkeypatch):
     assert got['intact'] is True
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: docstring обещает удалить огрызок, '
-                   'а comfyui_model_get при неудачной проверке оставляет .part в папке')
 def test_get_failed_check_removes_partial_file(tmp_path, monkeypatch):
     """Непрошедший проверку огрызок не должен оставаться в папке (docstring)."""
     folder = tmp_path / 'm'

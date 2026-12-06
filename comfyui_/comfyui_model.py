@@ -99,6 +99,10 @@ def comfyui_model_get(folder: str, url: str, *, name: str = '', size: int = 0,
     chk = file_check(tmp, size, sha256)
     if chk['intact']:
         os.replace(tmp, path)
+    else:
+        # непрошедший проверку огрызок убираем: docstring обещает, что при
+        # провале файла на месте нет, а не что он лежит и притворяется моделью
+        os.remove(tmp)
     return {'intact': chk['intact'], 'file': path if chk['intact'] else '',
             'bytes': chk['bytes'], 'why': chk['why']}
 
