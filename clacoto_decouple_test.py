@@ -1,8 +1,9 @@
-"""`clacoto_decouple_test`: clacoto не знает про плагин clacoto-dsh — ни строкой импорта.
+"""`clacoto_decouple_test`: clacoto не знает про конкретный плагин-надстройку — ни строкой импорта.
 
-Правило разделения: зависимость только в одну сторону — clacoto-dsh импортит clacoto,
-обратно нельзя никогда. Тест сторожит это статически: обходит `*.py` репозитория (кроме
-`plugins/clacoto-dsh/` — там свои импорты законны) и в разобранном AST ищет любые
+Правило разделения: зависимость только в одну сторону — плагин-надстройка (свой репозиторий,
+свой маркетплейс, `harness/` с модулями `claude_session_ext_*`/`claude_hook_ext_*`) импортит
+clacoto, обратно нельзя никогда. Тест сторожит это статически: обходит `*.py` репозитория
+(кроме `__pycache__` и `.claude` — там чужие импорты законны) и в разобранном AST ищет любые
 ссылки на чужие этажи: пакеты `dsh_`, `claude_dsh`, модули `*_ext_dsh` — в `import`,
 `from ... import` и в строках `importlib.import_module`/`__import__`. Строки поиска —
 по началу имени, чтобы `dsh_board` внутри `dsh_.` не прятался в составных путях.
@@ -19,11 +20,9 @@ DECUPLE_IMPORT_FNS = ('import_module', '__import__')
 
 
 def _py_files():
-    """`*.py` репозитория, кроме плагина clacoto-dsh и служебных каталогов."""
+    """`*.py` репозитория, кроме служебных каталогов."""
     for path in sorted(REPO.rglob('*.py')):
         rel = path.relative_to(REPO)
-        if rel.parts[0] == 'plugins' and len(rel.parts) > 1 and rel.parts[1] == 'clacoto-dsh':
-            continue
         if '__pycache__' in rel.parts or '.claude' in rel.parts:
             continue
         yield path

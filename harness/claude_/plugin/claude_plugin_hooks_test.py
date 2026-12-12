@@ -167,7 +167,7 @@ def test_hook_broken_input_is_silent(tmp_path, monkeypatch):
     assert calls == []
 
 
-# ------------------------------------------------------------------ два плагина: без пересечений
+# ------------------------------------------------------------------ хуки одного плагина
 
 def _files(root):
     """Записи `hooks/hooks.json` корня — события в множества конкретных файлов (группы раскрыты)."""
@@ -183,14 +183,13 @@ def _files(root):
     return out
 
 
-def test_plugins_do_not_share_hooks_and_targets_exist():
-    """Один хук — один плагин: цели hooks.json не пересекаются, файлы на месте."""
-    mine, other = _files(REPO), _files(REPO / 'plugins' / 'clacoto-dsh')
-    assert not {(event, f) for event, fs in mine.items() for f in fs if f in other.get(event, set())}
-    for root, rows in ((REPO, mine), (REPO / 'plugins' / 'clacoto-dsh', other)):
-        for event, files in rows.items():
-            for one in files:
-                assert (root / one).is_file(), f'{root.name}/{event}: нет {one}'
+def test_plugin_hooks_targets_exist():
+    """Цели hooks.json существуют: каждый хук плагина ведёт к реальному файлу слоя."""
+    rows = _files(REPO)
+    assert rows, 'hooks.json пуст — хукам некуда звонить'
+    for event, files in rows.items():
+        for one in files:
+            assert (REPO / one).is_file(), f'{REPO.name}/{event}: нет {one}'
 
 
 # ------------------------------------------------------------------ запускатель

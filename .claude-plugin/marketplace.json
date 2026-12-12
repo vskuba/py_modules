@@ -8,12 +8,7 @@
     {
       "name": "clacoto",
       "source": "./",
-      "description": "Общий слой Python-инструментов: поиск готового до правки кода (`cct find`), заставы вместо новых хелперов, навыки find/setup/tool-new и точка входа `cct` в PATH."
-    },
-    {
-      "name": "clacoto-dsh",
-      "source": "./plugins/clacoto-dsh",
-      "description": "DeepSeek Harness поверх слоя clacoto: хуки и заставы режима DSH, доска промптов `dsh-board`, навык `dsh`. Выключен по умолчанию, ставится вместе с `clacoto`."
+      "description": "Общий слой Python-инструментов: поиск готового до правки кода (`cct find`), заставы вместо новых хелперов, навыки find/setup/tool-new и точка входа `cct` в PATH. Надстройки подключаются включёнными плагинами, зависящими от clacoto (например, `clacoto-dsh` из своего маркетплейса)."
     }
   ]
 }

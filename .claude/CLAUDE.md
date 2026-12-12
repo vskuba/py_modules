@@ -117,7 +117,7 @@ namespace-папок, которые проекты импортируют на�
 | `tools/dev/tool_/` | `docs/tool_find.md` — поиск инструмента по намерению; качество поиска = качество первых строк докстрингов |
 | `tools/dev/tool_/tool_report.py` | `docs/tool_report.md` — отчёт по данным по единому макету: `tool_report_html(data)` отдаёт standalone HTML из словаря (`kpis`, `cards`, `footer`), вся вёрстка — в `tools/dev/project_/report/tool_report.html`; ⚠ значения экранируются, оставшийся `{{` — `ValueError` |
 | `harness/claude_/hook/claude_hook.py` | `docs/claude/hook/claude_hook.md` — договор хуков Claude Code: разбор ввода, коды возврата, хвост транскрипта; ⚠ застава при своей поломке пропускает, а не держит |
-| `plugins/clacoto-dsh/` | необязательный плагин субагентов над слоем: хуки, заставы, доска задач — описание и инвентарь в `plugins/clacoto-dsh/README.md`; без него clacoto работает целиком |
+| Плагины-надстройки слоя | любой плагин, зависящий от clacoto (манифест перечисляет `clacoto`), получает этаж в своём `harness/`: точки расширения `claude_session_ext_*` и `claude_hook_ext_*` — договор в `docs/claude_ext.md`; этаж на пути у включённого плагина; пример — `clacoto-dsh` (субагентный харнес), в своём репозитории |
 | `harness/claude_/hook/claude_hook_tool_stats.py` | Команда `/tool-stats` (или «статистика инструментов», `stats [N] [html\|pdf]`) — сводный отчёт по инструментам проекта за N дней целиком на экран человека, без токенов модели: выход 2, вход потреблён; файл отчёта — добавка, сбой записи его не держит (`docs/tool_report.md`) |
 | `harness/claude_/hook/gate/` | `docs/claude/hook/claude_gate.md` — политика прерывания: клапан, бюджет придирок, память сутки (плюс страница каждой заставы рядом); ⚠ ключ и бюджет застава выбирает сама, память — общая |
 | `tools/system/file_/file_check.py` | `docs/file_check.md` — цел ли файл: пустышка, огрызок, подмена головы; ⚠ `is_file()` ≠ «цел» |
@@ -135,7 +135,7 @@ namespace-папок, которые проекты импортируют на�
 | `tools/system/proc_/` | `docs/proc_mem.md` — память машины из /proc без колонок `free`, топ держателей по RSS |
 | `tools/web/net_/net_port.py` | `docs/net_port.md` — порт свободен ли, дождаться занятия/освобождения; ⚠ `up` ≠ «сервис здоров» |
 | `harness/claude_/session/`, `tools/system/tmux_/tmux_.py`, `tools/system/jetbrains_/jetbrains_tab.py` | `docs/claude_session_switch.md` — сессии Claude Code таблицей (статус, токены) и переключение кликом: панель tmux или вкладка JetBrains (плагин Claude Tab Switch); ⚠ терминал JetBrains открывает только `http://`-ссылки |
-| `plugins/clacoto-dsh/harness/claude_dsh/` | хуки и заставы плагина субагентов: инвентарь — `plugins/clacoto-dsh/docs/hooks.md`, доска и API — `plugins/clacoto-dsh/docs/` |
+| `harness/` плагина, зависящего от clacoto | этажей-расширений нет в этом репозитории: модули `claude_session_ext_*` и `claude_hook_ext_*` живут в `harness/` самого плагина (договор — `docs/claude_ext.md`); пример — `clacoto-dsh` |
 | `tools/media/text_/text_emoji.py` | `docs/text_emoji.md` — эмодзи, разобранные чужим кодом неверно: зовётся на границе входа; ⚠ греческий с цифрой вплотную |
 | `tools/media/text_/text_cyrillic.py` | `docs/text_cyrillic.md` — кириллица в строке, есть знак или нет: весь блок, а не `[а-я]`; ⚠ марка алфавита — не язык; имена кода судит `code_cyrillic` |
 | `tools/dev/project_/`, `tools/data/mysql_/mysql_host.py`, `mysql_query.py`, `tools/system/docker_/compose_x.py`, `tools/system/docker_/docker_echo.py`, `tools/system/state/state_watch.py` | `docs/project_runtime.md` |

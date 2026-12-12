@@ -44,8 +44,8 @@ PYTHONPATH=.clacoto/core python3 -m tool_.tool_find "отправить сооб
 - [`docs/getting_started.md`](docs/getting_started.md) — полный путь: поиск по своим
   модулям (`ToolFindProject` + `cct`), свои инструменты рядом, рецепты, статистика,
   хуки Claude Code, реранкер и смысловой поиск.
-- [`docs/plugin.md`](docs/plugin.md) — плагины: `clacoto` (этот слой) и необязательный
-  `clacoto-dsh`.
+- [`docs/plugin.md`](docs/plugin.md) — плагины: `clacoto` (этот слой) и механизм
+   расширений для плагинов, зависящих от clacoto.
 - [`docs/project_tools.md`](docs/project_tools.md) — механика точки входа `cct`:
   диспетчер `project_.project_tools`, `init`, layout `.clacoto/tools/<ns>_/`.
 - [`docs/tool_find.md`](docs/tool_find.md) — как устроен сам поиск: корни, этажи, метки.
@@ -72,7 +72,6 @@ clacoto/
 │   ├── service/       обвязка сервисов: telegram_, github_, whatsapp_ …
 │   ├── system/        среда: config, state, tmux_, docker_, adb_ …
 │   └── dev/           разработка: tool_, project_, ai, commit_, tests_e2e …
-├── plugins/           соседние плагины над слоем: clacoto-dsh — см. ниже
 ├── docs/              документация: тема — файл, оглавление — docs/readme.md
 └── .claude-plugin/    манифест плагина и маркетплейса
 ```
@@ -84,11 +83,15 @@ clacoto/
 после корня слоя, поэтому собственные пакеты проекта главные: `import config` в проекте
 находит проект `config`, а не слой.
 
-## Необязательный плагин `clacoto-dsh`
+## Плагины-расширения слоя
 
-[`plugins/clacoto-dsh/`](plugins/clacoto-dsh/) — надстройка фоновых субагентов над слоем:
-свои хуки, заставы и доска промптов. Ставится вместе с `clacoto` (`/plugin install
-clacoto-dsh@clacoto`), по умолчанию выключен; без него clacoto работает целиком.
+Любой плагин Claude Code расширяет этот слой: если его манифест `.claude-plugin/plugin.json`
+перечисляет зависимость от `clacoto`, каталог `harness/` установки становится этажом плагина —
+точки расширения сессий (`claude_session_ext_*`) и хуков (`claude_hook_ext_*`) кладутся туда,
+механизм описан в [`docs/claude_ext.md`](docs/claude_ext.md). Этаж кладётся на путь только
+включённым плагином; адрес с этажа складывается и у выключенного. Пример такого плагина —
+`clacoto-dsh` (субагентный харнес): свой репозиторий, свой маркетплейс, в этом репозитории
+только строка-указатель.
 
 ## Для тех, кто правит слой
 

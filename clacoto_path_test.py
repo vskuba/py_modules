@@ -61,34 +61,89 @@ def test_pythonpath_mode_imports_both_floors(tmp_path):
     assert done.stdout.split() == ['a', 'b']
 
 
-def test_pythonpath_mode_plugin_floor_needs_enable(tmp_path):
-    """`plugins/<плагин>/harness` — этаж включённого плагина: без настройки он не виден.
+def test_plugin_floor_needs_enable_and_clacoto_dependency(tmp_path, monkeypatch):
+    """Этаж плагина — `<installPath>/harness` из реестра установок: только для включённого плагина с зависимостью от clacoto.
 
-    Репозиторий приезжает целиком каждой установкой, поэтому молчаливая видимость
-    чужого этажа — это чужое расширение в чужих процессах; включение настраивается
-    в `settings.json` (пользователя или проекта), а адрес с этажа складывается и так.
+    Плагины живут вне слоя (каждый в своём маркетплейсе): реестр
+    `~/.claude/plugins/installed_plugins.json` хранит `installPath` (список записей по
+    объёмам или одна запись), а этаж считается этажом, только если манифест `.claude-plugin/plugin.json`
+    перечисляет зависимость от clacoto. Выключенный плагин этажа на путь не кладёт, но адрес
+    его пакета складывается и так; плагин без зависимости этажа не даёт вовсе.
     """
+    import clacoto_path
+    from clacoto_path import (clacoto_path_module_name, clacoto_path_module_path,
+                              clacoto_path_plugin_floors, clacoto_path_topic_dirs)
+
     core = _layer(tmp_path)
-    (core / 'plugins' / 'p1' / 'harness').mkdir(parents=True)
-    (core / 'plugins' / 'p1' / 'harness' / 'pkg_c.py').write_text('MARK = "c"\n',
-                                                                  encoding='utf-8')
-    (core / 'plugins' / 'p2').mkdir(parents=True)      # плагин без этажа — не этаж
-    env = {**CLEAN, 'PYTHONPATH': str(core)}
-    done = _run('import importlib.util; print(importlib.util.find_spec("pkg_c") is None)', env)
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == 'True'               # выключен — пакета на пути нет
-    proj = tmp_path / 'proj'                           # проект включил плагин — этаж виден
-    (proj / '.claude').mkdir(parents=True)
-    (proj / '.claude' / 'settings.json').write_text('{"enabledPlugins": {"p1@mp": true}}',
-                                                    encoding='utf-8')
-    done = _run('import pkg_c; print(pkg_c.MARK)', env, cwd=proj)
+    home = tmp_path / 'home'
+    plug = tmp_path / 'plugins-cache'
+    # p1: список записей по объёмам, зависимость от clacoto — этаж есть
+    (plug / 'p1' / 'harness').mkdir(parents=True)
+    (plug / 'p1' / 'harness' / 'pkg_c.py').write_text('MARK = "c"\n', encoding='utf-8')
+    (plug / 'p1' / '.claude-plugin').mkdir(parents=True)
+    (plug / 'p1' / '.claude-plugin' / 'plugin.json').write_text(
+        json.dumps({'name': 'p1', 'dependencies': ['clacoto']}), encoding='utf-8')
+    # p2: одна запись-словарь, без зависимости от clacoto — этажа нет
+    (plug / 'p2' / 'harness').mkdir(parents=True)
+    (plug / 'p2' / 'harness' / 'pkg_d.py').write_text('MARK = "d"\n', encoding='utf-8')
+    (plug / 'p2' / '.claude-plugin').mkdir(parents=True)
+    (plug / 'p2' / '.claude-plugin' / 'plugin.json').write_text(
+        json.dumps({'name': 'p2', 'dependencies': [{'name': 'other'}]}), encoding='utf-8')
+    # p3: включён, но без `harness/` — этажа нет
+    (plug / 'p3').mkdir(parents=True)
+    (home / '.claude' / 'plugins').mkdir(parents=True)
+    (home / '.claude' / 'plugins' / 'installed_plugins.json').write_text(json.dumps({
+        'version': 2,
+        'plugins': {
+            'p1@mp': [{'scope': 'user', 'installPath': str(plug / 'p1')}],   # список записей
+            'p2@mp': {'scope': 'user', 'installPath': str(plug / 'p2')},     # одна запись
+            'p3@mp': [{'scope': 'user', 'installPath': str(plug / 'p3')}],
+        }}), encoding='utf-8')
+    (home / '.claude' / 'settings.json').write_text(json.dumps({'enabledPlugins': {
+        'p1@mp': True, 'p2@mp': True, 'p3@mp': False}}), encoding='utf-8')
+    monkeypatch.setenv('HOME', str(home))
+    clacoto_path._PLUGIN_FLOORS.clear()
+
+    floors = dict(clacoto_path_plugin_floors())
+    assert floors.get('p1') == str(plug / 'p1' / 'harness')   # зависимость есть, этаж найден
+    assert 'p2' not in floors and 'p3' not in floors          # без зависимости и без этажа — нет
+    # включённый p1: этаж на пути; адрес с этажа складывается независимо от включения
+    assert str(plug / 'p1' / 'harness') in clacoto_path_topic_dirs(str(core))
+    assert clacoto_path_module_name(str(plug / 'p1' / 'harness' / 'pkg_c.py')) == 'pkg_c'
+    assert clacoto_path_module_path('pkg_c', core=str(core)) == plug / 'p1' / 'harness' / 'pkg_c.py'
+
+    env = {**CLEAN, 'HOME': str(home), 'PYTHONPATH': str(core)}
+    done = _run('import pkg_c; print(pkg_c.MARK)', env)       # включённый — пакет виден
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == 'c'
-    from clacoto_path import clacoto_path_module_path, clacoto_path_topic_dirs
-    assert not any('p2' in d for d in clacoto_path_topic_dirs(str(core)))
-    # адрес с выключенного этажа складывается: статистика находит модуль по имени всегда
-    assert clacoto_path_module_path('pkg_c', core=str(core)) == \
-        core / 'plugins' / 'p1' / 'harness' / 'pkg_c.py'
+    done = _run('import importlib.util; print(importlib.util.find_spec("pkg_d") is None)', env)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == 'True'                      # p2 без зависимости — этажа нет
+
+    off = tmp_path / 'home-off'                               # выключенный — этажа на пути нет
+    shutil.copytree(home, off)
+    (off / '.claude' / 'settings.json').write_text(
+        json.dumps({'enabledPlugins': {'p1@mp': False, 'p2@mp': True}}), encoding='utf-8')
+    done = _run('import importlib.util; print(importlib.util.find_spec("pkg_c") is None)',
+                {**CLEAN, 'HOME': str(off), 'PYTHONPATH': str(core)})
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == 'True'
+
+    flat = tmp_path / 'home-flat'                             # плоский реестр тоже принимается
+    (flat / '.claude' / 'plugins').mkdir(parents=True)
+    (flat / '.claude' / 'plugins' / 'installed_plugins.json').write_text(
+        json.dumps({'p1@mp': {'installPath': str(plug / 'p1')}}), encoding='utf-8')
+    monkeypatch.setenv('HOME', str(flat))
+    assert dict(clacoto_path_plugin_floors()).get('p1') == str(plug / 'p1' / 'harness')
+
+    bad = tmp_path / 'home-bad'                               # битый реестр — пусто, но не падение
+    (bad / '.claude' / 'plugins').mkdir(parents=True)
+    (bad / '.claude' / 'plugins' / 'installed_plugins.json').write_text('{битый', encoding='utf-8')
+    monkeypatch.setenv('HOME', str(bad))
+    assert clacoto_path_plugin_floors() == []
+    done = _run('import pkg_a; print(pkg_a.MARK)', {**CLEAN, 'HOME': str(bad), 'PYTHONPATH': str(core)})
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == 'a'                         # слой живёт и без реестра
 
 
 def test_plugin_enabled_settings_rule(tmp_path):
@@ -275,9 +330,8 @@ def test_module_path_round_trip_on_real_repo():
     found = clacoto_path_module_path('tool_.tool_find', core=REPO)
     assert found == REPO / 'tools' / 'dev' / 'tool_' / 'tool_find.py'
     assert clacoto_path_module_name(str(found.relative_to(REPO)), core=REPO) == 'tool_.tool_find'
-    # этаж плагина — часть раскладки: адрес пакета с него находится тем же шагом
-    found = clacoto_path_module_path('dsh_.dsh_wait', core=REPO)
-    assert found == REPO / 'plugins' / 'clacoto-dsh' / 'harness' / 'dsh_' / 'dsh_wait.py'
+    # пакет с этажа `harness/` находится тем же шагом (внешние этажи плагинов — см. отдельный тест)
+    assert clacoto_path_module_path('claude_.hook.claude_hook', core=REPO) is not None
 
 
 @pytest.mark.parametrize('rel, want', [
